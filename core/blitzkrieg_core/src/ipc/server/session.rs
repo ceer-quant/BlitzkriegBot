@@ -37,11 +37,8 @@ pub async fn run(
     // 的回退）。必须在 Core 构造前读 —— 它们决定引擎启动时是否 scaffolding。
     // 读失败 / 无行 = 沿用 env，不新增失败面（真正的打开失败由下面的
     // `open_account_risk_db` 统一拒绝）。
-    if let Ok(db) =
-        crate::risk::account_store::AccountRiskDb::open(crate::db::default_db_path())
-    {
-        if let Ok(Some(raw)) =
-            db.load_kernel_meta(crate::risk::account_store::SHADOW_ENABLED_META)
+    if let Ok(db) = crate::risk::account_store::AccountRiskDb::open(crate::db::default_db_path()) {
+        if let Ok(Some(raw)) = db.load_kernel_meta(crate::risk::account_store::SHADOW_ENABLED_META)
         {
             match raw.trim() {
                 "true" => config.shadow_evolution_enabled = true,

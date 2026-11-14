@@ -276,11 +276,9 @@ fn display_account_set_persists_and_validates_plan_first() {
     );
     // Durable across boot：同 store-c2.sqlite 再开一核心，display 指针从
     // kernel_meta 复原为 frozen1（env 里已无 ACCOUNT_DISPLAY 键）。
-    let fresh_book = crate::account::AccountLedgers::new(
-        Vec::new(),
-        crate::account::AccountId::from("default"),
-    );
-    let mut c4 = crate::service::Core::with_account_book(
+    let fresh_book =
+        crate::account::AccountLedgers::new(Vec::new(), crate::account::AccountId::from("default"));
+    let c4 = crate::service::Core::with_account_book(
         crate::service::CoreConfig {
             accounts_config_path: Some(accounts_path.to_string_lossy().into_owned()),
             db_path: Some(dir.join("store-c2.sqlite")),

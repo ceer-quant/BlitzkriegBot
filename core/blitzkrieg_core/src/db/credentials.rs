@@ -260,21 +260,18 @@ fn decode_blob(text: &str) -> Option<Vec<u8>> {
 /// read-only for the kernel). A SQL row wins over the env spelling; a
 /// missing/malformed master key or an undecryptable row keeps the env
 /// spelling with one loud line. Values never appear in logs.
-pub fn inject_credentials_into_process_env(
-    db: &crate::risk::account_store::AccountRiskDb,
-) {
-    let rows = match db
-        .load_kernel_meta_by_prefix(crate::risk::account_store::CREDENTIAL_META_PREFIX)
-    {
-        Ok(rows) => rows,
-        Err(e) => {
-            tracing::warn!(
-                error = %e,
-                "credential rows unreadable — the env spelling stands for this boot"
-            );
-            return;
-        }
-    };
+pub fn inject_credentials_into_process_env(db: &crate::risk::account_store::AccountRiskDb) {
+    let rows =
+        match db.load_kernel_meta_by_prefix(crate::risk::account_store::CREDENTIAL_META_PREFIX) {
+            Ok(rows) => rows,
+            Err(e) => {
+                tracing::warn!(
+                    error = %e,
+                    "credential rows unreadable — the env spelling stands for this boot"
+                );
+                return;
+            }
+        };
     if rows.is_empty() {
         return;
     }
@@ -342,7 +339,6 @@ pub fn inject_credentials_into_process_env(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Mutex as StdMutex;
 
     // Rust 2024: env mutation is `unsafe` and process-global. The lock keeps
     // these tests from racing each other (same pattern as

@@ -316,8 +316,7 @@ async fn rounds_set_mounts_every_added_family_and_persists_the_declaration() {
         .load_accounts()
         .expect("rows readable");
     let row = rows.iter().find(|r| r.id == "paper").expect("paper row");
-    let rounds: Vec<i64> =
-        serde_json::from_str(&row.rounds_json).expect("rounds json parses");
+    let rounds: Vec<i64> = serde_json::from_str(&row.rounds_json).expect("rounds json parses");
     assert_eq!(
         rounds,
         vec![900, 3600],
@@ -680,8 +679,7 @@ async fn rounds_set_soft_unloads_a_clean_removal_and_the_poll_gate_drops_it() {
         .load_accounts()
         .expect("rows readable");
     let row = rows.iter().find(|r| r.id == "paper").expect("paper row");
-    let rounds: Vec<i64> =
-        serde_json::from_str(&row.rounds_json).expect("rounds json parses");
+    let rounds: Vec<i64> = serde_json::from_str(&row.rounds_json).expect("rounds json parses");
     assert_eq!(
         rounds,
         vec![900],
@@ -886,8 +884,7 @@ async fn rounds_set_refuses_bad_values_and_the_empty_set_removes_the_file_key() 
         .into_iter()
         .find(|r| r.id == "paper")
         .expect("paper row");
-    let rounds: Vec<i64> =
-        serde_json::from_str(&row.rounds_json).expect("rounds json parses");
+    let rounds: Vec<i64> = serde_json::from_str(&row.rounds_json).expect("rounds json parses");
     assert_eq!(
         rounds,
         vec![900, 3600],
@@ -914,8 +911,7 @@ async fn rounds_set_refuses_bad_values_and_the_empty_set_removes_the_file_key() 
         .into_iter()
         .find(|r| r.id == "paper")
         .expect("paper row");
-    let rounds: Vec<i64> =
-        serde_json::from_str(&row.rounds_json).expect("rounds json parses");
+    let rounds: Vec<i64> = serde_json::from_str(&row.rounds_json).expect("rounds json parses");
     assert!(
         rounds.is_empty(),
         //（"roundslive" the venue contains the substring — the ROW's

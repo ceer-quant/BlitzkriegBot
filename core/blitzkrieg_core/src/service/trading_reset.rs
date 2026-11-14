@@ -732,7 +732,11 @@ impl Core {
         // 再撤单→市价强平（fail-closed），最后内存更新+引擎网格切换。
         // 任何一步失败都不留半边天。
         if let Some(db) = self.account_risk_db.clone() {
-            let durable = if patch.reset { None } else { sec.map(|s| s.to_string()) };
+            let durable = if patch.reset {
+                None
+            } else {
+                sec.map(|s| s.to_string())
+            };
             db.save_setting(
                 account_id,
                 crate::risk::account_store::ROUND_DURATION_SETTING,

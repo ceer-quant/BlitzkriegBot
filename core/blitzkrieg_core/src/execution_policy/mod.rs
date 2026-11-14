@@ -1063,10 +1063,9 @@ impl Policy {
         ) -> impl Fn(&str) -> Option<String> + 'a {
             move |key: &str| keys.get(key).filter(|v| !v.trim().is_empty()).cloned()
         }
-        let has_policy =
-            |keys: &std::collections::BTreeMap<String, String>| {
-                keys.keys().any(|k| k.starts_with("POLICY_"))
-            };
+        let has_policy = |keys: &std::collections::BTreeMap<String, String>| {
+            keys.keys().any(|k| k.starts_with("POLICY_"))
+        };
         if let Some(keys) = settings
             .iter()
             .find(|(id, keys)| id.eq_ignore_ascii_case("defaults") && has_policy(keys))
@@ -1134,13 +1133,9 @@ impl Policy {
         env_path: &Path,
         written: &std::collections::BTreeMap<String, Option<String>>,
     ) -> Result<Self, String> {
-        Self::load_for_reload_with_sql(
-            path,
-            env_path,
-            written,
-            &Default::default(),
-            |key| std::env::var(key).ok().filter(|v| !v.trim().is_empty()),
-        )
+        Self::load_for_reload_with_sql(path, env_path, written, &Default::default(), |key| {
+            std::env::var(key).ok().filter(|v| !v.trim().is_empty())
+        })
     }
 
     /// The SQL-aware reload (操作者裁决 2026-11-14): the kernel's write face
@@ -1159,13 +1154,7 @@ impl Policy {
             .values()
             .flat_map(|keys| keys.iter().map(|(k, v)| (k.clone(), v.clone())))
             .collect();
-        Self::load_for_reload_with_env_inner(
-            path,
-            env_path,
-            written,
-            &flat,
-            process_env,
-        )
+        Self::load_for_reload_with_env_inner(path, env_path, written, &flat, process_env)
     }
 
     /// The test seam for [`Self::load_for_reload`]: the process-environment

@@ -17,8 +17,8 @@ mod sqlite;
 
 pub use sqlite::SqliteStore;
 
-use std::collections::BTreeMap;
 use rust_decimal::Decimal;
+use std::collections::BTreeMap;
 
 use crate::account::config::CrossVenueArbConfig;
 use crate::account::{AccountStatus, CredentialKeys};
@@ -133,6 +133,11 @@ pub trait StoreApi: Send + Sync {
 
     /// `arb.config.clear`: remove the arb-leg facts.
     fn clear_arb_config(&self) -> Result<(), CoreError>;
+
+    /// `arb.config.get`: the boot read-back. Returns `None` when no section is
+    /// persisted (the honest "unconfigured" answer). Reads the single
+    /// `arb_pairs` row (id = 1).
+    fn load_arb_config(&self) -> Result<Option<crate::account::CrossVenueArbConfig>, CoreError>;
 
     // ── Execution-policy sections ────────────────────────────────────────
 
@@ -336,6 +341,13 @@ mod tests {
             Ok(())
         }
 
+        fn load_arb_config(
+            &self,
+        ) -> Result<Option<crate::account::CrossVenueArbConfig>, CoreError> {
+            self.log("arb-load".to_string());
+            Ok(None)
+        }
+
         fn save_policy_section(
             &self,
             account_id: &str,
@@ -446,5 +458,4 @@ mod tests {
         let s = MemStore::recording(false);
         assert!(!s.account_writes_enabled());
     }
-
 }

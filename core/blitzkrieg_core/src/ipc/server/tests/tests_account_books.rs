@@ -572,7 +572,7 @@ async fn account_remove_round_trips_list_and_the_persisted_file() {
 /// 本测试钉死的不变量被打破的形状。
 #[tokio::test]
 async fn account_remove_retires_the_journal_file_and_a_recreate_starts_clean() {
-    let (core, registry, peer, env_path, db_path) = two_account_persist_fixture().await;
+    let (core, registry, peer, env_path, _db_path) = two_account_persist_fixture().await;
     let journal_dir = env_path.parent().expect("fixture dir").join("ledger");
     std::fs::create_dir_all(&journal_dir).expect("journal dir");
     let journal_path = journal_dir.join("paper.journal.jsonl");
@@ -1096,7 +1096,7 @@ async fn account_journal_default_follows_display_then_session_wins() {
 /// 线）。环境变量跨测试共享进程，变量名用本测试专属的名字并在结尾清理。
 #[tokio::test]
 async fn account_create_probes_credential_env_like_boot() {
-    let (core, registry, peer, env_path, db_path) = two_account_persist_fixture().await;
+    let (core, registry, peer, env_path, _db_path) = two_account_persist_fixture().await;
     registry.register(Box::new(CredStubPlugin {
         name: "credvenue".to_string(),
     }));
@@ -1208,7 +1208,7 @@ async fn account_create_probes_credential_env_like_boot() {
 /// process-default chain the account views use.
 #[tokio::test]
 async fn ledger_balance_follows_the_session_account_switch() {
-    let (core, registry, peer, env_path, db_path) = two_account_persist_fixture().await;
+    let (core, registry, peer, env_path, _db_path) = two_account_persist_fixture().await;
     // A DISTINCT cash number for paper, so an assertion cannot pass by
     // accident off two equal seeds.
     {
@@ -1273,7 +1273,7 @@ async fn ledger_balance_follows_the_session_account_switch() {
 /// `null` when unknown (never 0, never trade-folded).
 #[tokio::test]
 async fn ledger_balance_carries_opening_equity_and_net_pnl() {
-    let (core, registry, peer, env_path, db_path) = two_account_persist_fixture().await;
+    let (core, registry, peer, env_path, _db_path) = two_account_persist_fixture().await;
     let mut session = SessionState::default();
     let reply = rpc_with_subs(
         &core,

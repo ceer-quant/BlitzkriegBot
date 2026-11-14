@@ -515,10 +515,7 @@ async fn account_venue_set_round_trips_get_and_the_persisted_file() {
         .expect("the store re-opens")
         .load_accounts()
         .expect("rows readable");
-    assert_eq!(
-        rows.iter().find(|r| r.id == "paper").unwrap().venue,
-        ""
-    );
+    assert_eq!(rows.iter().find(|r| r.id == "paper").unwrap().venue, "");
     assert_eq!(
         rows.iter().find(|r| r.id == "default").unwrap().venue,
         "polysimulator",

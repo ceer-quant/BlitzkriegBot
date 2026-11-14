@@ -84,89 +84,84 @@ impl Core {
         &mut self,
         db: &crate::risk::account_store::AccountRiskDb,
     ) -> Result<(), String> {
-        use crate::risk::account_store::ROUND_DURATION_SETTING;
+        use crate::risk::account_store::{ROUND_DURATION_SETTING, STRATEGIES_SETTING};
         let settings = db
             .load_settings()
             .map_err(|e| format!("account_settings read failed: {e}"))?;
         let default_id = crate::model::default_account_id();
         for (account_id, keys) in &settings {
-            let Some(raw) = keys.get(ROUND_DURATION_SETTING) else {
-                continue;
-            };
-            let sec: i64 = match raw.trim().parse() {
-                Ok(sec) => sec,
-                Err(_) => {
-                    tracing::warn!(
-                        account = %account_id,
-                        value = %raw,
-                        "account_settings round anchor is not an integer — the boot-time \
-                         env value stands for this account"
-                    );
-                    continue;
-                }
-            };
-            if !self.config.allowed_round_secs.contains(&sec) {
-                return Err(format!(
-                    "refusing to boot: account `{account_id}`'s stored round anchor {sec}s is \
-                     not declared by any market plugin (declared union: {:?}) — fix the \
-                     account_settings row or add the duration to a plugin",
-                    self.config.allowed_round_secs
-                ));
-            }
-            let subscribed = self
-                .accounts
-                .account(&blitzkrieg_market_api::AccountId::from(account_id.as_str()))
-                .map(|a| a.rounds.clone())
-                .unwrap_or_default();
-            if !subscribed.is_empty() && !subscribed.contains(&sec) {
-                return Err(format!(
-                    "refusing to boot: account `{account_id}`'s stored round anchor {sec}s is \
-                     not in its subscribed round families ({subscribed:?}) — fix the \
-                     account_settings row or the account's ROUNDS"
-                ));
-            }
-            if account_id == default_id.as_str() {
-                // 显式 `--round-sec` / `BK_ROUND_SEC` 仍然压过持久格（文档合同），
-                // 这时只保留 per-account 行、不动进程默认网格。
-                if self.config.round_duration_source == "cli_or_env" {
-                    tracing::warn!(
-                        stored = sec,
-                        effective = self.config.default_round_duration_sec,
-                        "account_settings holds a default-account round anchor, but the grid                          is locked by an explicit CLI/env flag — the flag stands"
-                    );
-                } else {
-                    self.config.default_round_duration_sec = sec;
-                    // 读数的来源如实改名：这一格来自库里的行，不是出厂默认。
-                    self.config.round_duration_source = "account_settings";
-                }
-            }
-            self.config
-                .account_round_durations
-                .insert(account_id.clone(), sec);
-        }
-        // 策略集合：行存在即为真相（显式空数组 = 本账户什么都不跑）。
-        for (account_id, keys) in &settings {
-            let Some(raw) = keys.get(crate::risk::account_store::STRATEGIES_SETTING) else {
-                continue;
-            };
-            match serde_json::from_str::<Vec<String>>(raw) {
-                Ok(set) => {
-                    let id = blitzkrieg_market_api::AccountId::from(account_id.as_str());
-                    if let Err(e) = self.accounts.set_strategies(&id, set, crate::db::now_ms()) {
+            let account_id_owned = account_id.clone();
+            let id = blitzkrieg_market_api::AccountId::from(account_id.as_str());
+            // Round anchor: only applied to accounts that exist in the book.
+            if let Some(raw) = keys.get(ROUND_DURATION_SETTING) {
+                let sec: i64 = match raw.trim().parse() {
+                    Ok(sec) => sec,
+                    Err(_) => {
                         tracing::warn!(
                             account = %account_id,
-                            error = %e.message,
-                            "account_settings strategies row could not be applied — \
-                             the boot-time env spelling stands for this account"
+                            value = %raw,
+                            "account_settings round anchor is not an integer — the boot-time \
+                             env value stands for this account"
                         );
+                        continue;
+                    }
+                };
+                if !self.config.allowed_round_secs.contains(&sec) {
+                    return Err(format!(
+                        "refusing to boot: account `{account_id}`'s stored round anchor {sec}s is \
+                         not declared by any market plugin (declared union: {:?}) — fix the \
+                         account_settings row or add the duration to a plugin",
+                        self.config.allowed_round_secs
+                    ));
+                }
+                if let Some(acc) = self.accounts.account_mut(&id) {
+                    let subscribed = acc.rounds.clone();
+                    if !subscribed.is_empty() && !subscribed.contains(&sec) {
+                        return Err(format!(
+                            "refusing to boot: account `{account_id}`'s stored round anchor {sec}s is \
+                             not in its subscribed round families ({subscribed:?}) — fix the \
+                             account_settings row or the account's ROUNDS"
+                        ));
                     }
                 }
-                Err(e) => tracing::warn!(
-                    account = %account_id,
-                    error = %e,
-                    "account_settings strategies row is not a JSON array — the boot-time \
-                     env spelling stands for this account"
-                ),
+                if account_id == default_id.as_str() {
+                    if self.config.round_duration_source == "cli_or_env" {
+                        tracing::warn!(
+                            stored = sec,
+                            effective = self.config.default_round_duration_sec,
+                            "account_settings holds a default-account round anchor, but the grid \
+                             is locked by an explicit CLI/env flag — the flag stands"
+                        );
+                    } else {
+                        self.config.default_round_duration_sec = sec;
+                        // 读数的来源如实改名：这一格来自库里的行，不是出厂默认。
+                        self.config.round_duration_source = "account_settings";
+                    }
+                }
+                self.config
+                    .account_round_durations
+                    .insert(account_id_owned.clone(), sec);
+            }
+            // 策略集合：行存在即为真相（显式空数组 = 本账户什么都不跑）。
+            if let Some(raw) = keys.get(STRATEGIES_SETTING) {
+                match serde_json::from_str::<Vec<String>>(raw) {
+                    Ok(set) => {
+                        if let Err(e) = self.accounts.set_strategies(&id, set, crate::db::now_ms()) {
+                            tracing::warn!(
+                                account = %account_id,
+                                error = %e.message,
+                                "account_settings strategies row could not be applied — \
+                                 the boot-time env spelling stands for this account"
+                            );
+                        }
+                    }
+                    Err(e) => tracing::warn!(
+                        account = %account_id,
+                        error = %e,
+                        "account_settings strategies row is not a JSON array — the boot-time \
+                         env spelling stands for this account"
+                    ),
+                }
             }
         }
         Ok(())
@@ -179,9 +174,7 @@ impl Core {
 
     /// The open durable store handle (`None` = no store on this core). The
     /// session boot uses it for the credential-row injection.
-    pub fn account_risk_db_handle(
-        &self,
-    ) -> Option<crate::risk::account_store::AccountRiskDb> {
+    pub fn account_risk_db_handle(&self) -> Option<crate::risk::account_store::AccountRiskDb> {
         self.account_risk_db.clone()
     }
 
@@ -348,14 +341,13 @@ impl Core {
                             acc.id
                         );
                     }
-                    let rounds_json = serde_json::to_string(&acc.rounds)
-                        .unwrap_or_else(|e| {
-                            panic!(
-                                "refusing to boot: env account `{}` rounds do not render \
+                    let rounds_json = serde_json::to_string(&acc.rounds).unwrap_or_else(|e| {
+                        panic!(
+                            "refusing to boot: env account `{}` rounds do not render \
                                  as JSON ({e})",
-                                acc.id
-                            )
-                        });
+                            acc.id
+                        )
+                    });
                     let row = crate::risk::account_store::AccountRow {
                         id: acc.id.as_str().to_string(),
                         name: acc.name.clone(),
@@ -391,6 +383,30 @@ impl Core {
                                 panic!(
                                     "refusing to boot: credential names materialization \
                                      failed for `{}` ({e})",
+                                    acc.id
+                                )
+                            });
+                    }
+                    // 策略集合也随整簿物化进 SQL，供后续 boot 通过
+                    // overlay_account_settings_from_db 读回。不写 `.env`。
+                    if !acc.strategies.is_empty() {
+                        let rendered = serde_json::to_string(&acc.strategies).unwrap_or_else(|e| {
+                            panic!(
+                                "refusing to boot: env account `{}` strategies do not render \
+                                 as JSON ({e})",
+                                acc.id
+                            )
+                        });
+                        s.risk_db()
+                            .save_setting(
+                                acc.id.as_str(),
+                                crate::risk::account_store::STRATEGIES_SETTING,
+                                Some(&rendered),
+                            )
+                            .unwrap_or_else(|e| {
+                                panic!(
+                                    "refusing to boot: env account `{}` strategies \
+                                     materialization failed ({e})",
                                     acc.id
                                 )
                             });
@@ -618,9 +634,7 @@ impl Core {
         let sql_policy_settings = sqlite.as_ref().map(|s| {
             s.risk_db()
                 .load_settings()
-                .unwrap_or_else(|e| {
-                    panic!("refusing to boot: account_settings read failed ({e})")
-                })
+                .unwrap_or_else(|e| panic!("refusing to boot: account_settings read failed ({e})"))
         });
         let execution_policy = {
             let policy = Self::load_execution_policy_at_boot(&config);
@@ -849,35 +863,54 @@ impl Core {
         }
         let mut intent_audit = crate::arbitration::AuditSink::new(accounts.active_id().as_str());
         intent_audit.enabled = config.intent_audit_enabled;
-        // 跨所套利弹窗 v2: the leg configuration reads from the SAME source
-        // the book came from (issue 751: ACCOUNT_* env — process env, then
-        // the `.env` file; issue 923 closed the migration window — the toml
-        // fallback is gone with the account one). The parse layer validates
-        // coherence (load_account_ledgers_from_env refuses an incoherent
-        // section), so a read here after a successful book load cannot fail
-        // semantically — "unconfigured" is the honest answer when no keys
-        // are present.
-        let arb_leg_config = crate::account::config::read_cross_venue_arb_from_env(
-            &crate::account::config::env_lookup_from_sources(
-                config.env_file_path.as_deref().map(std::path::Path::new),
-            ),
-        )
-        .map_err(|e| {
-            tracing::warn!(
-                error = %e.message,
-                "cross_venue_arb env section invalid at boot — running unconfigured"
-            );
-        })
-        .ok()
-        .flatten()
-        .inspect(|cfg| {
-            tracing::info!(
-                leg_a = %format!("{}/{}", cfg.leg_a_venue, cfg.leg_a_account),
-                leg_b = %format!("{}/{}", cfg.leg_b_venue, cfg.leg_b_account),
-                pairs = ?cfg.pairs,
-                "cross-venue arb legs configured (.env ACCOUNT_ARB_* rows)"
-            );
-        });
+        // 跨所套利弹窗 v2: the leg configuration reads from the store when one
+        // is open (SQLite is the durable home since the #1199 第六轮 ruling),
+        // falling back to the `.env` single-source for store-less cores. The
+        // parse layer validates coherence, so a read here after a successful
+        // book load cannot fail semantically — "unconfigured" is the honest
+        // answer when no keys are present.
+        let arb_leg_config = if let Some(store) = &store {
+            store
+                .load_arb_config()
+                .map_err(|e| {
+                    tracing::warn!(
+                        error = %e.message,
+                        "cross_venue_arb store section invalid at boot — running unconfigured"
+                    );
+                })
+                .ok()
+                .flatten()
+                .inspect(|cfg| {
+                    tracing::info!(
+                        leg_a = %format!("{}/{}", cfg.leg_a_venue, cfg.leg_a_account),
+                        leg_b = %format!("{}/{}", cfg.leg_b_venue, cfg.leg_b_account),
+                        pairs = ?cfg.pairs,
+                        "cross-venue arb legs configured (SQLite arb_pairs row)"
+                    );
+                })
+        } else {
+            crate::account::config::read_cross_venue_arb_from_env(
+                &crate::account::config::env_lookup_from_sources(
+                    config.env_file_path.as_deref().map(std::path::Path::new),
+                ),
+            )
+            .map_err(|e| {
+                tracing::warn!(
+                    error = %e.message,
+                    "cross_venue_arb env section invalid at boot — running unconfigured"
+                );
+            })
+            .ok()
+            .flatten()
+            .inspect(|cfg| {
+                tracing::info!(
+                    leg_a = %format!("{}/{}", cfg.leg_a_venue, cfg.leg_a_account),
+                    leg_b = %format!("{}/{}", cfg.leg_b_venue, cfg.leg_b_account),
+                    pairs = ?cfg.pairs,
+                    "cross-venue arb legs configured (.env ACCOUNT_ARB_* rows)"
+                );
+            })
+        };
         // E-VA: the virtual pots are built from the config's caps BEFORE the
         // config moves into the struct (the caps are copied, so a later
         // runtime config mutation cannot move a quota mid-session).
@@ -1121,112 +1154,112 @@ impl Core {
         core
     }
 
-/// 从 `accounts` 表的行重建账户簿（SQL 权威，操作者裁决 2026-11-14）。
-/// Fail-closed：任何一个格子的形状不对都拒绝启动——「写进去的和读出来的
-/// 不是同一个事实」的簿不允许交易。策略集合不在行里（它们住在
-/// `account_settings`，由 `install_risk_db` 的 overlay 负责）。
-fn ledger_book_from_rows(
-    rows: &[crate::risk::account_store::AccountRow],
-    db: &crate::risk::account_store::AccountRiskDb,
-    now_ms: i64,
-) -> crate::account::AccountLedgers {
-    use crate::account::{Account, AccountLedgers, AccountStatus};
-    let mut accounts = Vec::with_capacity(rows.len());
-    for row in rows {
-        // `defaults` 是策略段选择器的保留拼写（env_state.rs：它永远不是
-        // 真实账户 id）——`save_policy_section` 为它 ensure 了一个行，
-        // 这里不许把它物化成账户。
-        if row.id.eq_ignore_ascii_case("defaults") {
-            continue;
-        }
-        if row.market_type != "prediction" {
-            panic!(
-                "refusing to boot: accounts row `{}` has unknown market_type `{}` \
+    /// 从 `accounts` 表的行重建账户簿（SQL 权威，操作者裁决 2026-11-14）。
+    /// Fail-closed：任何一个格子的形状不对都拒绝启动——「写进去的和读出来的
+    /// 不是同一个事实」的簿不允许交易。策略集合不在行里（它们住在
+    /// `account_settings`，由 `install_risk_db` 的 overlay 负责）。
+    fn ledger_book_from_rows(
+        rows: &[crate::risk::account_store::AccountRow],
+        db: &crate::risk::account_store::AccountRiskDb,
+        now_ms: i64,
+    ) -> crate::account::AccountLedgers {
+        use crate::account::{Account, AccountLedgers, AccountStatus};
+        let mut accounts = Vec::with_capacity(rows.len());
+        for row in rows {
+            // `defaults` 是策略段选择器的保留拼写（env_state.rs：它永远不是
+            // 真实账户 id）——`save_policy_section` 为它 ensure 了一个行，
+            // 这里不许把它物化成账户。
+            if row.id.eq_ignore_ascii_case("defaults") {
+                continue;
+            }
+            if row.market_type != "prediction" {
+                panic!(
+                    "refusing to boot: accounts row `{}` has unknown market_type `{}` \
                  (fail-closed: the durable book must parse or the kernel must not trade)",
-                row.id, row.market_type
-            );
+                    row.id, row.market_type
+                );
+            }
+            let status = match row.status.as_str() {
+                "active" => AccountStatus::Active,
+                "read_only" => AccountStatus::ReadOnly,
+                "frozen" => AccountStatus::Frozen,
+                "suspended" => AccountStatus::Suspended {
+                    reason: "suspended (reason not stated in the store row)".into(),
+                },
+                other => panic!(
+                    "refusing to boot: accounts row `{}` has unknown status `{other}`",
+                    row.id
+                ),
+            };
+            let rounds: Vec<i64> = serde_json::from_str(&row.rounds_json).unwrap_or_else(|e| {
+                panic!(
+                    "refusing to boot: accounts row `{}` rounds_json malformed ({e})",
+                    row.id
+                )
+            });
+            let opening_equity = row.opening_equity.as_deref().map(|s| {
+                use std::str::FromStr as _;
+                rust_decimal::Decimal::from_str(s).unwrap_or_else(|_| {
+                    panic!(
+                        "refusing to boot: accounts row `{}` opening_equity `{s}` is not a decimal",
+                        row.id
+                    )
+                })
+            });
+            let credential_keys = db
+                .load_account_credential_keys(&row.id)
+                .unwrap_or_else(|e| {
+                    panic!(
+                        "refusing to boot: account_credentials read for `{}` failed ({e})",
+                        row.id
+                    )
+                })
+                .map(|names| crate::account::CredentialKeys {
+                    api_key_env: names.api_key_env,
+                    secret_env: names.secret_env,
+                    passphrase_env: names.passphrase_env,
+                    private_key_env: names.private_key_env,
+                    loaded: true,
+                })
+                .unwrap_or_default();
+            accounts.push(Account {
+                id: crate::model::AccountId::from(row.id.as_str()),
+                name: row.name.clone(),
+                market_type: blitzkrieg_market_api::MarketType::Prediction,
+                status,
+                credential_keys,
+                venue: row.venue.clone(),
+                trading_enabled: row.trading_enabled,
+                strategies: Vec::new(),
+                rounds,
+                opening_equity,
+                updated_at_ms: row.updated_at_ms,
+            });
         }
-        let status = match row.status.as_str() {
-            "active" => AccountStatus::Active,
-            "read_only" => AccountStatus::ReadOnly,
-            "frozen" => AccountStatus::Frozen,
-            "suspended" => AccountStatus::Suspended {
-                reason: "suspended (reason not stated in the store row)".into(),
-            },
-            other => panic!(
-                "refusing to boot: accounts row `{}` has unknown status `{other}`",
-                row.id
-            ),
+        if accounts.is_empty() {
+            return AccountLedgers::single_default(now_ms);
+        }
+        // active：配置里有 `default` 就是它，否则第一行（与 env 装载器同一规则）。
+        let default_id = crate::model::default_account_id();
+        let active = if accounts.iter().any(|a| a.id == default_id) {
+            default_id
+        } else {
+            accounts[0].id.clone()
         };
-        let rounds: Vec<i64> = serde_json::from_str(&row.rounds_json).unwrap_or_else(|e| {
-            panic!(
-                "refusing to boot: accounts row `{}` rounds_json malformed ({e})",
-                row.id
-            )
-        });
-        let opening_equity = row.opening_equity.as_deref().map(|s| {
-            use std::str::FromStr as _;
-            rust_decimal::Decimal::from_str(s).unwrap_or_else(|_| {
-                panic!(
-                    "refusing to boot: accounts row `{}` opening_equity `{s}` is not a decimal",
-                    row.id
-                )
-            })
-        });
-        let credential_keys = db
-            .load_account_credential_keys(&row.id)
-            .unwrap_or_else(|e| {
-                panic!(
-                    "refusing to boot: account_credentials read for `{}` failed ({e})",
-                    row.id
-                )
-            })
-            .map(|names| crate::account::CredentialKeys {
-                api_key_env: names.api_key_env,
-                secret_env: names.secret_env,
-                passphrase_env: names.passphrase_env,
-                private_key_env: names.private_key_env,
-                loaded: true,
-            })
-            .unwrap_or_default();
-        accounts.push(Account {
-            id: crate::model::AccountId::from(row.id.as_str()),
-            name: row.name.clone(),
-            market_type: blitzkrieg_market_api::MarketType::Prediction,
-            status,
-            credential_keys,
-            venue: row.venue.clone(),
-            trading_enabled: row.trading_enabled,
-            strategies: Vec::new(),
-            rounds,
-            opening_equity,
-            updated_at_ms: row.updated_at_ms,
-        });
+        // display：`kernel_meta.display_account` 行（`save_display_account` 的
+        // 家）；没有行或缺指 → 与 active 同格（env 装载器的派生规则）。
+        let display = db
+            .load_kernel_meta(crate::db::META_DISPLAY_ACCOUNT)
+            .ok()
+            .flatten()
+            .map(|d| crate::model::AccountId::from(d.as_str()))
+            .filter(|d| accounts.iter().any(|a| &a.id == d))
+            .unwrap_or_else(|| active.clone());
+        AccountLedgers::new_with_display(accounts, active, display)
     }
-    if accounts.is_empty() {
-        return AccountLedgers::single_default(now_ms);
-    }
-    // active：配置里有 `default` 就是它，否则第一行（与 env 装载器同一规则）。
-    let default_id = crate::model::default_account_id();
-    let active = if accounts.iter().any(|a| a.id == default_id) {
-        default_id
-    } else {
-        accounts[0].id.clone()
-    };
-    // display：`kernel_meta.display_account` 行（`save_display_account` 的
-    // 家）；没有行或缺指 → 与 active 同格（env 装载器的派生规则）。
-    let display = db
-        .load_kernel_meta(crate::db::META_DISPLAY_ACCOUNT)
-        .ok()
-        .flatten()
-        .map(|d| crate::model::AccountId::from(d.as_str()))
-        .filter(|d| accounts.iter().any(|a| &a.id == d))
-        .unwrap_or_else(|| active.clone());
-    AccountLedgers::new_with_display(accounts, active, display)
-}
 
-/// #363: the boot-time policy load. Malformed input is audited
-/// (`load-refused`) and logged as a warning — the boot continues with the
+    /// #363: the boot-time policy load. Malformed input is audited
+    /// (`load-refused`) and logged as a warning — the boot continues with the
     /// neutral (no-policy) kernel instead of dying. This mirrors the cockpit
     /// families' posture (warn + keep last-known-good): a bad POLICY_* key in
     /// `.env` must not take the whole kernel down, and the operator can fix
@@ -1552,9 +1585,11 @@ fn ledger_book_from_rows(
             None => None,
         };
         let accounts = match &sql_rows {
-            Some(rows) if !rows.is_empty() => {
-                Self::ledger_book_from_rows(rows, self.account_risk_db.as_ref().expect("checked above"), now_ms)
-            }
+            Some(rows) if !rows.is_empty() => Self::ledger_book_from_rows(
+                rows,
+                self.account_risk_db.as_ref().expect("checked above"),
+                now_ms,
+            ),
             _ => {
                 let env_file = self
                     .config
@@ -1564,10 +1599,8 @@ fn ledger_book_from_rows(
                     .ok_or_else(|| "env_file_path not set".to_string())?;
                 // Env-only (issue 923): no legacy toml fallback — a .env without
                 // ACCOUNT_LIST reloads into the zero-config single default.
-                crate::account::config::load_account_ledgers_for_reload(
-                    env_file, now_ms, allowed,
-                )
-                .map_err(|e| e.message)?
+                crate::account::config::load_account_ledgers_for_reload(env_file, now_ms, allowed)
+                    .map_err(|e| e.message)?
             }
         };
         self.accounts.reload_config(accounts)
@@ -1613,14 +1646,12 @@ fn ledger_book_from_rows(
     }
 
     /// The legacy env spelling of the two switches (read-only fallback).
-    fn shadow_switches_from_env(
-        env_path: Option<&str>,
-    ) -> Result<(bool, bool), String> {
+    fn shadow_switches_from_env(env_path: Option<&str>) -> Result<(bool, bool), String> {
         let path = env_path
             .map(std::path::Path::new)
             .ok_or_else(|| "env_file_path not set".to_string())?;
-        let content = std::fs::read_to_string(path)
-            .map_err(|e| format!("failed to read .env: {e}"))?;
+        let content =
+            std::fs::read_to_string(path).map_err(|e| format!("failed to read .env: {e}"))?;
         let mut enabled = false;
         let mut auto_evolve = false;
         for line in content.lines() {
@@ -1633,7 +1664,7 @@ fn ledger_book_from_rows(
                             other => {
                                 return Err(format!(
                                     "SHADOW_ENABLED must be true/false, got: {other}"
-                                ))
+                                ));
                             }
                         };
                     }
@@ -1644,7 +1675,7 @@ fn ledger_book_from_rows(
                             other => {
                                 return Err(format!(
                                     "SHADOW_AUTO_EVOLVE must be true/false, got: {other}"
-                                ))
+                                ));
                             }
                         };
                     }

@@ -569,7 +569,9 @@ impl AccountRiskDb {
                 })
                 .map_err(|e| format!("account_credentials query failed: {e}"))?;
             match rows.next() {
-                Some(row) => row.map(Some).map_err(|e| format!("account_credentials row failed: {e}")),
+                Some(row) => row
+                    .map(Some)
+                    .map_err(|e| format!("account_credentials row failed: {e}")),
                 None => Ok(None),
             }
         })

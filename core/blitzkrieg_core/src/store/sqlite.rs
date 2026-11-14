@@ -669,6 +669,54 @@ impl super::StoreApi for SqliteStore {
         Ok(())
     }
 
+    fn load_arb_config(&self) -> Result<Option<crate::account::CrossVenueArbConfig>, CoreError> {
+        self.risk
+            .db()
+            .with_connection(|conn| {
+                let mut stmt = conn
+                    .prepare(
+                        "SELECT leg_a_venue, leg_a_account, leg_b_venue, leg_b_account, pairs_json \
+                         FROM arb_pairs WHERE id = 1",
+                    )
+                    .map_err(|e| CoreError::new(CoreErrorCode::Internal, format!("{e}")))?;
+                let row = stmt.query_row([], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, String>(3)?,
+                        r.get::<_, Option<String>>(4)?,
+                    ))
+                });
+                match row {
+                    Ok((leg_a_venue, leg_a_account, leg_b_venue, leg_b_account, pairs_json)) => {
+                        let pairs: Vec<String> = pairs_json
+                            .as_deref()
+                            .map(|s| serde_json::from_str(s).unwrap_or_default())
+                            .unwrap_or_default();
+                        Ok(Some(crate::account::CrossVenueArbConfig {
+                            leg_a_venue,
+                            leg_a_account,
+                            leg_b_venue,
+                            leg_b_account,
+                            pairs,
+                        }))
+                    }
+                    Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+                    Err(e) => Err(CoreError::new(
+                        CoreErrorCode::Internal,
+                        format!("arb config read failed: {e}"),
+                    )),
+                }
+            })
+            .map_err(|e| {
+                CoreError::new(
+                    CoreErrorCode::Internal,
+                    format!("arb config read failed: {e}"),
+                )
+            })
+    }
+
     fn save_policy_section(
         &self,
         account_id: &str,
@@ -747,7 +795,10 @@ impl super::StoreApi for SqliteStore {
             let b64 = crate::db::credentials::encode_blob(&blob);
             self.risk
                 .save_kernel_meta(
-                    &format!("{}{name}", crate::risk::account_store::CREDENTIAL_META_PREFIX),
+                    &format!(
+                        "{}{name}",
+                        crate::risk::account_store::CREDENTIAL_META_PREFIX
+                    ),
                     &b64,
                 )
                 .map_err(|e| {

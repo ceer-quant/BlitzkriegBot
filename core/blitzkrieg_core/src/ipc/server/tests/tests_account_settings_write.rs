@@ -85,6 +85,7 @@ fn two_account_book(now: i64) -> crate::account::AccountLedgers {
     )
 }
 
+#[allow(dead_code)]
 fn env_map(path: &std::path::Path) -> std::collections::HashMap<String, String> {
     std::fs::read_to_string(path)
         .unwrap_or_default()
@@ -305,9 +306,7 @@ async fn strategy_isolation_fixture() -> (
 }
 
 /// 账户 → 策略集合行（SQLite 的 `account_settings.strategies`）。
-fn strategy_sets(
-    db_path: &std::path::Path,
-) -> std::collections::BTreeMap<String, String> {
+fn strategy_sets(db_path: &std::path::Path) -> std::collections::BTreeMap<String, String> {
     crate::risk::account_store::AccountRiskDb::open(db_path)
         .expect("reopen the store")
         .load_settings()

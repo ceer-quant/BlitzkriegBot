@@ -364,7 +364,10 @@ fn unfreeze_writes_env_back_and_entries_stay_open_after_rebuild() {
 
     // `.env` 逐字节不动——唯一写入者是安装器，内核不碰。
     let env_after = std::fs::read_to_string(&env_path).expect("env readable");
-    assert_eq!(env_after, env_before, "unfreeze must not touch the .env: {env_after}");
+    assert_eq!(
+        env_after, env_before,
+        "unfreeze must not touch the .env: {env_after}"
+    );
 
     // 持久化半边：accounts 表里的 default 行翻成 active / trading-on。
     let rows = crate::risk::account_store::AccountRiskDb::open(root.join("store.sqlite"))
@@ -376,16 +379,11 @@ fn unfreeze_writes_env_back_and_entries_stay_open_after_rebuild() {
         .find(|r| r.id == "default")
         .expect("default row present");
     assert_eq!(row.status, "active", "status row is active: {rows:?}");
-    assert!(
-        row.trading_enabled,
-        "trading_enabled row is on: {rows:?}"
-    );
+    assert!(row.trading_enabled, "trading_enabled row is on: {rows:?}");
 
     // Restart 从同一 store 读：SQL 行是权威，env 里的 stale frozen 不再参与门禁。
-    let fresh = crate::account::AccountLedgers::new(
-        Vec::new(),
-        crate::account::AccountId::from("default"),
-    );
+    let fresh =
+        crate::account::AccountLedgers::new(Vec::new(), crate::account::AccountId::from("default"));
     let mut c2 = crate::service::Core::with_account_book(cfg(), fresh);
     crate::service::reconcile_config_gates(&mut c2, now);
     assert!(

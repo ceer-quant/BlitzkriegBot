@@ -34,8 +34,6 @@ impl blitzkrieg_market_api::MarketPlugin for CredStubPlugin {
 
 #[tokio::test]
 async fn the_write_battery_never_touches_the_env_file() {
-    let _lock = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
-
     let dir = std::env::temp_dir().join(format!("bk-env-readonly-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -53,16 +51,23 @@ async fn the_write_battery_never_touches_the_env_file() {
         raw.to_vec()
     });
     // SAFETY: the ENV_LOCK serializes every test that touches this var; the
-    // guard restores the boot spelling on drop.
+    // guard restores the boot spelling on drop. The lock is scoped to the
+    // synchronous env-var setup and dropped before the first `.await` so it
+    // is never held across a suspension point.
     struct Restore;
     impl Drop for Restore {
         fn drop(&mut self) {
             #[cfg(unix)]
-            unsafe { std::env::remove_var(MASTER_KEY_ENV) };
+            unsafe {
+                std::env::remove_var(MASTER_KEY_ENV)
+            };
         }
     }
-    unsafe { std::env::set_var(MASTER_KEY_ENV, &key) };
-    let _restore = Restore;
+    let _restore = {
+        let _lock = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        unsafe { std::env::set_var(MASTER_KEY_ENV, &key) };
+        Restore
+    };
 
     let cfg = CoreConfig {
         db_path: Some(dir.join("store.sqlite")),
@@ -77,7 +82,7 @@ async fn the_write_battery_never_touches_the_env_file() {
     let mut core = Core::new(cfg.clone());
     core.set_balance(cfg.dry_seed_balance);
     let core = Arc::new(AsyncMutex::new(core));
-    let mut registry = crate::market::registry::MarketPluginRegistry::new();
+    let registry = crate::market::registry::MarketPluginRegistry::new();
     registry.register(Box::new(CredStubPlugin));
     let peer = PeerAuth::SameUid { uid: own_uid() };
 

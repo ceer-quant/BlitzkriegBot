@@ -159,8 +159,6 @@ pub fn persist_market_plugin(
     persist_market_plugin_to(&state_path(), plugin, actor, now_ms)
 }
 
-
-
 /// Write (or clear) the persisted market-plugin choice. issue #1199 第六轮
 /// （操作者裁决 2026-11-14）：`.env` 对内核只读——config.json 的 cell 是
 /// 这一类进程级事实的文件落点，SQL 收口（kernel_meta）随 #1200；
@@ -189,8 +187,6 @@ pub fn persist_market_plugin_to(
     Ok(())
 }
 
-
-
 /// Write (or clear) the persisted round duration. issue #1199 第六轮：
 /// `.env` 对内核只读；每账户轮次锚点的家是 SQLite（`account_settings`，
 /// `round_duration.set`），本全局 cell 只服务 config.json 的兼容读面。
@@ -217,7 +213,6 @@ pub fn persist_round_duration_to(
     std::fs::rename(&tmp, path)?;
     Ok(())
 }
-
 
 /// #458: append one JSONL record for a manual, destructive operation
 /// (`system.reset_trading`; #456's force-close rides the same file). The

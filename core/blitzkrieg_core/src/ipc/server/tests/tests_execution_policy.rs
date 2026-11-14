@@ -131,7 +131,9 @@ async fn a_set_still_refuses_an_operator_edited_policy_file() {
     assert!(
         !rows
             .get("acct-o")
-            .map(|s| s.keys().any(|k| k.starts_with("POLICY_BUDGET_RATIO_ACCT_O")))
+            .map(|s| s
+                .keys()
+                .any(|k| k.starts_with("POLICY_BUDGET_RATIO_ACCT_O")))
             .unwrap_or(false),
         "nothing landed in the store under the refusal: {rows:?}"
     );
