@@ -447,8 +447,8 @@ const cumStats = computed(() => {
       // （未知盈亏的行根本不进 summary 的 fold，是内核侧职责）。
       unknownPnlCount: 0,
       avgHold: s.avgHoldTimeSec,
-      best: s.best,
-      worst: s.worst,
+      bestTradePnl: s.bestTradePnl,
+      worstTradePnl: s.worstTradePnl,
       fromSummary: true,
     }
   }
@@ -459,10 +459,11 @@ const cumStats = computed(() => {
   const unknownPnlCount = rows.length - known.length
   const net = known.reduce((x, t) => x + Number(t.netPnlUsd), 0)
   const wins = known.filter((t) => Number(t.netPnlUsd) > 0).length
-  const pcts = known
-    .map((t) => (isKnownPnl(t) ? Number(t.netPnlPct) : null))
-    .filter((v): v is number => v != null && Number.isFinite(v))
   const fees = known.reduce((x, t) => x + (Number(t.feesUsd) || 0), 0)
+  // 最佳/最差单笔与 summary 同口径（USD 净额），不再折叠 netPnlPct 百分数：
+  // 百分数与美元金额不是同一量纲，折叠口径混用会把「最佳单笔」读成百分数，
+  // 与 trade_summary 的 bestTradePnl/worstTradePnl 对不上。
+  const usds = known.map((t) => Number(t.netPnlUsd)).filter((v): v is number => Number.isFinite(v))
   return {
     total: rows.length,
     // `netPnlUsd` is already after fees, so gross is net plus the fees back —
@@ -476,8 +477,8 @@ const cumStats = computed(() => {
     winRate: winRateOf(wins, known.length - wins),
     unknownPnlCount,
     avgHold: undefined as number | undefined,
-    best: pcts.length ? Math.max(...pcts) : undefined,
-    worst: pcts.length ? Math.min(...pcts) : undefined,
+    bestTradePnl: usds.length ? Math.max(...usds) : undefined,
+    worstTradePnl: usds.length ? Math.min(...usds) : undefined,
     fromSummary: false,
   }
 })
@@ -940,7 +941,10 @@ const {
 
 const expiredOrderRows = computed(() => orderRows.value.filter((o) => o.status === 'LIVE' || o.status === 'PARTIALLY_FILLED' || o.status === 'PENDING').filter(orderExpired))
 const positionUnrealized = computed(() =>
-  positions.value.reduce((a, p) => a + (Number(p.unrealizedPct) || 0), 0),
+  positions.value.reduce(
+    (a, p) => a + ((Number(p.currentPrice) - Number(p.entryPrice)) * (Number(p.shares) || 0) || 0),
+    0,
+  ),
 )
 
 // ── 现金流水卡（account.journal）—— 卡体与九类标签映射拆到
