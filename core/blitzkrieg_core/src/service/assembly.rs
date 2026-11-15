@@ -303,15 +303,29 @@ impl Core {
             // 再把 .env 里独有的账户补上。
             if !rows.is_empty() {
                 let mut sql_accounts = Self::ledger_book_from_rows(&rows, s.risk_db(), now_ms());
-                let sql_ids: std::collections::HashSet<String> = sql_accounts
+                let sql_ids: Vec<String> = sql_accounts
                     .account_list()
                     .iter()
                     .map(|a| a.id.as_str().to_string())
                     .collect();
+                // 加载删除墓碑：boot 时 .env 补账不得把已删除的账户复活。
+                // 墓碑 key 形态：`removed_account.<account_id>`，由
+                // `SqliteStore::remove_account` 在删除时写入。
+                let removed: Vec<String> = s
+                    .risk_db()
+                    .load_kernel_meta_by_prefix("removed_account.")
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|(k, _)| k.strip_prefix("removed_account.").unwrap_or(&k).to_string())
+                    .collect();
                 for acc in accounts.account_list() {
-                    if !sql_ids.contains(acc.id.as_str()) {
-                        let _ = sql_accounts.insert(acc.clone());
+                    if sql_ids.iter().any(|id| id == acc.id.as_str()) {
+                        continue;
                     }
+                    if removed.iter().any(|id| id == acc.id.as_str()) {
+                        continue; // 墓碑：已删除，不复活
+                    }
+                    let _ = sql_accounts.insert(acc.clone());
                 }
                 accounts = sql_accounts;
             } else {

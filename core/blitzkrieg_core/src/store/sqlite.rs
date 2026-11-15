@@ -401,6 +401,19 @@ impl super::StoreApi for SqliteStore {
                 format!("the store names no account `{account_id}`"),
             ));
         }
+        // 写删除墓碑：boot 时 .env 补账不得把已删除的账户复活。
+        // 墓碑与 accounts 表在同一 SQLite 文件，单写入口，不跨库。
+        self.risk
+            .save_kernel_meta(
+                &format!("removed_account.{}", account_id),
+                &crate::db::now_ms().to_string(),
+            )
+            .map_err(|e| {
+                CoreError::new(
+                    CoreErrorCode::Internal,
+                    format!("account remove tombstone write failed: {e}"),
+                )
+            })?;
         Ok(())
     }
 
