@@ -882,9 +882,11 @@ pub struct CloseFilledResult {
     pub closed: usize,
 }
 
-/// Ledger balance readout. Wire = camelCase; every Decimal travels as a string
-/// via `crate::decimal` (no f64 precision loss), optional fields are omitted
-/// when absent so older cores read "unknown", never zero.
+/// Ledger balance readout. Wire = camelCase; every Decimal travels via
+/// `crate::decimal` as a JSON **number**: finite values serialize as f64
+/// (≤17 significant digits round-trip losslessly; only non-finite values
+/// fall back to a string), optional fields are omitted when absent so
+/// older cores read "unknown", never zero.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BalanceResult {

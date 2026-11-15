@@ -872,24 +872,56 @@ impl Core {
         // book load cannot fail semantically — "unconfigured" is the honest
         // answer when no keys are present.
         let arb_leg_config = if let Some(store) = &store {
-            store
-                .load_arb_config()
-                .map_err(|e| {
-                    tracing::warn!(
-                        error = %e.message,
-                        "cross_venue_arb store section invalid at boot — running unconfigured"
+            match store.load_arb_config() {
+                // P2-10 (#1199): a store is open but `arb_pairs` has no row —
+                // the `.env` single-source is NOT consulted in this
+                // configuration, so any leftover ACCOUNT_ARB_* keys there are
+                // silently dead. Still ignored (SQLite is the authoritative
+                // carrier), but the operator must be told, once, loudly.
+                Ok(None) => {
+                    let env_lookup = crate::account::config::env_lookup_from_sources(
+                        config.env_file_path.as_deref().map(std::path::Path::new),
                     );
-                })
-                .ok()
-                .flatten()
-                .inspect(|cfg| {
-                    tracing::info!(
-                        leg_a = %format!("{}/{}", cfg.leg_a_venue, cfg.leg_a_account),
-                        leg_b = %format!("{}/{}", cfg.leg_b_venue, cfg.leg_b_account),
-                        pairs = ?cfg.pairs,
-                        "cross-venue arb legs configured (SQLite arb_pairs row)"
-                    );
-                })
+                    let env_arb_present = [
+                        "ACCOUNT_ARB_LEG_A_VENUE",
+                        "ACCOUNT_ARB_LEG_A_ACCOUNT",
+                        "ACCOUNT_ARB_LEG_B_VENUE",
+                        "ACCOUNT_ARB_LEG_B_ACCOUNT",
+                        "ACCOUNT_ARB_PAIRS",
+                    ]
+                    .into_iter()
+                    .any(|key| {
+                        env_lookup(key)
+                            .map(|v| !v.trim().is_empty())
+                            .unwrap_or(false)
+                    });
+                    if env_arb_present {
+                        tracing::warn!(
+                            ".env arb config present but ignored — SQLite arb_pairs \
+                             is the authoritative carrier (issue #1199); run \
+                             arb.config.set to migrate"
+                        );
+                    }
+                    None
+                }
+                other => other
+                    .map_err(|e| {
+                        tracing::warn!(
+                            error = %e.message,
+                            "cross_venue_arb store section invalid at boot — running unconfigured"
+                        );
+                    })
+                    .ok()
+                    .flatten()
+                    .inspect(|cfg| {
+                        tracing::info!(
+                            leg_a = %format!("{}/{}", cfg.leg_a_venue, cfg.leg_a_account),
+                            leg_b = %format!("{}/{}", cfg.leg_b_venue, cfg.leg_b_account),
+                            pairs = ?cfg.pairs,
+                            "cross-venue arb legs configured (SQLite arb_pairs row)"
+                        );
+                    }),
+            }
         } else {
             crate::account::config::read_cross_venue_arb_from_env(
                 &crate::account::config::env_lookup_from_sources(
