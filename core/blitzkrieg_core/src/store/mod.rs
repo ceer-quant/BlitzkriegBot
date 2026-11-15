@@ -180,6 +180,27 @@ pub trait StoreApi: Send + Sync {
     ) -> Result<(), CoreError>;
 }
 
+/// Test-only seam for the carrier decision (the same gating pattern as
+/// `strategies::test_support`: compiled for in-process tests or with the
+/// `test-support` feature, never in the production binary). Production
+/// assembly wires exactly one backend — the `SqliteStore` from
+/// `config.db_path` — so a non-SQLite `StoreApi` implementation has no way
+/// in; the backend-swap proof (`tests/store_backend_parity.rs`) drives the
+/// SAME seam the production writers use with a `MemoryStore` carrier, and
+/// this face exists for that alone.
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_support {
+    use super::StoreApi;
+
+    /// Install an arbitrary [`StoreApi`] backend on a core (replacing any
+    /// assembly-wired store). The caller keeps its own read-back handle —
+    /// the core has no store getter, by design: production reads go through
+    /// the domain faces, not the carrier.
+    pub fn install_store(core: &mut crate::service::Core, store: Box<dyn StoreApi>) {
+        core.store = Some(store);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
