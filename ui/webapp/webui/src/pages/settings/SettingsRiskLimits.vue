@@ -96,7 +96,7 @@ function syncBuffers(d: RiskLimitsDoc): void {
 }
 
 /** 下一笔策略开仓就被这个 bound 约束（live）；其余三项重启后武装。 */
-const NEXT_SESSION_FIELDS = new Set(['maxDailyDrawdownUsd', 'maxConsecutiveLosses', 'cooldownMinutes'])
+const NEXT_SESSION_FIELDS = new Set(['maxConsecutiveLosses', 'cooldownMinutes'])
 function effectLabel(effect: string): string {
   return effect === 'live' ? '立即生效' : effect === 'next_session' ? '重启后生效' : effect
 }

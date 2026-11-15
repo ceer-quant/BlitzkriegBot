@@ -51,6 +51,11 @@ impl Core {
         let default_id = crate::model::default_account_id();
         if let Some(row) = risks.get(default_id.as_str()) {
             self.risk.config_mut().systemic.account = row.clone();
+            // issue #1199 P1-6: 矩阵 max_daily_drawdown_usd 即日亏熔断预算（risk/limits.rs §4.2：
+            // "THE SAME BUDGET … no second daily-loss counter exists"）。库里的行到位后同步进
+            // PositionConfig，使日亏熔断器（daily_loss_gate.rs）读到持久化后的真实值；0 = off，
+            // 语义与熔断器一致。
+            self.config.positions.max_daily_loss_usd = row.max_daily_drawdown_usd.value();
         }
         if let Some(exit) = exits.get(default_id.as_str()) {
             self.config.positions.exit = exit.clone();

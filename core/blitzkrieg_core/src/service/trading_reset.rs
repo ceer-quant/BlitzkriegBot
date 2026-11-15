@@ -243,7 +243,7 @@ impl Core {
             "maxDailyDrawdownUsd",
             &matrix.max_daily_drawdown_usd,
             patch.max_daily_drawdown_usd,
-            "next_session",
+            "live",
         )?;
         plan(
             "maxPositionSize",
@@ -281,6 +281,15 @@ impl Core {
         // `install_account_risk_row` (account_store.rs); this file keeps the
         // plan/persist orchestration only.
         let row = self.install_account_risk_row(&target, &matrix, patch);
+
+        // issue #1199 P1-6: max_daily_drawdown_usd 是日亏熔断预算，与
+        // PositionConfig.max_daily_loss_usd 为同一预算；setSystemic 写入后
+        // 同步进内存，使本会话立即按新值裁决（live，与 maxSingleLossUsd 一致）。
+        if changes.iter().any(|c| c.field == "max_daily_drawdown_usd") {
+            self.config.positions.max_daily_loss_usd = row.max_daily_drawdown_usd.value();
+            let positions = self.config.positions.clone();
+            self.positions.set_config(positions);
+        }
 
         // The ONE durable-write exit (issue #1199 T-03, zeroed): the carrier
         // decision is `persist_risk_bounds` alone — the DB store when one is
