@@ -724,10 +724,14 @@ impl Core {
                 ));
             }
         }
+        let persisted = self.account_risk_db.is_some();
         // 操作者裁决 2026-11-14：轮次落 SQLite `account_settings`（key=round.duration_sec），不再写 `.env`；持久优先失败即拒绝，无库仅内存生效。
         if let Some(db) = self.account_risk_db.clone() {
             let value = sec.map(|s| s.to_string());
             db.save_setting(
+                account_id,
+                crate::risk::account_store::ROUND_DURATION_SETTING,
+                value.as_deref(),
             )
             .map_err(|e| {
                 CoreError::new(

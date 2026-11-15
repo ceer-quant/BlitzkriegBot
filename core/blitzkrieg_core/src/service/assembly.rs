@@ -125,6 +125,27 @@ impl Core {
                     .account_round_durations
                     .insert(account_id_owned.clone(), sec);
             }
+            // 策略集合：行存在即为真相（显式空数组 = 本账户什么都不跑）。
+            if let Some(raw) = keys.get(STRATEGIES_SETTING) {
+                match serde_json::from_str::<Vec<String>>(raw) {
+                    Ok(set) => {
+                        if let Err(e) = self.accounts.set_strategies(&id, set, crate::db::now_ms())
+                        {
+                            tracing::warn!(
+                                account = %account_id,
+                                error = %e.message,
+                                "account_settings strategies row could not be applied — \
+                                 the boot-time env spelling stands for this account"
+                            );
+                        }
+                    }
+                    Err(e) => tracing::warn!(
+                        account = %account_id,
+                        error = %e,
+                        "account_settings strategies row is not a JSON array — the boot-time \
+                         env spelling stands for this account"
+                    ),
+                }
             }
         }
         Ok(())

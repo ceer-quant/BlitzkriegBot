@@ -36,6 +36,374 @@ pub const SHADOW_ENABLED_META: &str = "shadow_enabled";
 /// `kernel_meta` key: Shadow Evolution unattended application on/off.
 pub const SHADOW_AUTO_EVOLVE_META: &str = "shadow_auto_evolve";
 
+/// `kernel_meta` key prefix for UI-submitted credential values:
+/// `credential.<ENV_VAR_NAME>` → AES-256-GCM sealed blob, base64-encoded
+/// (nonce || ciphertext || tag). The master key is `BLITZKRIEG_DB_KEY`;
+/// the plaintext value never lands anywhere on disk.
+pub const CREDENTIAL_META_PREFIX: &str = "credential.";
+
+/// One row of the `accounts` table — the durable account book's raw shape.
+/// The boot parses these into `Account` values (fail-closed on malformed
+/// cells: a book that is not what was written must not trade).
+#[derive(Debug, Clone)]
+pub struct AccountRow {
+    pub id: String,
+    pub name: String,
+    pub market_type: String,
+    pub status: String,
+    pub venue: String,
+    pub trading_enabled: bool,
+    pub rounds_json: String,
+    pub opening_equity: Option<String>,
+    pub updated_at_ms: i64,
+}
+
+/// One row of the `account_credentials` table: the credential ENV VAR
+/// NAMES an account binds (values live in the encrypted `kernel_meta`
+/// credential rows or the process env — never here).
+#[derive(Debug, Clone)]
+pub struct CredentialKeyNames {
+    pub api_key_env: Option<String>,
+    pub secret_env: Option<String>,
+    pub passphrase_env: Option<String>,
+    pub private_key_env: Option<String>,
+}
+
+/// The durable per-account risk/exit store.
+#[derive(Clone)]
+pub struct AccountRiskDb {
+    db: Database,
+}
+
+impl AccountRiskDb {
+    /// Open (creating/migrating if needed) the store at `path`.
+    pub fn open(path: impl Into<std::path::PathBuf>) -> anyhow::Result<Self> {
+        Ok(Self {
+            db: Database::open(path.into())?,
+        })
+    }
+
+    pub fn path(&self) -> &std::path::Path {
+        self.db.path()
+    }
+
+    /// The underlying connection handle (issue #1199 PR-2): the SQLite
+    /// store backend shares THIS connection — one file, one writer — instead
+    /// of opening a second handle on the same database.
+    pub(crate) fn db(&self) -> &crate::db::Database {
+        &self.db
+    }
+
+    /// Every `account_risk` row, keyed by account id. A missing row means the
+    /// caller's env/global fallback applies — that is `Ok` with an empty map.
+    /// A *query* failure (the table is gone, the file unreadable) returns
+    /// `Err`; it is never silent-grown into "no rows", which the boot chain
+    /// would read as "use the env global" and keep trading with widened limits.
+    pub fn load_risk(&self) -> Result<BTreeMap<String, AccountRiskLimits>, String> {
+        self.db.with_connection(|conn| {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT account_id, max_single_loss_usd, max_daily_drawdown_usd,
+                        max_position_size, max_consecutive_losses, cooldown_minutes,
+                        source
+                 FROM account_risk",
+                )
+                .map_err(|e| format!("account_risk prepare failed: {e}"))?;
+            let rows = stmt
+                .query_map([], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, String>(3)?,
+                        r.get::<_, String>(4)?,
+                        r.get::<_, String>(5)?,
+                        r.get::<_, String>(6)?,
+                    ))
+                })
+                .map_err(|e| format!("account_risk query_map failed: {e}"))?;
+            let mut out = BTreeMap::new();
+            for row in rows {
+                let (id, single, daily, position, losses, cooldown, source) = match row {
+                    Ok(v) => v,
+                    Err(e) => {
+                        return Err(format!("account_risk row unreadable — fail-closed: {e}"));
+                    }
+                };
+                // The one-shot importer writes placeholder zeros
+                // (`source = "imported_env"`) for every BK_RISK_* key that
+                // was ABSENT — "we looked and found nothing", not a
+                // configured bound. A placeholder is no fact: read it as
+                // `Bound::off()` (factory default provenance), never as an
+                // env-sourced 0. Overlaying it as env would make readouts
+                // claim a provenance that never existed (E26 §4.1: the
+                // factory posture is `default`), on the all-zero row for
+                // the whole account and on the mixed row per key (issue
+                // #1199 PR-2 CI red, risk-systemic E26). A row whose
+                // values are ALL placeholders is skipped entirely — the
+                // boot chain (env → factory) resolves that account.
+                let imported_env = source == "imported_env";
+                let dec = |raw: &str| {
+                    if imported_env && raw.trim() == "0" {
+                        Bound::off()
+                    } else {
+                        dec_bound(raw)
+                    }
+                };
+                if imported_env
+                    && [
+                        single.as_str(),
+                        daily.as_str(),
+                        position.as_str(),
+                        losses.as_str(),
+                        cooldown.as_str(),
+                    ]
+                    .iter()
+                    .all(|v| v.trim() == "0")
+                {
+                    continue;
+                }
+                let mut limits = AccountRiskLimits {
+                    max_single_loss_usd: dec(&single),
+                    max_daily_drawdown_usd: dec(&daily),
+                    max_position_size: dec(&position),
+                    max_consecutive_losses: dec(&losses),
+                    cooldown_minutes: dec(&cooldown),
+                    max_order_notional_usd: Bound::off(),
+                };
+                // #1186's cap lives in the settings table (the v1 schema has
+                // Match on the Result directly to distinguish "key truly absent"
+                // (QueryReturnedNoRows -> Bound::off()) from a genuine read error
+                // (column gone, db locked/corrupt) which is fail-closed.
+                match conn.query_row(
+                    "SELECT value FROM account_settings
+                         WHERE account_id = ?1 AND key = ?2",
+                    [&id, MAX_ORDER_NOTIONAL_SETTING],
+                    |r| -> Result<String, _> { r.get(0) },
+                ) {
+                    Ok(raw) => limits.max_order_notional_usd = dec_bound(&raw),
+                    Err(rusqlite::Error::QueryReturnedNoRows) => {}
+                    Err(e) => {
+                        return Err(format!(
+                            "account_settings max_order_notional read failed for {id}: {e}"
+                        ));
+                    }
+                }
+                out.insert(id, limits);
+            }
+            Ok(out)
+        })
+    }
+
+    /// Every `account_exit_policy` row, deserialized as the account's exit
+    /// config (stored rows are authoritative; nothing is layered over `base`
+    /// here — the caller overlays the global fallback for missing accounts).
+    /// A malformed JSON row is skipped with a warning; the caller's
+    /// global/account fallback stands. Zero rows is `Ok` with an empty map
+    /// ("this account has no DB row → use the env global") — but a *query*
+    /// failure (the table is gone, the file unreadable) is `Err`: it is
+    /// never silent-grown into "no rows", which the boot chain would read as
+    /// "use the env global" and keep trading with a silently-defaulted exit
+    /// discipline (issue #1199 fourth audit P0: the load_risk fix in #1214
+    /// applied to the exit twin too).
+    pub fn load_exits(&self) -> Result<BTreeMap<String, ExitConfig>, String> {
+        self.db.with_connection(|conn| {
+            let mut stmt = conn
+                .prepare("SELECT account_id, policy_json FROM account_exit_policy")
+                .map_err(|e| format!("account_exit_policy prepare failed: {e}"))?;
+            let rows = stmt
+                .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+                .map_err(|e| format!("account_exit_policy query_map failed: {e}"))?;
+            let mut out = BTreeMap::new();
+            for row in rows {
+                let (id, json) = match row {
+                    Ok(v) => v,
+                    Err(e) => {
+                        return Err(format!(
+                            "account_exit_policy row unreadable — fail-closed: {e}"
+                        ));
+                    }
+                };
+                match serde_json::from_str::<ExitConfig>(&json) {
+                    Ok(exit) => {
+                        out.insert(id, exit);
+                    }
+                    Err(e) => tracing::warn!(
+                            account = %id,
+                        error = %e,
+                        "account_exit_policy row malformed — global exit stays"
+                    ),
+                }
+            }
+            Ok(out)
+        })
+    }
+
+    /// Upsert one account's risk row and its order-notional setting in one
+    /// transaction (the panel write path).
+    pub fn save_risk(&self, account_id: &str, limits: &AccountRiskLimits) -> Result<(), String> {
+        self.db.with_connection(|conn| {
+            let tx = conn
+                .unchecked_transaction()
+                .map_err(|e| format!("account_risk transaction failed: {e}"))?;
+            // The store may be opened before the account book is mirrored
+            // into the DB (tests, embedders). `INSERT OR IGNORE` keeps the
+            // foreign key satisfied without inventing a second account
+            // source: a real row is never overwritten.
+            tx.execute(
+                "INSERT OR IGNORE INTO accounts
+                        (id, name, market_type, status, trading_enabled, updated_at_ms)
+                     VALUES (?1, ?1, 'prediction', 'active', 1, ?2)",
+                rusqlite::params![account_id, crate::db::now_ms()],
+            )
+            .map_err(|e| format!("account_risk account ensure failed: {e}"))?;
+            tx.execute(
+                "INSERT INTO account_risk
+                        (account_id, max_single_loss_usd, max_daily_drawdown_usd,
+                         max_position_size, max_consecutive_losses, cooldown_minutes,
+                         source, updated_at_ms)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'panel', ?7)
+                     ON CONFLICT(account_id) DO UPDATE SET
+                        max_single_loss_usd = excluded.max_single_loss_usd,
+                        max_daily_drawdown_usd = excluded.max_daily_drawdown_usd,
+                        max_position_size = excluded.max_position_size,
+                        max_consecutive_losses = excluded.max_consecutive_losses,
+                        cooldown_minutes = excluded.cooldown_minutes,
+                        source = excluded.source,
+                        updated_at_ms = excluded.updated_at_ms",
+                rusqlite::params![
+                    account_id,
+                    limits.max_single_loss_usd.value().to_string(),
+                    limits.max_daily_drawdown_usd.value().to_string(),
+                    limits.max_position_size.value().to_string(),
+                    limits.max_consecutive_losses.value().to_string(),
+                    limits.cooldown_minutes.value().to_string(),
+                    crate::db::now_ms(),
+                ],
+            )
+            .map_err(|e| format!("account_risk write failed: {e}"))?;
+            tx.execute(
+                "INSERT INTO account_settings (account_id, key, value, updated_at_ms)
+                     VALUES (?1, ?2, ?3, ?4)
+                     ON CONFLICT(account_id, key) DO UPDATE SET
+                        value = excluded.value, updated_at_ms = excluded.updated_at_ms",
+                rusqlite::params![
+                    account_id,
+                    MAX_ORDER_NOTIONAL_SETTING,
+                    limits.max_order_notional_usd.value().to_string(),
+                    crate::db::now_ms(),
+                ],
+            )
+            .map_err(|e| format!("account_risk setting write failed: {e}"))?;
+            tx.commit()
+                .map_err(|e| format!("account_risk commit failed: {e}"))?;
+            Ok(())
+        })
+    }
+
+    /// Upsert one account's exit-policy row.
+    pub fn save_exit(&self, account_id: &str, exit: &ExitConfig) -> Result<(), String> {
+        let json = serde_json::to_string(exit)
+            .map_err(|e| format!("account_exit_policy serialize failed: {e}"))?;
+        self.db.with_connection(|conn| {
+            conn.execute(
+                "INSERT OR IGNORE INTO accounts
+                        (id, name, market_type, status, trading_enabled, updated_at_ms)
+                     VALUES (?1, ?1, 'prediction', 'active', 1, ?2)",
+                rusqlite::params![account_id, crate::db::now_ms()],
+            )
+            .map_err(|e| format!("account_exit_policy account ensure failed: {e}"))?;
+            conn.execute(
+                "INSERT INTO account_exit_policy (account_id, policy_json, source, updated_at_ms)
+                     VALUES (?1, ?2, 'panel', ?3)
+                     ON CONFLICT(account_id) DO UPDATE SET
+                        policy_json = excluded.policy_json,
+                        source = excluded.source,
+                        updated_at_ms = excluded.updated_at_ms",
+                rusqlite::params![account_id, json, crate::db::now_ms()],
+            )
+            .map_err(|e| format!("account_exit_policy write failed: {e}"))?;
+            Ok(())
+        })
+    }
+
+    // ── account_settings / kernel_meta ──────────────────────────────────────
+    // The account-scoped setting families that used to live in `.env` as
+    // `ACCOUNT_<ID>_*` keys: the round-duration anchor, the strategy
+    // enablement set, and the two Shadow-Evolution switches. Their durable
+    // home is this database — the same file, the same connection the rest of
+    // the account rows use, so "the account's data" is one write surface and
+    // `.env` stops being a second truth for runtime settings.
+
+    /// Every `account_settings` row, grouped by account then key. A query
+    /// failure is an `Err` (never silently "no rows", which the boot would
+    /// read as "fall back to the env default" and quietly change the grid).
+    pub fn load_settings(&self) -> Result<BTreeMap<String, BTreeMap<String, String>>, String> {
+        self.db.with_connection(|conn| {
+            let mut stmt = conn
+                .prepare("SELECT account_id, key, value FROM account_settings")
+                .map_err(|e| format!("account_settings prepare failed: {e}"))?;
+            let rows = stmt
+                .query_map([], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                    ))
+                })
+                .map_err(|e| format!("account_settings query failed: {e}"))?;
+            let mut out: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
+            for row in rows {
+                let (account, key, value) =
+                    row.map_err(|e| format!("account_settings row failed: {e}"))?;
+                out.entry(account).or_default().insert(key, value);
+            }
+            Ok(out)
+        })
+    }
+
+    /// Upsert (`Some(value)`) or delete (`None`) one account-scoped setting.
+    /// The account row is ensured first — same seam as [`Self::save_risk`]:
+    /// the store may be opened before the account book is mirrored.
+    pub fn save_setting(
+        &self,
+        account_id: &str,
+        key: &str,
+        value: Option<&str>,
+    ) -> Result<(), String> {
+        self.db.with_connection(|conn| {
+            conn.execute(
+                "INSERT OR IGNORE INTO accounts
+                        (id, name, market_type, status, trading_enabled, updated_at_ms)
+                     VALUES (?1, ?1, 'prediction', 'active', 1, ?2)",
+                rusqlite::params![account_id, crate::db::now_ms()],
+            )
+            .map_err(|e| format!("account_settings account ensure failed: {e}"))?;
+            match value {
+                Some(v) => crate::db::account_setting_set(conn, account_id, key, v)
+                    .map_err(|e| format!("account_settings write failed: {e}")),
+                None => crate::db::account_setting_remove(conn, account_id, key)
+                    .map_err(|e| format!("account_settings delete failed: {e}")),
+            }
+        })
+    }
+
+    /// One `kernel_meta` value (`None` = never written).
+    pub fn load_kernel_meta(&self, key: &str) -> Result<Option<String>, String> {
+        self.db.with_connection(|conn| {
+            crate::db::kernel_meta_get(conn, key)
+                .map_err(|e| format!("kernel_meta read ({key}) failed: {e}"))
+        })
+    }
+
+    /// Upsert one `kernel_meta` value (process-scoped switches: the Shadow
+    /// Evolution toggles are not per-account facts).
+    pub fn save_kernel_meta(&self, key: &str, value: &str) -> Result<(), String> {
+        self.db.with_connection(|conn| {
+            crate::db::kernel_meta_set(conn, key, value)
+                .map_err(|e| format!("kernel_meta write ({key}) failed: {e}"))
+        })
+    }
 
     /// Delete one `kernel_meta` row (the credential reset face: the row is
     /// gone, not blanked — absence is "no credential", never "empty value").
@@ -214,6 +582,7 @@ pub const SHADOW_AUTO_EVOLVE_META: &str = "shadow_auto_evolve";
             }
         })
     }
+}
 
 impl crate::service::Core {
     /// The budget-ratio conflict warn after a `risk.setLimits` that touched
