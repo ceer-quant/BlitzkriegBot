@@ -504,19 +504,29 @@ fn generate_master_key() -> String {
     std::fs::File::open("/dev/urandom")
         .and_then(|mut f| f.read_exact(&mut raw))
         .expect("read /dev/urandom: the OS CSPRNG is required for key generation");
-    // Standard base64 over 32 bytes: 44 chars, no padding ambiguity. The
-    // panel crate does not carry a base64 dependency (and must not gain one
-    // for a one-shot encode), so the table is inline and tested.
+    // Standard base64 over 32 bytes: 44 chars (43 data + 1 '='). The panel
+    // crate does not carry a base64 dependency (and must not gain one for a
+    // one-shot encode), so the table is inline and tested. `chunks(3)` keeps
+    // the 2-byte tail (32 = 10*3 + 2) — `chunks_exact` would drop it and
+    // produce a 41-char string the CredentialsManager cannot decode.
     const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(44);
-    for chunk in raw.chunks_exact(3) {
-        let n = ((chunk[0] as u32) << 16) | ((chunk[1] as u32) << 8) | chunk[2] as u32;
+    for chunk in raw.chunks(3) {
+        let n = ((chunk[0] as u32) << 16)
+            | ((chunk.get(1).copied().unwrap_or(0) as u32) << 8)
+            | chunk.get(2).copied().unwrap_or(0) as u32;
         out.push(T[(n >> 18) as usize & 63] as char);
         out.push(T[(n >> 12) as usize & 63] as char);
-        out.push(T[(n >> 6) as usize & 63] as char);
-        out.push(T[n as usize & 63] as char);
+        if chunk.len() > 1 {
+            out.push(T[(n >> 6) as usize & 63] as char);
+        }
+        if chunk.len() > 2 {
+            out.push(T[n as usize & 63] as char);
+        }
     }
-    out.push('=');
+    while !out.len().is_multiple_of(4) {
+        out.push('=');
+    }
     out
 }
 
