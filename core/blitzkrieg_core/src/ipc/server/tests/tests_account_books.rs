@@ -592,7 +592,7 @@ async fn removed_account_does_not_resurrect_on_reboot() {
     let tombstones = db.load_removed_accounts().expect("tombstones readable");
     assert!(
         tombstones.iter().any(|id| id == "paper"),
-        "the removal tombstone must persist across the reboot: {tombstones:?}"
+        "the removal tombstone for `paper` must persist across the reboot"
     );
 
     // REBOOT: a fresh Core over the same env book (which still names paper)
@@ -651,11 +651,11 @@ async fn removed_account_does_not_resurrect_on_reboot() {
         .collect();
     assert!(
         !ids.iter().any(|id| id == "paper"),
-        "the tombstoned account must NOT resurrect on reboot: {ids:?}"
+        "the tombstoned account `paper` must NOT resurrect on reboot"
     );
     assert!(
         ids.iter().any(|id| id == "default"),
-        "default stays: {ids:?}"
+        "`default` stays in the book"
     );
 
     // The rows agree: paper has no row.
