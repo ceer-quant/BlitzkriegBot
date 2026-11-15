@@ -329,7 +329,9 @@ fn decouple_core(accounts_path: Option<&Path>, pot: Option<Decimal>, enable_defa
         env_file_path: accounts_path.map(|p| accounts_env_path(p).to_string_lossy().into_owned()),
         // 持久化后端是 SQLite（`.env` 只读）：account.strategies.set 的写面走 store。
         // 与 accounts_path 同目录、同文件名，并行测试不互冲突。
-        db_path: accounts_path.as_ref().map(|p| p.with_extension("store.sqlite")),
+        db_path: accounts_path
+            .as_ref()
+            .map(|p| p.with_extension("store.sqlite")),
         virtual_limits,
         ..Default::default()
     };
@@ -1070,14 +1072,19 @@ fn account_removal_is_delete_all_but_the_last_account() {
     );
     // `.env` 是内核只读，删户不再写文件；下一次 boot 从 SQL 读，故从 store
     // 校验 default 已离场。
-    let db = blitzkrieg_core::risk::account_store::AccountRiskDb::open(path.with_extension("store.sqlite"))
-        .expect("store opens");
+    let db = blitzkrieg_core::risk::account_store::AccountRiskDb::open(
+        path.with_extension("store.sqlite"),
+    )
+    .expect("store opens");
     let rows = db.load_accounts().expect("accounts readable");
     assert!(
         !rows.iter().any(|r| r.id == "default"),
         "the `default` row is removed from the store (next boot re-derives without it)"
     );
-    assert!(rows.iter().any(|r| r.id == "paper"), "paper survives in the store");
+    assert!(
+        rows.iter().any(|r| r.id == "paper"),
+        "paper survives in the store"
+    );
 
     // 平掉持仓后，paper 成为最后一个账户 ⇒ 拒删（空簿让下一次 boot 拒载）。
     let ids: Vec<String> = c

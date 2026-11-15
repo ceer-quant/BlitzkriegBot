@@ -146,7 +146,8 @@ impl Core {
             if let Some(raw) = keys.get(STRATEGIES_SETTING) {
                 match serde_json::from_str::<Vec<String>>(raw) {
                     Ok(set) => {
-                        if let Err(e) = self.accounts.set_strategies(&id, set, crate::db::now_ms()) {
+                        if let Err(e) = self.accounts.set_strategies(&id, set, crate::db::now_ms())
+                        {
                             tracing::warn!(
                                 account = %account_id,
                                 error = %e.message,

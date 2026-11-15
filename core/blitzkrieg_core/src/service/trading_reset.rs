@@ -731,6 +731,9 @@ impl Core {
         // 任何情况下都不写文件，`.env` 不再有第二个真相。
         // 再撤单→市价强平（fail-closed），最后内存更新+引擎网格切换。
         // 任何一步失败都不留半边天。
+        // `persisted` 反映写入是否落到了 SQLite（`.env` 是只读的，SQLite
+        // 是唯一持久化后端）。
+        let persisted = self.account_risk_db.is_some();
         if let Some(db) = self.account_risk_db.clone() {
             let durable = if patch.reset {
                 None
@@ -777,6 +780,7 @@ impl Core {
                 account_id: account_id.clone(),
                 next_session_sec: self.config.default_round_duration_sec,
                 reset: true,
+                persisted,
                 at_ms: now_ms,
                 actor: actor.to_string(),
                 reason: patch.reason.clone(),
@@ -811,6 +815,7 @@ impl Core {
             account_id: account_id.clone(),
             next_session_sec: sec,
             reset: false,
+            persisted,
             at_ms: now_ms,
             actor: actor.to_string(),
             reason: patch.reason.clone(),
