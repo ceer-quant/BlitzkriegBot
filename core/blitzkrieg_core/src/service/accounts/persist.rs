@@ -918,6 +918,40 @@ impl Core {
             None => Vec::new(),
         };
         let default_id = crate::account::default_account_id();
+        // Overlay per-account round durations from SQLite (issue #1230):
+        // the strategy_assignments row wins over the .env default read at book
+        // load. A row that fails to parse is warn-skipped; one bad cell must
+        // not brick a boot or widen any grid.
+        for account in self.accounts.account_list() {
+            let id = account.id.as_str();
+            let rd = db.db().with_connection(|conn| {
+                crate::db::strategy_assignment_get_round_duration(conn, id, "default")
+            });
+            match rd {
+                Ok(Some(sec)) => {
+                    if self.config.allowed_round_secs.contains(&sec) {
+                        self.config
+                            .account_round_durations
+                            .insert(id.to_string(), sec);
+                    } else {
+                        tracing::warn!(
+                            account = %id,
+                            value = sec,
+                            "stored round anchor not in declared union — the .env default stands"
+                        );
+                    }
+                }
+                Ok(None) => {} // no row: .env fallback stands
+                Err(e) => {
+                    tracing::warn!(
+                        account = %id,
+                        error = %e,
+                        "strategy_assignments round_duration read failed — \
+                         the .env spelling stands"
+                    );
+                }
+            }
+        }
         // The default account's assignment key decides whether the boot runs
         // on the file's spelling (migration already happened) or migrates.
         let default_has_key = self

@@ -732,22 +732,31 @@ impl Core {
         // 再撤单→市价强平（fail-closed），最后内存更新+引擎网格切换。
         // 任何一步失败都不留半边天。
         if let Some(db) = self.account_risk_db.clone() {
-            let durable = if patch.reset {
-                None
+            if patch.reset {
+                // Clear the persisted row (reverse acceptance: a neutered write
+                // leaves no row).
+                let _ = db.db().with_connection(|conn| {
+                    conn.execute(
+                        "DELETE FROM strategy_assignments
+                         WHERE account_id = ?1 AND strategy = ?2",
+                        rusqlite::params![account_id, "default"],
+                    )
+                });
             } else {
-                sec.map(|s| s.to_string())
-            };
-            db.save_setting(
-                account_id,
-                crate::risk::account_store::ROUND_DURATION_SETTING,
-                durable.as_deref(),
-            )
-            .map_err(|e| {
-                CoreError::new(
-                    CoreErrorCode::InvalidParams,
-                    format!("round_duration.set: SQLite 落盘失败，未做任何变更（{e}）"),
-                )
-            })?;
+                let sec = sec.unwrap();
+                db.db()
+                    .with_connection(|conn| {
+                        crate::db::strategy_assignment_set_round_duration(
+                            conn, account_id, "default", sec, now_ms,
+                        )
+                    })
+                    .map_err(|e| {
+                        CoreError::new(
+                            CoreErrorCode::InvalidParams,
+                            format!("round_duration.set: SQLite 落盘失败，未做任何变更（{e}）"),
+                        )
+                    })?;
+            }
         } else {
             tracing::warn!(
                 target: "risk",

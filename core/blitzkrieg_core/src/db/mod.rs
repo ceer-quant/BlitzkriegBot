@@ -388,6 +388,52 @@ pub fn account_setting_remove(
     Ok(())
 }
 
+/// Upsert one row of `strategy_assignments` (issue #1230): the account's
+/// strategy row, with `round_duration_sec` carrying the per-account round
+/// override. The `accounts` row is ensured first so the FK is satisfied.
+pub(crate) fn strategy_assignment_set_round_duration(
+    conn: &Connection,
+    account_id: &str,
+    strategy: &str,
+    round_duration_sec: i64,
+    now_ms: i64,
+) -> anyhow::Result<()> {
+    conn.execute(
+        "INSERT OR IGNORE INTO accounts
+                (id, name, market_type, status, trading_enabled, updated_at_ms)
+             VALUES (?1, ?1, 'prediction', 'active', 1, ?2)",
+        rusqlite::params![account_id, now_ms],
+    )?;
+    conn.execute(
+        "INSERT INTO strategy_assignments
+                (account_id, strategy, enabled, params_json, round_duration_sec, updated_at_ms)
+             VALUES (?1, ?2, 1, '[]', ?3, ?4)
+         ON CONFLICT(account_id, strategy) DO UPDATE SET
+            round_duration_sec = excluded.round_duration_sec,
+            updated_at_ms = excluded.updated_at_ms",
+        rusqlite::params![account_id, strategy, round_duration_sec, now_ms],
+    )?;
+    Ok(())
+}
+
+/// Read one `strategy_assignments` row's `round_duration_sec` (issue #1230).
+/// `None` when the row doesn't exist or the column is NULL.
+pub(crate) fn strategy_assignment_get_round_duration(
+    conn: &Connection,
+    account_id: &str,
+    strategy: &str,
+) -> anyhow::Result<Option<i64>> {
+    Ok(conn
+        .query_row(
+            "SELECT round_duration_sec FROM strategy_assignments
+             WHERE account_id = ?1 AND strategy = ?2",
+            [account_id, strategy],
+            |r| r.get::<_, Option<i64>>(0),
+        )
+        .ok()
+        .flatten())
+}
+
 #[cfg(test)]
 pub(crate) mod test_support {
     use super::*;
