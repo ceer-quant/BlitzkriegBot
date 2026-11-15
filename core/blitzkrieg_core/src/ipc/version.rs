@@ -833,9 +833,7 @@ async fn fetch_latest_impl(token: Option<&str>) -> Result<String, String> {
     let tag = path
         .rsplit_once("/releases/tag/")
         .map(|(_, t)| t.to_string())
-        .ok_or_else(|| {
-            format!("releases/latest did not redirect to a tag page: {path}")
-        })?;
+        .ok_or_else(|| format!("releases/latest did not redirect to a tag page: {path}"))?;
     let url = final_url.to_string();
     // The consumer contract (parse_latest_release + the injected-fetch tests)
     // speaks the API's JSON shape; the PAGE resolved it this time.
