@@ -1147,11 +1147,17 @@ impl Core {
         // snapshot is no longer consulted for these keys, so a file edit made
         // after the launcher started is what a (re)booted core runs. A read
         // failure warns and keeps the snapshot-resolved values (last known
-        // good).
-        if let Err(e) = core.refresh_cockpit_from_env_file() {
-            tracing::warn!(
-                "cockpit boot derivation from the env file failed ({e}); the                  launcher-snapshot values stand for this boot"
-            );
+        // good). 与 watcher 对齐：DB 已开时 cockpit carrier 是 SQLite，
+        // 文件再派生会把陈旧 BK_* / BK_EXIT_* 键压回 DB-sourced 的
+        // 工作副本——与安装 DB 行（install_risk_db, 约 30 行之上）的
+        // 权威矛盾，故 DB 开时跳过，与 watcher 同一门禁
+        // (cockpit_env_rederive_allowed, 约 190 行之上)。
+        if core.cockpit_env_rederive_allowed() {
+            if let Err(e) = core.refresh_cockpit_from_env_file() {
+                tracing::warn!(
+                    "cockpit boot derivation from the env file failed ({e}); the                  launcher-snapshot values stand for this boot"
+                );
+            }
         }
         core
     }
