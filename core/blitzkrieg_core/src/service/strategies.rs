@@ -1198,21 +1198,20 @@ impl Core {
         if !receipt.contains("registered") {
             // Roll back the old instance — a broken build must not blank a
             // running dispatch.
-            if let Some(source) = old_source {
-                if let Some(old_path) = source
+            if let Some(source) = old_source
+                && let Some(old_path) = source
                     .strip_prefix("dylib:")
                     .or_else(|| source.strip_prefix("lua:"))
-                {
-                    let restore = self.load_strategy_lib_inner(old_path, false);
-                    if restore.contains("registered") {
-                        // Preserve previous enable state.
-                        if was_enabled {
-                            self.set_strategy_enabled(name, true);
-                        }
-                        return format!(
-                            "reload FAILED (new library rejected, old instance restored): {receipt}"
-                        );
+            {
+                let restore = self.load_strategy_lib_inner(old_path, false);
+                if restore.contains("registered") {
+                    // Preserve previous enable state.
+                    if was_enabled {
+                        self.set_strategy_enabled(name, true);
                     }
+                    return format!(
+                        "reload FAILED (new library rejected, old instance restored): {receipt}"
+                    );
                 }
             }
             return format!("reload FAILED (old instance already dropped): {receipt}");

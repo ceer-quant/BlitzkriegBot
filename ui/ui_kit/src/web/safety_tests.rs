@@ -428,15 +428,16 @@ fn snapshot_stats_keys_are_subset_of_output_keys() {
         "arbNetPnlUsd 须随策略行到达",
     );
     assert_eq!(st["strategies"][0]["arbWins"], 3, "arbWins 须随策略行到达");
-    assert_eq!(st["strategies"][0]["arbLosses"], 1, "arbLosses 须随策略行到达");
     assert_eq!(
-        st["strategies"][0]["arbClosedTrades"],
-        4,
+        st["strategies"][0]["arbLosses"], 1,
+        "arbLosses 须随策略行到达"
+    );
+    assert_eq!(
+        st["strategies"][0]["arbClosedTrades"], 4,
         "arbClosedTrades 须随策略行到达",
     );
     assert_eq!(
-        st["strategies"][0]["arbActivePairs"],
-        2,
+        st["strategies"][0]["arbActivePairs"], 2,
         "arbActivePairs 须随策略行到达",
     );
 }

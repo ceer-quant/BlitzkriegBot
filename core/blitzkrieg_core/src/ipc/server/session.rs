@@ -1002,7 +1002,7 @@ const OUTBOX_CAP: usize = 256;
 
 /// 单条 IPC 行的最大字节数：客户端发超大、不带换行的一行不得把读
 /// 缓冲区撑爆；超限即断开该连接（issue #1199 P1-20）。
-const MAX_LINE_BYTES: usize = 1 * 1024 * 1024;
+const MAX_LINE_BYTES: usize = 1024 * 1024;
 
 /// BufReader 首次容量；单行读循环用固定大小的 scratch，单行占用封顶于
 /// `MAX_LINE_BYTES`，读缓冲区不再无限增长。
@@ -1010,9 +1010,7 @@ const READ_CAPACITY: usize = 8 * 1024;
 
 /// 读一行（`\n` 终结，或 EOF 终结的最后一段，不含换行符）。
 /// 单行超过 `MAX_LINE_BYTES` 时返回错误，供调用方断开连接。
-async fn read_bounded_line<R>(
-    reader: &mut BufReader<R>,
-) -> io::Result<Option<String>>
+async fn read_bounded_line<R>(reader: &mut BufReader<R>) -> io::Result<Option<String>>
 where
     R: AsyncRead + Unpin,
 {
@@ -1071,7 +1069,9 @@ fn spawn_session(
 ) {
     tokio::spawn(async move {
         // 计数 guard 随任务生命周期（含 panic）自动递减。
-        let _active = ActiveGuard { active: active.clone() };
+        let _active = ActiveGuard {
+            active: active.clone(),
+        };
         let (read_half, write_half) = stream.into_split();
         let (out_tx, mut out_rx) = mpsc::channel::<String>(OUTBOX_CAP);
 

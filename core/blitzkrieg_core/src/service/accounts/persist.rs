@@ -923,14 +923,17 @@ impl Core {
         // not brick a boot or widen any grid.
         for account in self.accounts.account_list() {
             let id = account.id.as_str();
-                let rd: Option<i64> = db.db().with_connection(|conn| {
-                crate::db::account_setting_get(
-                    conn,
-                    id,
-                    crate::risk::account_store::ROUND_DURATION_SETTING,
-                )
-                .map(|opt| opt.and_then(|raw| raw.trim().parse::<i64>().ok()))
-            }).map_err(|e| format!("account_setting_get for account {id}: {e}"))?;
+            let rd: Option<i64> = db
+                .db()
+                .with_connection(|conn| {
+                    crate::db::account_setting_get(
+                        conn,
+                        id,
+                        crate::risk::account_store::ROUND_DURATION_SETTING,
+                    )
+                    .map(|opt| opt.and_then(|raw| raw.trim().parse::<i64>().ok()))
+                })
+                .map_err(|e| format!("account_setting_get for account {id}: {e}"))?;
             if let Some(sec) = rd {
                 if self.config.allowed_round_secs.contains(&sec) {
                     self.config

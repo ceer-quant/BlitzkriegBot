@@ -1184,12 +1184,12 @@ impl Core {
         // 工作副本——与安装 DB 行（install_risk_db, 约 30 行之上）的
         // 权威矛盾，故 DB 开时跳过，与 watcher 同一门禁
         // (cockpit_env_rederive_allowed, 约 190 行之上)。
-        if core.cockpit_env_rederive_allowed() {
-            if let Err(e) = core.refresh_cockpit_from_env_file() {
-                tracing::warn!(
-                    "cockpit boot derivation from the env file failed ({e}); the                  launcher-snapshot values stand for this boot"
-                );
-            }
+        if core.cockpit_env_rederive_allowed()
+            && let Err(e) = core.refresh_cockpit_from_env_file()
+        {
+            tracing::warn!(
+                "cockpit boot derivation from the env file failed ({e}); the                  launcher-snapshot values stand for this boot"
+            );
         }
         core
     }

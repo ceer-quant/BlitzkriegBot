@@ -811,7 +811,11 @@ fn default_toggle_persists_and_boot_does_not_resurrect() {
         EngineConfig::default().spread_arb,
     );
     // The file is explicit: no migration.
-    assert!(c.apply_account_strategy_assignments_at_boot().unwrap().is_empty());
+    assert!(
+        c.apply_account_strategy_assignments_at_boot()
+            .unwrap()
+            .is_empty()
+    );
     let default_id = crate::account::default_account_id();
 
     // The operator turns spread_arb off (the scoped write is what the

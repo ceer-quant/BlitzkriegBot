@@ -527,6 +527,7 @@ impl PositionManager {
     /// is exhausted or not yet triggered. A fired step consumes its index; an
     /// exhausted ladder absorbs the TP/SL verdict that woke this tick so the
     /// caller does not double-emit.
+    #[allow(clippy::too_many_arguments)]
     fn apply_exit_ladder_step(
         pos: &mut OpenPosition,
         ladder: &[crate::arbitration::LadderStep],

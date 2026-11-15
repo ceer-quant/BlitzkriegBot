@@ -15,7 +15,11 @@ use crate::schema::*;
 /// logged but does NOT fail the RPC: the in-memory apply already succeeded;
 /// the operator sees the change immediately and the log tells them
 /// persistence failed.
-fn persist_changes_to_store(c: &Core, account_id: Option<&str>, changes: &[(&str, String)]) -> bool {
+fn persist_changes_to_store(
+    c: &Core,
+    account_id: Option<&str>,
+    changes: &[(&str, String)],
+) -> bool {
     let store = match c.store.as_deref() {
         Some(s) => s,
         None => return false,
@@ -107,11 +111,11 @@ pub(crate) async fn handle_risk(
             // default-face mirror in `open_account_risk_db`), and an env
             // overlay here would resurrect the file's STALE `BK_*` /
             // `BK_EXIT_*` keys over them on every query. The overlay is the
-// env-carrier backend's readout face only — with the DB open the
-// snapshot IS the answer; the env backend is deleted, so no `.env`
-// overlay is consulted while the DB is open. Only when no carrier is
-// open (backtester, in-process tests) does the readout fall back to
-// reading the `.env` file directly, which is read-only for the kernel.
+            // env-carrier backend's readout face only — with the DB open the
+            // snapshot IS the answer; the env backend is deleted, so no `.env`
+            // overlay is consulted while the DB is open. Only when no carrier is
+            // open (backtester, in-process tests) does the readout fall back to
+            // reading the `.env` file directly, which is read-only for the kernel.
             let file = if c.account_risk_db_open() {
                 None
             } else {

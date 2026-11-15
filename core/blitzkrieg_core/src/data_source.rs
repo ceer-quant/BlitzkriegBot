@@ -392,13 +392,11 @@ impl EventArchive {
             .map(|e| e.path())
             .filter(|p| {
                 p.is_file()
-                    && p.file_name()
-                        .and_then(|s| s.to_str())
-                        .map_or(false, |name| {
-                            name != live
-                                && name.starts_with(&format!("{stem}."))
-                                && name.ends_with(&ext_suffix)
-                        })
+                    && p.file_name().and_then(|s| s.to_str()).is_some_and(|name| {
+                        name != live
+                            && name.starts_with(&format!("{stem}."))
+                            && name.ends_with(&ext_suffix)
+                    })
             })
             .collect();
         out.sort();

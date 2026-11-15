@@ -423,8 +423,8 @@ fn stage_file(target: &std::path::Path, bytes: &[u8]) -> Result<std::path::PathB
     use std::io::Write;
     let mut temp = target.to_path_buf();
     temp.set_extension("tmp");
-    let mut file = std::fs::File::create(&temp)
-        .map_err(|e| format!("cannot stage {temp:?}: {e}"))?;
+    let mut file =
+        std::fs::File::create(&temp).map_err(|e| format!("cannot stage {temp:?}: {e}"))?;
     file.write_all(bytes)
         .map_err(|e| format!("cannot stage {temp:?}: {e}"))?;
     file.sync_all()
