@@ -784,8 +784,7 @@ async fn round_duration_lands_in_sqlite_and_the_next_boot_reads_it_back() {
         "the round grid must never be written to .env: {env_text}"
     );
 
-    // 第二个会话：同一个库 → 读回 300。per-account 覆盖与进程默认网格分离
-    // （gate 合同：effectiveSec 恒为出厂默认 900）。
+    // 第二个会话：同一个库 → 读回 300。默认账户的行同时是进程默认网格。
     {
         let c = cfg();
         let mut core = Core::new(c.clone());
