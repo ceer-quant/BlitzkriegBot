@@ -109,21 +109,19 @@ impl Core {
                      account_settings row or the account's ROUNDS"
                 ));
             }
-            if account_id == default_id.as_str() {
-                // 显式 `--round-sec` / `BK_ROUND_SEC` 仍然压过持久格（文档合同），
-                // 这时只保留 per-account 行、不动进程默认网格。
-                if self.config.round_duration_source == "cli_or_env" {
-                    tracing::warn!(
-                        stored = sec,
-                        effective = self.config.default_round_duration_sec,
-                        "account_settings holds a default-account round anchor, but the grid                          is locked by an explicit CLI/env flag — the flag stands"
-                    );
-                } else {
-                    self.config.default_round_duration_sec = sec;
-                    // 读数的来源如实改名：这一格来自库里的行，不是出厂默认。
-                    self.config.round_duration_source = "account_settings";
-                }
+            if account_id == default_id.as_str()
+                && self.config.round_duration_source == "cli_or_env"
+            {
+                tracing::warn!(
+                    stored = sec,
+                    effective = self.config.default_round_duration_sec,
+                    "account_settings holds a default-account round anchor, but the grid is \
+                     locked by an explicit CLI/env flag — the flag stands"
+                );
             }
+            // 操作者裁决：per-account 覆盖与进程默认网格分离。default 账户的
+            // 覆盖只进 account_round_durations，不改 default_round_duration_sec
+            // （gate 合同：effectiveSec 恒为出厂默认 900，perAccount.default=300）。
             self.config
                 .account_round_durations
                 .insert(account_id.clone(), sec);

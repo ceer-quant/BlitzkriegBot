@@ -789,7 +789,8 @@ async fn round_duration_lands_in_sqlite_and_the_next_boot_reads_it_back() {
         "the round grid must never be written to .env: {env_text}"
     );
 
-    // 第二个会话：同一个库 → 读回 300。默认账户的行同时是进程默认网格。
+    // 第二个会话：同一个库 → 读回 300。per-account 覆盖与进程默认网格分离
+    // （gate 合同：effectiveSec 恒为出厂默认 900）。
     {
         let c = cfg();
         let mut core = Core::new(c.clone());
@@ -810,8 +811,8 @@ async fn round_duration_lands_in_sqlite_and_the_next_boot_reads_it_back() {
         );
         assert_eq!(
             read["result"]["effectiveSec"],
-            serde_json::json!(300),
-            "the default account's row IS the process default grid: {read}"
+            serde_json::json!(900),
+            "per-account override is separate from the process default grid: {read}"
         );
     }
     let _ = std::fs::remove_dir_all(&dir);
