@@ -88,7 +88,6 @@ impl Core {
         let settings = db
             .load_settings()
             .map_err(|e| format!("account_settings read failed: {e}"))?;
-        let default_id = crate::model::default_account_id();
         for (account_id, keys) in &settings {
             let account_id_owned = account_id.clone();
             let id = blitzkrieg_market_api::AccountId::from(account_id.as_str());
@@ -124,20 +123,9 @@ impl Core {
                         ));
                     }
                 }
-                if account_id == default_id.as_str() {
-                    if self.config.round_duration_source == "cli_or_env" {
-                        tracing::warn!(
-                            stored = sec,
-                            effective = self.config.default_round_duration_sec,
-                            "account_settings holds a default-account round anchor, but the grid \
-                             is locked by an explicit CLI/env flag — the flag stands"
-                        );
-                    } else {
-                        self.config.default_round_duration_sec = sec;
-                        // 读数的来源如实改名：这一格来自库里的行，不是出厂默认。
-                        self.config.round_duration_source = "account_settings";
-                    }
-                }
+                // 默认账户的 override 只进 perAccount，不改进程默认网格
+                //（per-account 覆盖与默认网格分离，round-duration-check
+                // 的契约：effectiveSec 一个字节不动）。
                 self.config
                     .account_round_durations
                     .insert(account_id_owned.clone(), sec);

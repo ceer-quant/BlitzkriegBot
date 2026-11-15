@@ -805,8 +805,8 @@ async fn round_duration_lands_in_sqlite_and_the_next_boot_reads_it_back() {
         );
         assert_eq!(
             read["result"]["effectiveSec"],
-            serde_json::json!(300),
-            "the default account's row IS the process default grid: {read}"
+            serde_json::json!(900),
+            "the default grid is separate from the default account's override: {read}"
         );
     }
     let _ = std::fs::remove_dir_all(&dir);
