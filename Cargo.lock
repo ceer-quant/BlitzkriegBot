@@ -1401,6 +1401,7 @@ name = "blitzkrieg-ui-kit"
 version = "0.4.2"
 dependencies = [
  "blitzkrieg-bk-contract",
+ "libc",
  "serde",
  "serde_json",
  "subtle",

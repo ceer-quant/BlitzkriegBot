@@ -5,7 +5,7 @@ use super::*;
 use crate::socket_served;
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader};
-use std::os::unix::process::ExitStatusExt;
+use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
@@ -455,6 +455,30 @@ impl Supervisor {
             // the restart budget runs out. A reader thread re-emits every line to
             // our stderr (so the run log is unchanged) while keeping the tail.
             .stderr(Stdio::piped());
+        // P1-22: 子进程进自己的进程组；Linux 上再按 prctl(PR_SET_PDEATHSIG,
+        // SIGTERM) 约定：父进程崩溃后内核向子进程投递 SIGTERM，使其自行
+        // 终止，不孤儿、不持 socket、无人 reap 时也不继续运行 engine/feeds。
+        cmd.process_group(0);
+        #[cfg(target_os = "linux")]
+        {
+            cmd.before_exec(move || {
+                // SAFETY: prctl 总是安全；父进程死亡时内核按约定投递
+                // SIGTERM，取代依赖外部看门狗的孤儿托底。
+                let rc = unsafe {
+                    libc::prctl(
+                        libc::PR_SET_PDEATHSIG,
+                        libc::SIGTERM as libc::c_ulong,
+                        0,
+                        0,
+                        0,
+                    )
+                };
+                if rc != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
         if let Some(dir) = &self.cfg.cwd {
             cmd.current_dir(dir);
         }
