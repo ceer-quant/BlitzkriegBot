@@ -255,7 +255,7 @@ async fn venue_set_is_visible_to_account_list_through_the_same_process_reload() 
             .expect("paper row")
             .venue,
         "polysimulator",
-        "the binding is on disk: {rows:?}"
+        "the binding is on disk"
     );
     let _ = std::fs::remove_dir_all(env_path.parent().unwrap());
 }
@@ -486,11 +486,11 @@ async fn execution_policy_set_writes_the_per_account_suffix_keys_and_the_reload_
             .get("defaults")
             .map(|d| d.keys().any(|k| k.starts_with("POLICY_")))
             .unwrap_or(false),
-        "the global default is untouched: {rows:?}"
+        "the global default is untouched"
     );
     assert!(
         !rows.contains_key("default"),
-        "the default account's section is untouched: {rows:?}"
+        "the default account's section is untouched"
     );
 
     // The same-process reload half: execution_policy.get answers the
@@ -525,7 +525,7 @@ async fn execution_policy_set_writes_the_per_account_suffix_keys_and_the_reload_
             .get("paper")
             .map(|p| p.keys().any(|k| k.starts_with("POLICY_")))
             .unwrap_or(false),
-        "the reset swept paper's section: {rows:?}"
+        "the reset swept paper's section"
     );
     let _ = std::fs::remove_dir_all(env_path.parent().unwrap());
 }

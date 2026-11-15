@@ -378,8 +378,8 @@ fn unfreeze_writes_env_back_and_entries_stay_open_after_rebuild() {
         .iter()
         .find(|r| r.id == "default")
         .expect("default row present");
-    assert_eq!(row.status, "active", "status row is active: {rows:?}");
-    assert!(row.trading_enabled, "trading_enabled row is on: {rows:?}");
+    assert_eq!(row.status, "active", "status row is active");
+    assert!(row.trading_enabled, "trading_enabled row is on");
 
     // Restart 从同一 store 读：SQL 行是权威，env 里的 stale frozen 不再参与门禁。
     let fresh =

@@ -552,11 +552,11 @@ async fn account_remove_round_trips_list_and_the_persisted_file() {
         .expect("rows readable");
     assert!(
         rows.iter().all(|r| r.id != "default"),
-        "`default` left the rows: {rows:?}"
+        "`default` left the rows"
     );
     assert!(
         rows.iter().any(|r| r.id == "pinned"),
-        "the survivor is a row: {rows:?}"
+        "the survivor is a row"
     );
     let scratch = env_path
         .parent()
