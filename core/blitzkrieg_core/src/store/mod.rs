@@ -5,9 +5,9 @@
 //! 删除——任何写回 `.env` 的代码都是违约。
 //!
 //! Why a trait on `Core` (`Option<Box<dyn StoreApi>>`) and not an enum:
-//! the implementation set grows by ADDING a backend (SQLite next), and the
-//! dispatch never needs to inspect the variant — call sites stay blind to
-//! the carrier, which is the whole point of the ruling.
+//! the implementation set is one backend (SqliteStore) — SQLite is the sole
+//! durable carrier now — and the dispatch never needs to inspect a variant —
+//! call sites stay blind to the carrier, which is the whole point of the ruling.
 //!
 //! `None` = persistence disabled for this core (backtester, most
 //! in-process tests) — the same honest refusal the writers gave when their

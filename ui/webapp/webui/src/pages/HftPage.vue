@@ -1150,7 +1150,7 @@ const journalOpen = ref(false)
       </div>
 
       <!-- 轮次周期切换的落定反馈（与设置 · 通用 卡同一组横幅；next_session
-           写入后 10s 自动重启，可立即/取消 —— useRestartCore 组件级约定）。 -->
+           写入后 10s 自动重启，可立即/取消）。 -->
       <AlertBanner v-if="roundSwitch.err.value" class="mt-3" tone="warn">{{ roundSwitch.err.value }}</AlertBanner>
       <AlertBanner v-if="roundSwitch.msg.value" class="mt-3" tone="info">{{ roundSwitch.msg.value }}</AlertBanner>
 

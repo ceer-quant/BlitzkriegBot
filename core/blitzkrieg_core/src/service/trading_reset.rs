@@ -185,8 +185,8 @@ impl Core {
     ///
     /// Atomic：patch 先全量校验（非负）再落笔，被拒的 patch 不留半点痕迹。
     /// 持久化走 store seam，载体由装配决定（issue #966/#965，#1199 PR-2）：
-    /// DB 开库（默认）时改动先落 SQLite 的 account_risk 行；env-only 后端时
-    /// `BK_RISK_*` 键 upsert 进 `.env`。重启后按同一载体重新武装 ——
+    /// DB 开库（默认）时改动先落 SQLite 的 account_risk 行；重启后按同一
+    /// 载体重新武装 ——
     /// 这里只做内存矩阵热写，所以回执里的 `persisted` 恒为 false，写路径
     /// 会用真实落盘结果覆写它（并给出 persistence=store|none）。
     pub fn apply_systemic_limits(
