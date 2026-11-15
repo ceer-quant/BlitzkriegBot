@@ -316,7 +316,9 @@ pub async fn run(
         // backtest boot goes through `install_engine` alone and its
         // single-default book stays byte-identical (the exit-economics
         // baseline).
-        let migrated = core.apply_account_strategy_assignments_at_boot();
+        let migrated = core
+            .apply_account_strategy_assignments_at_boot()
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
         if !migrated.is_empty() {
             eprintln!(
                 "blitzkrieg-core: strategy assignment migration — the default account now \
