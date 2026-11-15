@@ -308,22 +308,12 @@ impl Core {
                     .iter()
                     .map(|a| a.id.as_str().to_string())
                     .collect();
-                // 加载删除墓碑：boot 时 .env 补账不得把已删除的账户复活。
-                // 墓碑 key 形态：`removed_account.<account_id>`，由
-                // `SqliteStore::remove_account` 在删除时写入。
-                let removed: Vec<String> = s
-                    .risk_db()
-                    .load_kernel_meta_by_prefix("removed_account.")
-                    .unwrap_or_default()
-                    .into_iter()
-                    .map(|(k, _)| k.strip_prefix("removed_account.").unwrap_or(&k).to_string())
-                    .collect();
+                let removed = s.risk_db().load_removed_accounts();
                 for acc in accounts.account_list() {
-                    if sql_ids.iter().any(|id| id == acc.id.as_str()) {
+                    if sql_ids.iter().any(|id| id == acc.id.as_str())
+                        || removed.iter().any(|id| id == acc.id.as_str())
+                    {
                         continue;
-                    }
-                    if removed.iter().any(|id| id == acc.id.as_str()) {
-                        continue; // 墓碑：已删除，不复活
                     }
                     let _ = sql_accounts.insert(acc.clone());
                 }
