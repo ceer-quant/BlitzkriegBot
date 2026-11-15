@@ -185,10 +185,9 @@ pub(crate) async fn handle_risk(
                 Err(e) => Err((
                     Failure::INVALID_PARAMS,
                     format!(
-                        "{e} — nothing was applied; the nine systemic fields are \
+                        "{e} — nothing was applied; the six systemic fields are \
                          maxSingleLossUsd, maxDailyDrawdownUsd, maxPositionSize, \
-                         maxConsecutiveLosses, cooldownMinutes, maxTotalPosition, \
-                         maxTotalExposureUsd, maxCorrelationUsd, globalKillSwitchLossUsd"
+                         maxConsecutiveLosses, cooldownMinutes, maxOrderNotionalUsd"
                     ),
                     None,
                 )),

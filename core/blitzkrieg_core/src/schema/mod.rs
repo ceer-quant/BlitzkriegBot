@@ -1013,7 +1013,7 @@ pub const RISK_LIMIT_UPDATE_NOTE: &str = "hot-applied; persisted to the risk-sta
 /// picks the `account_risk` row (absent = default). USD / shares / counts /
 /// minutes, decimal-STRING wire; `0` = off.
 #[derive(Debug, Clone, Deserialize, Default)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SetSystemicLimitsParams {
     #[serde(default)]
     pub account_id: Option<String>,
