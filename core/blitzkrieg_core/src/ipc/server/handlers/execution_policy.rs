@@ -153,16 +153,19 @@ async fn policy_toml_gate(
         }
         return Ok(());
     }
-    Err((
-        Failure::INVALID_PARAMS,
-        format!(
-            "refusing the policy write: the legacy {policy_path} still exists — \
-             run scripts/migrate-config-to-env.sh first (issue 751/#967: one source; \
-             the loader reads the store's POLICY_* rows only, so this file is \
-             dead data)"
-        ),
-        None,
-    ))
+    // A REAL legacy toml (0.4.1-era deployment residue) no longer blocks the
+    // write: the loader is store-only (#967 + #1199), so the file is dead
+    // data — it cannot form a second source, and refusing here would block
+    // every panel save forever (the operator sees "无法保存" with no way
+    // through the panel). Warn loudly instead: the file is inert residue the
+    // operator may delete; the write proceeds to the store.
+    tracing::warn!(
+        path = %policy_path,
+        "legacy execution_policy.toml is present but the loader reads the \
+         store's POLICY_* rows only — the file is dead data (safe to delete) \
+         and does NOT block this write"
+    );
+    Ok(())
 }
 
 /// #363: the `execution_policy.set` flow — validate params, write the ONE
