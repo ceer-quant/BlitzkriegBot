@@ -312,8 +312,24 @@ impl Core {
                 })
                 .map(|(id, _)| id)
                 .collect();
+            // 账户列表以 .env 为准，但 SQL 里可能有前一轮 gate 留下的账户
+            //（如 panel-check 的前置步骤只写了 default）。不能整表替换，
+            // 否则 .env 里的其他账户（如 paper）会丢失，导致 unknown account。
+            // 正确做法：以 SQL 账户为基础（携带 kernel_meta 的 display_id），
+            // 再把 .env 里独有的账户补上。
             if !rows.is_empty() {
-                accounts = Self::ledger_book_from_rows(&rows, s.risk_db(), now_ms());
+                let mut sql_accounts = Self::ledger_book_from_rows(&rows, s.risk_db(), now_ms());
+                let sql_ids: std::collections::HashSet<String> = sql_accounts
+                    .account_list()
+                    .iter()
+                    .map(|a| a.id.as_str().to_string())
+                    .collect();
+                for acc in accounts.account_list() {
+                    if !sql_ids.contains(acc.id.as_str()) {
+                        let _ = sql_accounts.insert(acc.clone());
+                    }
+                }
+                accounts = sql_accounts;
             } else {
                 // 首次升级 boot：`accounts` 表空、簿来自只读 `.env`（兼容
                 // 回退）。物化：整簿写进 SQL —— 从这次 boot 起 `accounts`
