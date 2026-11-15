@@ -736,10 +736,8 @@ impl Core {
                 // Clear the persisted row (reverse acceptance: a neutered write
                 // leaves no row).
                 let _ = db.db().with_connection(|conn| {
-                    conn.execute(
-                        "DELETE FROM strategy_assignments
-                         WHERE account_id = ?1 AND strategy = ?2",
-                        rusqlite::params![account_id, "default"],
+                    crate::db::strategy_assignment_remove_round_duration(
+                        conn, account_id, "default",
                     )
                 });
             } else {

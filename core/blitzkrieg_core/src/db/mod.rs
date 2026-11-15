@@ -434,6 +434,21 @@ pub(crate) fn strategy_assignment_get_round_duration(
         .flatten())
 }
 
+/// Remove one `strategy_assignments` row's `round_duration_sec` (issue #1230).
+/// Used on reset: the row is deleted so a neutered write leaves no trace.
+pub(crate) fn strategy_assignment_remove_round_duration(
+    conn: &Connection,
+    account_id: &str,
+    strategy: &str,
+) -> anyhow::Result<()> {
+    conn.execute(
+        "DELETE FROM strategy_assignments
+         WHERE account_id = ?1 AND strategy = ?2",
+        rusqlite::params![account_id, strategy],
+    )?;
+    Ok(())
+}
+
 #[cfg(test)]
 pub(crate) mod test_support {
     use super::*;
