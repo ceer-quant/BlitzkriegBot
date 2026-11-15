@@ -1043,12 +1043,6 @@ const journalOpen = ref(false)
               <span class="text-[12px] font-medium tabular-nums text-faint-fg">{{ roundDurLabel }}</span>
             </div>
           </Tooltip>
-          <Switch
-            v-if="roundSwitch.dirty.value && !roundSwitch.flagLocked.value"
-            v-model="hftRoundImmediate"
-            :disabled="roundSwitch.busy.value"
-            label="立即结束当前轮（市价平掉在途仓位）"
-          />
           <Button
             v-if="roundSwitch.dirty.value"
             size="sm"
