@@ -73,6 +73,11 @@ const ALLOW = [
   // never grow past atAuthoring. 1501→1505: the issue 1199 R2
   // persistence-doc pass (+4 comment lines, zero logic).
   { path: 'core/blitzkrieg_core/src/schema/mod.rs', atAuthoring: 1505 },
+  // #1189/#1230: round_duration SQLite migration grew the round-duration test
+  // files past the limit. Debt marker — split in a follow-up; the ratchet only
+  // tightens (never grow past atAuthoring).
+  { path: 'core/blitzkrieg_core/src/ipc/server/tests/tests_risk_rounds.rs', atAuthoring: 1568 },
+  { path: 'core/blitzkrieg_core/src/service/tests/strategy_dispatch_tests/dispatch_boot_enablement_tests.rs', atAuthoring: 1522 },
 ];
 
 const checks = [];
