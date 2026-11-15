@@ -746,7 +746,7 @@ async function confirmThenWrite(kind: 'set' | 'reset'): Promise<void> {
   try {
     const snap = await api.snapshot()
     const n = (snap.positions ?? []).filter(
-      (p: Position) => (p.accountId ?? accountId) === accountId && (p.shares ?? 0) > 0,
+      (p: Position) => p.accountId === accountId && (p.shares ?? 0) > 0,
     ).length
     if (n > 0) {
       hftRoundConfirmN.value = n
