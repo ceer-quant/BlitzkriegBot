@@ -728,9 +728,6 @@ impl Core {
         if let Some(db) = self.account_risk_db.clone() {
             let value = sec.map(|s| s.to_string());
             db.save_setting(
-                account_id,
-                crate::risk::account_store::ROUND_DURATION_SETTING,
-                value.as_deref(),
             )
             .map_err(|e| {
                 CoreError::new(
@@ -763,6 +760,7 @@ impl Core {
                 account_id: account_id.clone(),
                 next_session_sec: self.config.default_round_duration_sec,
                 reset: true,
+                persisted,
                 at_ms: now_ms,
                 actor: actor.to_string(),
                 reason: patch.reason.clone(),
@@ -797,6 +795,7 @@ impl Core {
             account_id: account_id.clone(),
             next_session_sec: sec,
             reset: false,
+            persisted,
             at_ms: now_ms,
             actor: actor.to_string(),
             reason: patch.reason.clone(),
