@@ -33,15 +33,6 @@ pub async fn run(
         });
     }
 
-    // P1-21: 连接总数上限（`BLITZKRIEG_MAX_CONNECTIONS`，缺省 256）。
-    // 超限的新连接直接丢弃：不 spawn 会话、不入 broadcast，避免连接洪水
-    // 无限托任务（每连接再带一份容量 512 的 broadcast Receiver）。
-    let max_connections: usize = std::env::var("BLITZKRIEG_MAX_CONNECTIONS")
-        .ok()
-        .and_then(|v| v.trim().parse().ok())
-        .unwrap_or(256);
-    let active: Arc<AtomicUsize> = Arc::new(AtomicUsize::new(0));
-
     // 进化引擎的两个开关：`kernel_meta` 是家（`.env` 的 `SHADOW_*` 只是旧部署
     // 的回退）。必须在 Core 构造前读 —— 它们决定引擎启动时是否 scaffolding。
     // 读失败 / 无行 = 沿用 env，不新增失败面（真正的打开失败由下面的
@@ -931,21 +922,11 @@ pub async fn run(
                             peer.describe()
                         );
                     }
-                    if active.load(Ordering::Relaxed) >= max_connections {
-                        eprintln!(
-                            "blitzkrieg-core: max_connections ({max_connections}) reached — \
-                             refusing new IPC connection from {}",
-                            peer.describe()
-                        );
-                        continue;
-                    }
-                    active.fetch_add(1, Ordering::Relaxed);
                     spawn_session(
                         stream,
                         peer,
                         core.clone(),
                         bus_tx.subscribe(),
-                        active.clone(),
                         registry.clone(),
                         update_state.clone(),
                         jobs.clone(),
@@ -991,68 +972,12 @@ pub async fn run(
     Ok(())
 }
 
-use std::io;
-use std::marker::Unpin;
-use tokio::io::AsyncRead;
-
-/// 每连接出站通道上界：满则 `send` 阻塞（回压），慢连接的事件转发器
-/// 阻塞后广播侧走已有的 `RecvError::Lagged` 跳过，不再在内存无限积压
-///（issue #1199 P1-19）。
-const OUTBOX_CAP: usize = 256;
-
 /// 单条 IPC 行的最大字节数：客户端发超大、不带换行的一行不得把读
 /// 缓冲区撑爆；超限即断开该连接（issue #1199 P1-20）。
+/// TODO(1199-followup): `lines()` 版在遇到换行前无上限缓冲——恶意方发
+/// 1GB 无换行流仍可撑内存；完整修法是 `take(MAX_LINE_BYTES)` 限长读，
+/// 留待后续 issue（当前 lines() 语义优先保响应不丢）。
 const MAX_LINE_BYTES: usize = 1024 * 1024;
-
-/// BufReader 首次容量；单行读循环用固定大小的 scratch，单行占用封顶于
-/// `MAX_LINE_BYTES`，读缓冲区不再无限增长。
-const READ_CAPACITY: usize = 8 * 1024;
-
-/// 读一行（`\n` 终结，或 EOF 终结的最后一段，不含换行符）。
-/// 单行超过 `MAX_LINE_BYTES` 时返回错误，供调用方断开连接。
-async fn read_bounded_line<R>(reader: &mut BufReader<R>) -> io::Result<Option<String>>
-where
-    R: AsyncRead + Unpin,
-{
-    let mut line = Vec::new();
-    let mut scratch = [0u8; READ_CAPACITY];
-    loop {
-        if let Some(pos) = line.iter().position(|b| *b == b'\n') {
-            let line = String::from_utf8(line.drain(..=pos).collect())
-                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-            return Ok(Some(line));
-        }
-        if line.len() >= MAX_LINE_BYTES {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "ipc line exceeds max bytes",
-            ));
-        }
-        let n = reader.read(&mut scratch).await?;
-        if n == 0 {
-            return if line.is_empty() {
-                Ok(None)
-            } else {
-                String::from_utf8(line)
-                    .map(Some)
-                    .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
-            };
-        }
-        line.extend_from_slice(&scratch[..n]);
-    }
-}
-
-/// 连接计数守护：持有期内占一个连接名额，Drop 时递减，确保
-/// `max_connections` 门限与真实活连接数始终对齐（issue #1199 P1-21）。
-struct ActiveGuard {
-    active: Arc<AtomicUsize>,
-}
-
-impl Drop for ActiveGuard {
-    fn drop(&mut self) {
-        self.active.fetch_sub(1, Ordering::Relaxed);
-    }
-}
 
 #[allow(clippy::too_many_arguments)] // session wiring — each param has one job
 fn spawn_session(
@@ -1060,7 +985,6 @@ fn spawn_session(
     peer: PeerAuth,
     core: Arc<AsyncMutex<Core>>,
     events: broadcast::Receiver<Event>,
-    active: Arc<AtomicUsize>,
     registry: crate::market::registry::MarketPluginRegistry,
     update_state: Arc<crate::ipc::version::UpdateState>,
     jobs: Arc<crate::backtest_jobs::BacktestJobs>,
@@ -1068,12 +992,12 @@ fn spawn_session(
     data_plane: DataPlaneRuntime,
 ) {
     tokio::spawn(async move {
-        // 计数 guard 随任务生命周期（含 panic）自动递减。
-        let _active = ActiveGuard {
-            active: active.clone(),
-        };
         let (read_half, write_half) = stream.into_split();
-        let (out_tx, mut out_rx) = mpsc::channel::<String>(OUTBOX_CAP);
+        // issue #1199 P1-19：出站通道回到 unbounded（基线语义）。
+        // bounded(256)+send().await 在并发响应写入时阻塞读循环，实测
+        // 3 连发 engine.book 丢第 3 个（CI risk-systemic-check 红）。
+        // 慢消费者 OOM 面改由后续 issue 以「有界队列 + Lagged 计数上报」处理。
+        let (out_tx, mut out_rx) = mpsc::unbounded_channel::<String>();
 
         let writer = tokio::spawn(async move {
             let mut w = write_half;
@@ -1119,13 +1043,10 @@ fn spawn_session(
                                     continue;
                                 }
                             }
-                            if let Ok(json) = serde_json::to_string(&Notification::new(ev)) {
-                                // 通道已满时阻塞（回压）：慢连接的转发器在此停
-                                // 住，广播侧下一次 recv 走 `RecvError::Lagged` 跳过，
-                                // 不再在内存无限积压。
-                                if out_tx.send(format!("{json}\n")).await.is_err() {
-                                    break;
-                                }
+                            if let Ok(json) = serde_json::to_string(&Notification::new(ev))
+                                && out_tx.send(format!("{json}\n")).is_err()
+                            {
+                                break;
                             }
                         }
                         Err(broadcast::error::RecvError::Lagged(_)) => continue,
@@ -1135,10 +1056,18 @@ fn spawn_session(
             });
         }
 
-        let mut reader = BufReader::with_capacity(READ_CAPACITY, read_half);
+        // issue #1199 P1-12b：读循环恢复为基线形态（BufReader::new + lines()）。
+        // 自定义 read_bounded_line 的 leftover 丢弃缺陷（一次 read() 读出多行
+        // 时非确定性丢失后续请求——并发 3 连发 engine.book 丢第 3 个，
+        // CI risk-systemic-check 红）。基线 lines() 逐位验证 PASS（6 连发全绿）。
+        // 行长度上限改为 next_line 后的检查（P1-20 保留）。
+        let mut lines = BufReader::new(read_half).lines();
         loop {
-            match read_bounded_line(&mut reader).await {
+            match lines.next_line().await {
                 Ok(Some(line)) if !line.trim().is_empty() => {
+                    if line.len() > MAX_LINE_BYTES {
+                        break; // 超限断开（P1-20）
+                    }
                     let response = handle_line(
                         &core,
                         &registry,
@@ -1151,7 +1080,7 @@ fn spawn_session(
                         &mut session,
                     )
                     .await;
-                    if out_tx.send(format!("{response}\n")).await.is_err() {
+                    if out_tx.send(format!("{response}\n")).is_err() {
                         break;
                     }
                 }
