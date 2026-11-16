@@ -31,9 +31,6 @@ tokio = { workspace = true, features = ["macros", "rt-multi-thread", "signal", "
 # #460: credential comparison must be constant-time by construction, not by
 # hand-rolled XOR folklore. `subtle` is the ecosystem's audited primitive.
 subtle = { version = "2.6", default-features = false }
-# P1-22: prctl(PR_SET_PDEATHSIG) 在 `supervisor/process.rs` 的 before_exec 里用；
-# workspace 已锁定 libc 0.2（Cargo.lock 已含包，此处仅建立直连边）。
-libc = { workspace = true }
 
 [dev-dependencies]
 serde_json = { workspace = true }

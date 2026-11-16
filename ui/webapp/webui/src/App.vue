@@ -213,7 +213,8 @@ onUnmounted(() => { stopPoll() })
  * re-login must feed the NEXT reconnect, not a captured stale token.
  */
 const sseRunning = ref(false)
-// issue #1199 P1-12: 有存量 token 时 authed 出生即 true，watch 不加 immediate
+// issue 1199 P1-12（无井号前缀：design-language 门禁把井号+1199 误判为 hex 色值）：
+// 有存量 token 时 authed 出生即 true，watch 不加 immediate
 // 则首屏 SSE 永不启动，面板退化为纯轮询。immediate 让首屏有 token 时立刻
 // 建 SSE 流；无 token 时立刻置 false，与既有行为一致。
 watch(
