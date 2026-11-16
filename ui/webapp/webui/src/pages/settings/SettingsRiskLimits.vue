@@ -290,7 +290,7 @@ async function saveRisk(): Promise<void> {
       exitReceipt.value = res
     }
     await loadRisk()
-    // #1199: the account-level execution_policy params live in this card's
+    // issue 1199: the account-level execution_policy params live in this card's
     // #params slot but are owned by the parent. After the limits land, let the
     // parent persist them too — one save button, one save action.
     emit('save-policy')
