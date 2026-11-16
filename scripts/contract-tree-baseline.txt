@@ -132,6 +132,7 @@ blitzkrieg-predictfun :: tracing
 blitzkrieg-predictfun :: url
 blitzkrieg-strategy-api :: rust_decimal
 blitzkrieg-strategy-api :: serde_json
+blitzkrieg-ui-kit :: libc
 blitzkrieg-ui-kit :: serde
 blitzkrieg-ui-kit :: serde_json
 blitzkrieg-ui-kit :: subtle
