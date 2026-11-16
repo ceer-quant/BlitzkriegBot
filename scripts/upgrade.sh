@@ -170,6 +170,14 @@ step "2. build (release workspace + reference strategy cdylib + panel bin + webu
   npm run build
 )
 
+# #1199 eleventh audit: the built bundle gets its integrity manifest HERE, in
+# the build worktree, so ua_stage carries it into the release and the
+# post-install --verify below can prove the installed assets are the built
+# ones. A dangling index.html reference refuses the upgrade before anything is
+# stopped. The script lives in the main checkout (repo_root) — the build
+# worktree checks out ceer/main, which does not carry it until this lands.
+( cd "$repo_root" && node scripts/dist-asset-check.mjs --dist "$build_wt/$DIST_DIR" )
+
 step "3a. local gate: blitzkrieg-core lib tests"
 # NO pipeline: the status must be cargo's own. `| tail -1` reports tail's status,
 # which is how a red suite shipped (#244).
@@ -242,6 +250,14 @@ rollback_and_die() {
   old=$(sed -n 's/.*"version":"\([^"]*\)".*/\1/p' "$lock" 2>/dev/null || true)
   die "$2; the running core is now ${old:-unknown} (rollback: $ROLLBACK)"
 }
+
+# #1199 eleventh audit: the installed panel must be the built one — every
+# asset's sha256 matches the manifest ua_stage carried in. A dirty or mixed
+# install refuses here, before the new stack is started (rollback_and_die is
+# the recovery).
+( cd "$repo_root" && node scripts/dist-asset-check.mjs --verify ) || rollback_and_die \
+  "the installed panel bundle does not match its build manifest" \
+  "the upgrade was rolled back"
 
 step "7. start the stack and verify identity within ${READY_DEADLINE}s"
 rotate_run_log

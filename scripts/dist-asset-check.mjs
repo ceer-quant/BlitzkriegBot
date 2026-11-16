@@ -31,7 +31,12 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const DIST = join(ROOT, 'ui', 'webapp', 'webui', 'dist');
+// --dist <path> overrides the default (used by upgrade.sh to point at the
+// build worktree's dist/ while the script itself lives in the main checkout).
+const distArgIdx = process.argv.indexOf('--dist');
+const DIST = distArgIdx !== -1 && process.argv[distArgIdx + 1]
+  ? resolve(process.argv[distArgIdx + 1])
+  : join(ROOT, 'ui', 'webapp', 'webui', 'dist');
 const INDEX = join(DIST, 'index.html');
 const MANIFEST = join(DIST, 'assets', 'manifest.sha256');
 
