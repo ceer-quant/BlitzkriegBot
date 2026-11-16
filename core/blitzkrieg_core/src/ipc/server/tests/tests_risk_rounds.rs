@@ -269,6 +269,11 @@ async fn risk_set_systemic_persists_to_the_db_and_the_boot_rearms_it() {
     c.set_balance(cfg.dry_seed_balance);
     c.open_account_risk_db(dir.join("risk.sqlite"))
         .expect("temp risk db opens");
+    // Wire the StoreApi seam so `risk.setSystemic` writes through `StoreApi`
+    // (not the removed `AccountRiskDb` straight-write). Same SQLite file.
+    c.store = Some(Box::new(
+        crate::store::SqliteStore::open(dir.join("risk.sqlite")).expect("temp store opens"),
+    ));
     cfg.install_engine(&mut c).expect("engine install");
     let core = Arc::new(AsyncMutex::new(c));
     let registry = crate::market::registry::MarketPluginRegistry::new();
