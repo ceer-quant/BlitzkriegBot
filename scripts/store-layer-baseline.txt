@@ -13,7 +13,7 @@
 # implementations. It is the exact list PR-1/PR-2 retire.
 # The session.rs .env watcher is a READ path — not a violation, and part of
 # the PR-2 retirement face (map §3.2 A2): do not delete it.
-core/blitzkrieg_core/src/ledger.rs:631 json-direct if !crate::jsonl::rewrite_atomic(&path, &bytes) {
+core/blitzkrieg_core/src/ledger.rs:633 json-direct if !crate::jsonl::rewrite_atomic(&path, &bytes) {
 core/blitzkrieg_core/src/order_db.rs:64 json-direct crate::jsonl::rewrite_atomic(&self.jsonl_path, buf.as_bytes());
 core/blitzkrieg_core/src/position/mod.rs:566 json-direct if !crate::jsonl::rewrite_atomic(&self.path, text.as_bytes()) {
 core/blitzkrieg_core/src/position/mod.rs:635 json-direct if !crate::jsonl::rewrite_atomic(std::path::Path::new(path), text.as_bytes()) {
