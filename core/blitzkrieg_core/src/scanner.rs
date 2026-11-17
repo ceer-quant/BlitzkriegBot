@@ -111,9 +111,39 @@ pub struct RoundTiming {
     pub time_left_sec: i64,
 }
 
+/// One anchored round grid — a `(venue, duration)` family this deployment
+/// runs. The pool of these is the scanner's answer to "which grids exist",
+/// replacing a single global round length as the admission authority: an
+/// account's grid write adds ITS family to the pool and nothing else, so a
+/// sibling account's family keeps its grid instead of being closed off by a
+/// deployment-wide switch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Grid {
+    /// Slot length of this family's rounds, in seconds — the divisor every
+    /// slot derivation for the family floors to.
+    pub duration_sec: i64,
+}
+
+impl Grid {
+    fn new(duration_sec: i64) -> Self {
+        Self { duration_sec }
+    }
+}
+
 pub struct Scanner {
     cfg: ScannerConfig,
     markets: Vec<CryptoMarket>,
+    /// The round-grid pool: every `(venue, duration)` family this deployment
+    /// may enter a round in, keyed by the family itself. Empty = nothing has
+    /// been anchored yet, and the historic posture applies (each market rides
+    /// its own declared family clock, no family is refused).
+    ///
+    /// The venue dimension is NOT decoration: the same 15m on two venues is
+    /// two grids — each floors to its own wall clock (`clock_offset_ms` is a
+    /// venue property) and each carries its own expiry declaration in
+    /// `actual_end_time_ms`. The pool records WHO anchored a family so a
+    /// per-account write can never speak for a sibling account or venue.
+    grids: HashMap<(String, i64), Grid>,
     /// #1157: true once `set_scanner_round_duration` has been called at runtime,
     /// i.e. the operator overrode the boot grid. Once overridden, the active
     /// grid (`cfg.round_duration_sec`) is the SELECTION authority: a market is
@@ -166,6 +196,7 @@ impl Scanner {
         Self {
             cfg,
             markets: Vec::new(),
+            grids: HashMap::new(),
             token_index: HashMap::new(),
             token_venues: HashMap::new(),
             actual_end_time_ms: HashMap::new(),
@@ -177,6 +208,72 @@ impl Scanner {
 
     pub fn set_config(&mut self, cfg: ScannerConfig) {
         self.cfg = cfg;
+    }
+
+    /// Anchor ONE grid: the family a single account (or the boot) runs. The
+    /// write is additive by design — anchoring 300s for account A must not
+    /// evict account B's 900s grid, which is exactly the cross-account bleed
+    /// a single global round length caused.
+    ///
+    /// An empty `venue` anchors the venue-agnostic bucket (the legacy
+    /// `DEFAULT_VENUE`), the same bucket `actual_end_time_ms` uses for markets
+    /// without a venue tag.
+    pub fn anchor_grid(&mut self, venue: &str, duration_sec: i64) {
+        if duration_sec <= 0 {
+            return;
+        }
+        self.grids
+            .insert((venue.to_string(), duration_sec), Grid::new(duration_sec));
+    }
+
+    /// Replace the whole pool with `families` — the boot path, where the
+    /// complete truth (global family + every account's anchored families) is
+    /// known at once. Non-positive durations are skipped, never anchored.
+    pub fn set_grids(&mut self, families: impl IntoIterator<Item = (String, i64)>) {
+        self.grids.clear();
+        for (venue, duration_sec) in families {
+            self.anchor_grid(&venue, duration_sec);
+        }
+    }
+
+    /// The anchored grids, sorted for a deterministic readout (the legacy
+    /// bucket first, then venue, then duration).
+    pub fn grid_keys(&self) -> Vec<(String, i64)> {
+        let mut keys: Vec<(String, i64)> = self.grids.keys().cloned().collect();
+        keys.sort();
+        keys
+    }
+
+    /// Whether `(venue, duration_sec)` is a grid this deployment runs.
+    ///
+    /// An empty pool anchors nothing, so nothing is refused — the historic
+    /// no-write posture, where every market rides its own declared family
+    /// clock. Once anything is anchored the pool is the admission table: a
+    /// family is enterable iff some anchored grid runs that DURATION. The
+    /// venue dimension of the pool says who anchored the family, not who may
+    /// trade it — the account dimension of entry (this account's anchor vs
+    /// the market's declared family) belongs to the risk gate, which knows
+    /// the account, and the scanner does not.
+    pub fn admits_family(&self, venue: &str, duration_sec: i64) -> bool {
+        if self.grids.is_empty() {
+            return true;
+        }
+        if self
+            .grids
+            .contains_key(&(venue.to_string(), duration_sec))
+        {
+            return true;
+        }
+        self.grids.values().any(|g| g.duration_sec == duration_sec)
+    }
+
+    /// The slot of `duration_sec`'s grid on `venue`'s wall clock. Every slot
+    /// derivation in the scanner goes through here: a grid is a
+    /// `(venue, duration)` pair, never a deployment-wide constant.
+    pub fn slot_at(&self, venue: &str, duration_sec: i64, local_now_ms: i64) -> i64 {
+        let offset = self.clock_offset_ms.get(venue).copied().unwrap_or(0);
+        let venue_now = local_now_ms + offset;
+        venue_now / 1000 / duration_sec
     }
 
     /// #1157: mark the runtime grid as overridden by `set_scanner_round_duration`.
@@ -644,6 +741,74 @@ mod tests {
     use super::*;
     use rust_decimal_macros::dec;
     use std::sync::{Arc, Mutex};
+
+    /// 网格池的准入语义：锚定一个账户的族，绝不关闭同部署里别的族。
+    /// 这是 #1272 的根因所在 —— 单张全局网格下，账户 A 写 300s 会让账户 B
+    /// 的 900s 市场全部 NoMarkets；池化后 A 的写入只 ADD 自己的族。
+    #[test]
+    fn anchoring_a_sibling_grid_never_evicts_another_family() {
+        let mut s = Scanner::new(ScannerConfig {
+            round_duration_sec: 900,
+            ..Default::default()
+        });
+        // 没有任何锚定：历史姿态，不拒绝任何族（每行按自己声明的族走）。
+        assert!(s.admits_family("polymarket", 900));
+        assert!(s.admits_family("polymarket", 300));
+
+        s.anchor_grid("polymarket", 900);
+        s.anchor_grid("polymarket", 300);
+        assert!(
+            s.admits_family("polymarket", 900),
+            "the sibling account's 900s family keeps its grid"
+        );
+        assert!(s.admits_family("polymarket", 300));
+        assert!(
+            !s.admits_family("polymarket", 60),
+            "a family nobody anchored is not enterable"
+        );
+
+        // 池以 (venue, duration) 为键：同族在别的 venue 上锚定同样有效
+        // （venue 维度记录的是谁锚定的，不是谁可以交易）。
+        s.set_grids(vec![("kalshi".to_string(), 3600)]);
+        assert_eq!(
+            s.grid_keys(),
+            vec![("kalshi".to_string(), 3600)],
+            "set_grids replaces the pool wholesale (the boot path)"
+        );
+        assert!(s.admits_family("polymarket", 3600));
+        assert!(
+            !s.admits_family("polymarket", 900),
+            "a wholesale boot pool speaks only for what it lists"
+        );
+
+        // 非正值不是网格，绝不入池。
+        s.anchor_grid("polymarket", 0);
+        s.anchor_grid("polymarket", -300);
+        assert_eq!(s.grid_keys().len(), 1);
+    }
+
+    /// slot 计算一律带键：同一个 venue 上，不同族的 slot 各自按自己的网格取整，
+    /// 共用该 venue 的墙钟偏移（偏移是 venue 的属性，不是族的）。
+    #[test]
+    fn slot_at_floors_each_family_on_its_own_grid() {
+        let mut s = Scanner::new(ScannerConfig {
+            round_duration_sec: 900,
+            ..Default::default()
+        });
+        let now = 1_000_000i64;
+        // 无偏移：1_000_000 ms = 1000 s。
+        assert_eq!(s.slot_at("polymarket", 900, now), 1);
+        assert_eq!(s.slot_at("polymarket", 300, now), 3);
+        assert_eq!(s.slot_at("polymarket", 3600, now), 0);
+
+        // venue 偏移对该 venue 的每个族一致生效（这里 +500 ms 不跨边界）。
+        s.observe_end_time_for_venue("polymarket", 1_800_500, now);
+        assert_eq!(s.clock_offset_ms.get("polymarket").copied(), Some(500));
+        assert_eq!(s.slot_at("polymarket", 900, now), 1);
+        assert_eq!(s.slot_at("polymarket", 300, now), 3);
+        // 一个从未开口的 venue 没有偏移，按本地钟走。
+        assert_eq!(s.slot_at("kalshi", 300, now), 3);
+    }
 
     #[test]
     fn slot_and_round_state_math() {
