@@ -17,7 +17,7 @@
  * 落盘→重读→落审计后才应答），不新增任何旁路。
  */
 import { computed, onMounted, ref } from 'vue'
-import { RefreshCw, LockOpen, Minus, Plug } from 'lucide-vue-next'
+import { RefreshCw, LockOpen, Minus, Plug, Save } from 'lucide-vue-next'
 import {
   api,
   type ExecutionPolicyListDoc, type ExecutionPolicySectionDoc,

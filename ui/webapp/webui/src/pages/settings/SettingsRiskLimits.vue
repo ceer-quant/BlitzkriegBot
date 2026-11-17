@@ -11,7 +11,7 @@
  * 徽标会变成「命令行/热改」，这是内核 LimitSource::Flag 的如实呈现。
  */
 import { computed, onMounted, ref } from 'vue'
-import { RefreshCw, Save, ShieldCheck } from 'lucide-vue-next'
+import { RefreshCw, ShieldCheck } from 'lucide-vue-next'
 import {
   api,
   type ExitSetUpdateDoc, type RiskBound, type RiskLimitsDoc,
