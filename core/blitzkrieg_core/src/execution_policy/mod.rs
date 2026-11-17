@@ -1004,8 +1004,8 @@ impl Policy {
     /// to the database, and boot continues with a warn.
     pub fn overlay_sql_settings(
         &mut self,
-        risk_db: &crate::risk::account_store::AccountRiskDb,
         settings: &std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>>,
+        risk_db: Option<&crate::risk::account_store::AccountRiskDb>,
     ) -> Result<(), String> {
         fn lookup_of<'a>(
             keys: &'a std::collections::BTreeMap<String, String>,
@@ -1037,16 +1037,18 @@ impl Policy {
             if !healed.is_empty() {
                 let ceiling_str = ceiling.to_string();
                 for (key, old) in &healed {
-                    if let Err(e) = risk_db.save_setting("defaults", key, Some(&ceiling_str)) {
-                        tracing::warn!(
-                            "issue 1253 self-heal: could not persist defaults.{key} clamp \
-                             {old} → {ceiling} ({e})"
-                        );
-                    } else {
-                        tracing::warn!(
-                            "issue 1253 self-heal: SQLite defaults.{key} was {old} above the \
-                             $1,000,000 sanity ceiling — clamped to {ceiling} and persisted"
-                        );
+                    if let Some(risk_db) = risk_db {
+                        if let Err(e) = risk_db.save_setting("defaults", key, Some(&ceiling_str)) {
+                            tracing::warn!(
+                                "issue 1253 self-heal: could not persist defaults.{key} clamp \
+                                 {old} → {ceiling} ({e})"
+                            );
+                        } else {
+                            tracing::warn!(
+                                "issue 1253 self-heal: SQLite defaults.{key} was {old} above the \
+                                 $1,000,000 sanity ceiling — clamped to {ceiling} and persisted"
+                            );
+                        }
                     }
                 }
             }
