@@ -443,10 +443,13 @@ async function rollbackPolicy(): Promise<void> {
               />
             </label>
             <div class="flex items-end gap-3">
+              <Button variant="primary" size="sm" :disabled="policyBusy || !editDirty" @click="savePolicy">
+                保存改动
+              </Button>
               <Button variant="outline" size="sm" :disabled="policyBusy" @click="resetToDefaultsLocal">
                 恢复 defaults 后自定义
               </Button>
-              <span v-if="editDirty" class="text-[11px] text-primary">有未保存的修改 —— 点上方「保存改动」落盘</span>
+              <span v-if="editDirty" class="text-[11px] text-primary">有未保存的修改 —— 点「保存改动」落盘</span>
             </div>
           </div>
         </div>
