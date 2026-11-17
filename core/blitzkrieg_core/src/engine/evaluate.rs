@@ -58,6 +58,22 @@ impl Engine {
         self.cfg.scanner.round_duration_sec
     }
 
+    /// 把一个账户的轮次网格锚进扫描器的网格池 —— per-account 写入的唯一落点。
+    ///
+    /// 池是「本部署跑哪些网格」的账本，写入只 ADD 自己的族：账户 A 锚 300s
+    /// 不会让账户 B 的 900s 市场变成 `NoMarkets`（#1272 的根因）。账户维度的
+    /// 入场判定（本账户锚点 vs 市场声明族）在风控闸门里做（#1140），那里知道
+    /// 账户；扫描器不知道，也不该替它猜。
+    pub fn anchor_scanner_grid(&mut self, venue: &str, duration_sec: i64) {
+        self.scanner.anchor_grid(venue, duration_sec);
+        self.set_scanner_round_duration(duration_sec);
+    }
+
+    /// 整体替换网格池 —— 启动回填（进程默认族 + 每个账户锚定的族）。
+    pub fn set_scanner_grids(&mut self, families: impl IntoIterator<Item = (String, i64)>) {
+        self.scanner.set_grids(families);
+    }
+
     /// 把引擎扫描器的轮长网格同步到 `sec`，并把同一值写回 `cfg.scanner`，使
     /// 倒计时钟、策略上下文与 `round_duration.get` 的 engineActiveSec 读出一致。
     /// `set_config` 保留 ScannerConfig 的其余字段（assets/min_round_age_sec/

@@ -423,9 +423,7 @@ impl Scanner {
         duration_sec: i64,
         local_now_ms: i64,
     ) -> RoundTiming {
-        let offset = self.clock_offset_ms.get(venue).copied().unwrap_or(0);
-        let venue_now = local_now_ms + offset;
-        let slot = venue_now / 1000 / duration_sec;
+        let slot = self.slot_at(venue, duration_sec, local_now_ms);
         let grid = (slot + 1) * duration_sec * 1000;
         // Same-family fold only: the family key carries the duration, so a
         // sibling family's (much nearer) expiry never gates this clock. A

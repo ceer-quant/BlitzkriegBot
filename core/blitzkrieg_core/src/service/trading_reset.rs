@@ -672,15 +672,21 @@ impl Core {
                 "round_duration.set needs durationSec (one of {:?}) or reset: true".to_string(),
             ));
         }
-        // Validate the account exists in the book.
-        self.accounts
-            .account(&blitzkrieg_market_api::AccountId::from(account_id.as_str()))
-            .ok_or_else(|| {
-                CoreError::new(
-                    CoreErrorCode::InvalidParams,
-                    format!("round_duration.set: no such account `{account_id}`"),
-                )
-            })?;
+        // Validate the account exists in the book, and keep ITS venue: a grid
+        // anchor speaks for the account's own venue (an unbound account for the
+        // venue-agnostic bucket) — never for the whole deployment.
+        let account_venue = {
+            let acc = self
+                .accounts
+                .account(&blitzkrieg_market_api::AccountId::from(account_id.as_str()))
+                .ok_or_else(|| {
+                    CoreError::new(
+                        CoreErrorCode::InvalidParams,
+                        format!("round_duration.set: no such account `{account_id}`"),
+                    )
+                })?;
+            acc.venue.clone()
+        };
         // 秒切秒换：flagLocked（显式启动参数在管）时破坏性切换不赢，如实拒绝——在任何账簿动作之前判定。
         if self.config.round_duration_source == "cli_or_env" {
             return Err(CoreError::new(
@@ -774,7 +780,7 @@ impl Core {
             .account_round_durations
             .insert(account_id.clone(), sec);
         if let Some(engine) = self.engine.as_mut() {
-            engine.set_scanner_round_duration(sec);
+            engine.anchor_scanner_grid(&account_venue, sec);
         }
         tracing::info!(
             target: "risk",
