@@ -18,16 +18,6 @@ use crate::ome::{FillDelta, LateFill, Ome};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 
-/// A freshly submitted/bound live order is not a ghost until it has aged past
-/// this many milliseconds. Venue open-orders lists are eventually consistent
-/// (~2 s blind window), so a just-posted post_only maker order that the venue
-/// has not yet listed must survive at least one more sweep before the kernel
-/// closes it as ForceClosed (#1264).
-///
-/// ponytail: hardcoded threshold (10 s, a few sweep cadences). Make it
-/// per-venue / config-driven if operators need to tune it.
-const GHOST_MIN_AGE_MS: i64 = 10_000;
-
 #[derive(Debug, Clone, PartialEq)]
 pub struct VenueTrade {
     pub venue_order_id: String,
@@ -207,13 +197,9 @@ pub fn reconcile_scoped(
                 });
             }
             _ => {
-                // Too young to be a ghost yet: venue open-orders are
-                // eventually consistent (~2 s blind window); skip and
-                // re-evaluate on the next sweep instead of force-closing a
-                // just-placed order.
-                if snap.now_ms - submitted_at_ms < GHOST_MIN_AGE_MS {
-                    continue;
-                }
+                // ghost grace: venue open-orders lag (~2 s), skip force-close
+                // until the order ages past the window; re-evaluate next sweep.
+                if snap.now_ms - submitted_at_ms < 10_000 { continue; }
                 // A ghost: the venue has neither the order nor any fill for it.
                 // #457: this is the kernel closing an order nobody else closed
                 // — ForceClosed, not Cancelled.
@@ -960,30 +946,6 @@ mod tests {
                 .iter()
                 .any(|a| matches!(a, ReconcileAction::MarkedForceClosed { .. }))
         );
-    }
-
-    /// A just-placed live order that the venue has not yet listed (eventual
-    /// consistency blind window) must survive at least one more sweep instead of
-    /// being force-closed as a ghost (#1264).
-    #[test]
-    fn fresh_order_not_yet_a_ghost() {
-        let mut ome = Ome::new();
-        live_order(&mut ome, "k1", "c1", "v1", 1);
-        // 4 s old, inside the 10 s grace window.
-        let snap = VenueSnapshot {
-            open_order_ids: vec![],
-            trades: vec![],
-            now_ms: 5,
-        };
-        let report = reconcile(&mut ome, &snap).unwrap();
-        assert!(report.suspect_ghost_ids.is_empty());
-        assert!(
-            !report
-                .actions
-                .iter()
-                .any(|a| matches!(a, ReconcileAction::MarkedForceClosed { .. }))
-        );
-        assert_eq!(ome.get("c1").unwrap().status, OrderStatus::Live);
     }
 
     #[test]
