@@ -642,7 +642,9 @@ impl Core {
             let policy = Self::load_execution_policy_at_boot(&config);
             match (policy, sql_policy_settings.as_ref()) {
                 (Some(mut p), Some(settings)) => {
-                    if let Err(reason) = p.overlay_sql_settings(settings) {
+                    if let Err(reason) =
+                        p.overlay_sql_settings(sqlite.as_ref().unwrap().risk_db(), settings)
+                    {
                         panic!(
                             "refusing to boot: the SQLite policy sections do not validate \
                              ({reason}) — fix the rows and restart (fail-closed)"
