@@ -395,7 +395,6 @@ onMounted(() => void loadRisk())
         </Button>
         <span class="text-[11px] text-faint-fg">{{ riskHint }}</span>
       </div>
-      <p v-if="riskMsg" class="mt-2 text-[11px] leading-snug text-gold-400">{{ riskMsg }}</p>
       <p v-if="riskErr" class="mt-2 text-[11px] leading-snug text-down">{{ riskErr }}</p>
     </template>
   </Card>
