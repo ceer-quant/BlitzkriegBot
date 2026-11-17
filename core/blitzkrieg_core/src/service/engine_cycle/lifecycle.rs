@@ -129,10 +129,8 @@ impl Core {
         // The account book is the venue authority: a bound account speaks for
         // ITS venue, an unbound one for the venue-agnostic bucket — the same
         // reading the data plane's boot family set uses.
-        let mut families: Vec<(String, i64)> = vec![(
-            String::new(),
-            cfg.default_round_duration_sec,
-        )];
+        let mut families: Vec<(String, i64)> =
+            vec![(String::new(), cfg.default_round_duration_sec)];
         for a in self.accounts.account_list() {
             for &duration_sec in &a.rounds {
                 families.push((a.venue.clone(), duration_sec));

@@ -249,10 +249,7 @@ impl Scanner {
         if self.grids.is_empty() {
             return true;
         }
-        if self
-            .grids
-            .contains_key(&(venue.to_string(), duration_sec))
-        {
+        if self.grids.contains_key(&(venue.to_string(), duration_sec)) {
             return true;
         }
         self.grids.values().any(|g| g.duration_sec == duration_sec)
