@@ -11,7 +11,7 @@
  * 徽标会变成「命令行/热改」，这是内核 LimitSource::Flag 的如实呈现。
  */
 import { computed, onMounted, ref } from 'vue'
-import { RefreshCw, ShieldCheck } from 'lucide-vue-next'
+import { RefreshCw, Save, ShieldCheck } from 'lucide-vue-next'
 import {
   api,
   type ExitSetUpdateDoc, type RiskBound, type RiskLimitsDoc,
@@ -33,6 +33,7 @@ import Switch from '@/components/ui/switch/Switch.vue'
 const riskDoc = ref<RiskLimitsDoc | null>(null)
 const riskErr = ref<string | null>(null)
 const riskBusy = ref(false)
+const riskSaving = ref(false)
 const exitReceipt = ref<ExitSetUpdateDoc | null>(null)
 
 async function loadRisk(): Promise<void> {
@@ -389,7 +390,12 @@ onMounted(() => void loadRisk())
         >
           <RefreshCw class="size-3.5" />刷新
         </Button>
+        <Button size="sm" :disabled="riskSaving || riskBusy" title="把改动过的限额与退出纪律写入内核（risk.setSystemic / risk.setExit）" @click="$emit('save-all')">
+          <Save class="size-3.5" />{{ riskSaving ? '保存中…' : '保存改动' }}
+        </Button>
+        <span class="text-[11px] text-faint-fg">{{ riskHint }}</span>
       </div>
+      <p v-if="riskMsg" class="mt-2 text-[11px] leading-snug text-gold-400">{{ riskMsg }}</p>
       <p v-if="riskErr" class="mt-2 text-[11px] leading-snug text-down">{{ riskErr }}</p>
     </template>
   </Card>

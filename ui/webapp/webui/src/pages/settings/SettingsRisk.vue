@@ -17,7 +17,7 @@
  * 落盘→重读→落审计后才应答），不新增任何旁路。
  */
 import { computed, onMounted, ref } from 'vue'
-import { RefreshCw, LockOpen, Minus, Plug, Save } from 'lucide-vue-next'
+import { RefreshCw, LockOpen, Minus, Plug } from 'lucide-vue-next'
 import {
   api,
   type ExecutionPolicyListDoc, type ExecutionPolicySectionDoc,
@@ -443,7 +443,7 @@ async function rollbackPolicy(): Promise<void> {
     </Card>
 
     <!-- 生效风控读数（只读，boot 快照）+ 就地可编辑的账户生效参数（#params）。 -->
-    <SettingsRiskLimits ref="limitsRef">
+    <SettingsRiskLimits ref="limitsRef" @save-all="saveAll">
       <template #params>
         <div v-if="policySection" class="mt-3 border-t border-line pt-3">
           <div class="label-micro">账户生效参数（execution_policy · 可编辑）</div>
