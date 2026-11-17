@@ -160,13 +160,13 @@ pub fn reconcile_scoped(
     }
     // 2) Ghost detection over orders we still consider live. Snapshot the
     //    candidate ids first so the OME is not borrowed while we mutate it.
-    let candidates: Vec<(OrderId, Option<OrderId>, i64)> = ome
+    let candidates: Vec<(OrderId, Option<OrderId>)> = ome
         .live_orders()
         .into_iter()
-        .map(|o| (o.order_id.clone(), o.venue_order_id.clone(), o.submitted_at_ms))
+        .map(|o| (o.order_id.clone(), o.venue_order_id.clone()))
         .collect();
 
-    for (core_id, venue_id, submitted_at_ms) in candidates {
+    for (core_id, venue_id) in candidates {
         if skip.contains(&core_id) {
             // Another venue's executor owns this order: this snapshot cannot
             // speak for it (its own sweep decides).
@@ -197,9 +197,10 @@ pub fn reconcile_scoped(
                 });
             }
             _ => {
-                // ghost grace: venue open-orders lag (~2 s), skip force-close
-                // until the order ages past the window; re-evaluate next sweep.
-                if snap.now_ms - submitted_at_ms < 10_000 { continue; }
+                let submitted_at_ms = ome.get(&core_id).map(|o| o.submitted_at_ms).unwrap_or(0);
+                if snap.now_ms - submitted_at_ms < 10_000 {
+                    continue;
+                }
                 // A ghost: the venue has neither the order nor any fill for it.
                 // #457: this is the kernel closing an order nobody else closed
                 // — ForceClosed, not Cancelled.
