@@ -360,7 +360,7 @@ async fn a_shared_token_shows_one_books_row_per_venue_naturally() {
 /// A daily (86400s) family rides the SAME scanner beside the 15m family
 /// (polymarket lists 15m, kalshi lists a daily — the multi-family data
 /// plane B1d's discovery instances feed). The pre-E2 filter
-/// (`current_slot(now)+1` on the GLOBAL grid) dropped the daily row
+/// (`slot + 1` on the GLOBAL grid) dropped the daily row
 /// forever — a daily-grid slot number can never equal the global grid's
 /// +1 — so `books_view` and the `engine.round` price rows lost every
 /// foreign-family row. Both views now judge each row on its OWN (venue,
