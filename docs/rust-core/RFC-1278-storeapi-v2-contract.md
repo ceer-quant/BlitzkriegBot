@@ -64,6 +64,18 @@ Issue 标题说「四套写入面 / 两个 SQL 客户端」。按代码核对，
 第二种在数据上诚实（回包带 `persisted`），但它要求每个调用方**记得**去看那个字段；
 第一种干脆不让步。两套口径同时存在于同一进程里，是 #1278 的核心症状。
 
+**全部 `self.store.as_deref()` 分流站点（共 16 处，可复核）：**
+
+- `core/blitzkrieg_core/src/ipc/server/handlers/risk.rs:23`、`:46`
+- `core/blitzkrieg_core/src/ipc/server/handlers/execution_policy.rs:185`、`:256`
+- `core/blitzkrieg_core/src/service/trading_reset.rs:564`、`:624`
+- `core/blitzkrieg_core/src/service/accounts/persist.rs:39`、`:105`、`:179`、`:472`、`:514`、`:570`、`:650`、`:1054`、`:1180`
+- `core/blitzkrieg_core/src/service/accounts/mod.rs:122`
+
+合计 16 处。与 §1.1 的两条「无 store」姿态并列：persist.rs 的 9 处是账户写（硬失败），
+`trading_reset.rs:564 / :624` 是风控写（静默成功），ipc 两处 handlers 是 panel 风控 /
+执行政策下发。
+
 ---
 
 ## 2. 新增契约（已落进 `store/mod.rs`）
@@ -178,10 +190,8 @@ Issue 标题说「四套写入面 / 两个 SQL 客户端」。按代码核对，
 **每个调用点都必须自己决定「没有 store 时怎么办」**，而它们做的决定互相矛盾（§1.1）。
 
 `store/mod.rs:12-14` 的模块注释已经承认这一点，并把它包装成「the same honest refusal」。
-**它不是诚实的**：诚实要求调用方知道并上报，而现在有 **12 处**
-`self.store.as_deref()` 分流（`service/accounts/persist.rs` 9 处 let-else
-`:39 :105 :179 :472 :514 :570 :650 :1054 :1180`、`service/accounts/mod.rs:122`、
-`service/trading_reset.rs:564 / :624` 两处 if-let），其中
+**它不是诚实的**：诚实要求调用方知道并上报，而现在有 **16 处**
+`self.store.as_deref()` 分流（站点清单见 §1.1），其中
 有的报错、有的假装成功（§1.1）。
 
 ### 4.1 路 A：改成必选 `Box<dyn StoreApi>`
@@ -190,7 +200,7 @@ Issue 标题说「四套写入面 / 两个 SQL 客户端」。按代码核对，
 |---|---|
 | 做法 | `Core::store: Box<dyn StoreApi>`；新增 `MemoryStore`（零持久化 backend）作为「无持久化」的唯一显式拼写 |
 | 收益 | 「没有 store」从类型上消失；编译器强制每个调用点只处理 `WriteOutcome` 两种结果 |
-| 破坏面 | ① 12 处 `as_deref()` 早退分支全部要改写；② `store/mod.rs:351` 的 `test_support::install_store` 签名变；③ **所有** `Core::new(...)` / `with_account_book(...)` 构造点（含 `tests/store_backend_parity.rs`、`tests/account_decouple_check.rs`、`ipc/server/tests/*` 的几十处）必须显式传一个 store；④ 回测器要改成装 `MemoryStore` |
+| 破坏面 | ① 16 处 `as_deref()` 早退分支全部要改写；② `store/mod.rs:351` 的 `test_support::install_store` 签名变；③ **所有** `Core::new(...)` / `with_account_book(...)` 构造点（含 `tests/store_backend_parity.rs`、`tests/account_decouple_check.rs`、`ipc/server/tests/*` 的几十处）必须显式传一个 store；④ 回测器要改成装 `MemoryStore` |
 | 风险 | ③ 是本仓最大的测试面，一次改动跨几十个文件；`MemoryStore` 若实现成「接受一切、什么都不写」，就把 silent degradation 从 `Option` 换了个名字 |
 
 ### 4.2 路 B：保留 `Option`，但把它变成显式 `NoStore` 变体
@@ -199,7 +209,7 @@ Issue 标题说「四套写入面 / 两个 SQL 客户端」。按代码核对，
 |---|---|
 | 做法 | `enum StoreCarrier { Sqlite(SqliteStore), NoStore(NoStoreReason) }`（非 `Option`），`NoStoreReason ∈ {Backtester, InProcessTest, ReadOnlyPosture}` |
 | 收益 | 破坏面比 A 小：`Core::new` 的默认值可以保持（默认 `NoStore(InProcessTest)`），几十个测试构造点**不用动**；「没有 store」仍在类型里，但**必须带理由**，且理由能进日志/回包 |
-| 破坏面 | 12 处 `as_deref()` 仍要改写（但改成 `match carrier`，语义更清楚）；`test_support::install_store` 签名变；需要决定 `NoStoreReason` 的三个值是否够 |
+| 破坏面 | 16 处 `as_deref()` 仍要改写（但改成 `match carrier`，语义更清楚）；`test_support::install_store` 签名变；需要决定 `NoStoreReason` 的三个值是否够 |
 | 风险 | 比 A 少一个数量级的改动，但「没有 store」这个状态**仍然存在**——只是从无声变成有声 |
 
 ### 4.3 我的建议：**路 B**，且分两步
@@ -218,7 +228,7 @@ Issue 标题说「四套写入面 / 两个 SQL 客户端」。按代码核对，
 
 **两步**：
 
-- **B1（本契约审批后第一个 PR）**：`StoreCarrier` + `NoStoreReason`，12 处早退分支改
+- **B1（本契约审批后第一个 PR）**：`StoreCarrier` + `NoStoreReason`，16 处早退分支改
   `match`，**不加新行为**——`NoStore` 仍按各调用点现有姿态处理，只是每次早退都
   `tracing::warn!` 一次并带理由。
 - **B2（观察后）**：把 §1.1 的两套矛盾姿态统一成 `WriteOutcome` 语义
