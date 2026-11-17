@@ -750,9 +750,9 @@ impl Core {
         // reset: clear the account's override from memory (already removed above).
         if patch.reset {
             self.config.account_round_durations.remove(account_id);
-            if let Some(engine) = self.engine.as_mut() {
-                engine.set_scanner_round_duration(self.config.default_round_duration_sec);
-            }
+            // 不需要动引擎：池记录的是「本部署跑哪些网格」，不是「当前选中
+            // 哪一个」。该账户回落到进程默认族，而默认族在启动回填时就已入池，
+            // 所以清掉覆盖之后它的入场判定自动回到默认族。
             tracing::info!(
                 target: "risk",
                 actor = %actor,
@@ -774,7 +774,8 @@ impl Core {
             });
         }
         // Write path: duration_sec is Some (guaranteed by validation above).
-        // SQLite persist already done above (persist-first); now update memory + engine grid.
+        // SQLite persist already done above (persist-first); now update memory and
+        // anchor this account's family in the scanner's grid pool.
         let sec = sec.unwrap();
         self.config
             .account_round_durations
