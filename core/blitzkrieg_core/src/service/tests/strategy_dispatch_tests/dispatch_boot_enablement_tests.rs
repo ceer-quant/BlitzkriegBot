@@ -479,15 +479,16 @@ fn boot_applies_assignments_and_migrates_the_implicit_default_once() {
     // from `.env` ACCOUNT_DEFAULT_STRATEGIES / `account.strategies.set` only).
     // probe2's key is honored (its book spelling is already explicit).
     let migrated = c.apply_account_strategy_assignments_at_boot().unwrap();
+    // 诊断信息不插值：CodeQL 把策略指派行当敏感信息，panic 消息里回显
+    // 会被判 cleartext-logging（断言本身不动）。
     assert!(
         migrated.is_empty(),
-        "no migration into the default account anymore: {migrated:?}"
+        "no migration into the default account anymore"
     );
     let default_id = crate::account::default_account_id();
     assert!(
         c.accounts.strategy_assignment(&default_id).is_none(),
-        "default account has no explicit strategies: {:#?}",
-        c.accounts.strategy_assignment(&default_id)
+        "default account has no explicit strategies"
     );
     assert_eq!(
         stored_strategy_set(&dir, "default").as_deref(),
@@ -586,10 +587,7 @@ fn boot_keeps_the_production_default_enablement_shape_byte_identical() {
     );
     // The migration NEVER runs: the file's default row is already explicit.
     let migrated = c.apply_account_strategy_assignments_at_boot().unwrap();
-    assert!(
-        migrated.is_empty(),
-        "an explicit key means no migration: {migrated:?}"
-    );
+    assert!(migrated.is_empty(), "an explicit key means no migration");
     // The book + file are untouched (byte-identical behaviour on upgrade).
     assert_eq!(
         c.accounts
