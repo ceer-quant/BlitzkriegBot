@@ -14,7 +14,7 @@ import { computed, onMounted, ref } from 'vue'
 import { RefreshCw, ShieldCheck } from 'lucide-vue-next'
 import {
   api,
-  type RiskBound, type RiskLimitsDoc,
+  type ExitSetUpdateDoc, type RiskBound, type RiskLimitsDoc,
 } from '@/api/client'
 import Card from '@/components/ui/card/Card.vue'
 import CardHeader from '@/components/ui/card/CardHeader.vue'
@@ -23,6 +23,7 @@ import Badge from '@/components/ui/badge/Badge.vue'
 defineExpose({
   buildPatch,
   buildExitPatch,
+  setExitReceipt,
 })
 import Button from '@/components/ui/button/Button.vue'
 import Input from '@/components/ui/input/Input.vue'
@@ -32,6 +33,7 @@ import Switch from '@/components/ui/switch/Switch.vue'
 const riskDoc = ref<RiskLimitsDoc | null>(null)
 const riskErr = ref<string | null>(null)
 const riskBusy = ref(false)
+const exitReceipt = ref<ExitSetUpdateDoc | null>(null)
 
 async function loadRisk(): Promise<void> {
   riskBusy.value = true
@@ -44,6 +46,11 @@ async function loadRisk(): Promise<void> {
   } finally {
     riskBusy.value = false
   }
+}
+
+/** 由父组件在 risk.setExit 成功后写入，供回执模板展示 old→new 文案。 */
+function setExitReceipt(receipt: ExitSetUpdateDoc | null): void {
+  exitReceipt.value = receipt
 }
 
 /** 来源词表：出厂/环境变量/命令行或热改，与内核 LimitSource 一致（去 TOML 后只允许 flag/env/default）。 */
@@ -363,6 +370,17 @@ onMounted(() => void loadRisk())
       <!-- issue 393 (①): 账户生效执行参数（可编辑）插进来 —— 有运行时写路径的
            风控参数与系统限额同卡呈现，各归各位（插槽内容来自编排壳）。 -->
       <slot name="params" />
+
+      <div v-if="exitReceipt" class="mt-2 rounded border border-line bg-panel-2 px-2.5 py-2 text-[11px] leading-relaxed">
+        <div class="font-semibold text-fg">
+          退出纪律已写入 {{ exitReceipt.applied.length }} 项（已持久化）
+        </div>
+        <div v-for="c in exitReceipt.applied" :key="c.field" class="mt-0.5 text-muted-fg">
+          {{ fieldLabel(c.field) }}：{{ changeText(c) }}
+          <Badge variant="gold" class="ml-1">{{ effectLabel(c.effect) }}</Badge>
+        </div>
+        <div class="mt-1 text-faint-fg">新入场下一笔按新值绑定；已开仓位的退出扫描同步跟随新值。</div>
+      </div>
 
       <div class="mt-3 flex flex-wrap items-center gap-2">
         <Button

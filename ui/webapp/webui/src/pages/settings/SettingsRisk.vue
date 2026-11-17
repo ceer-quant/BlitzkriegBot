@@ -240,6 +240,7 @@ async function saveAll(): Promise<void> {
   policySaving.value = true
   policyMsg.value = null
   policyErr.value = null
+  limitsRef.value?.setExitReceipt(null)
   try {
     // 1. 收集系统限额 patch（来自 SettingsRiskLimits 子组件）
     const limitsPatch = limitsRef.value?.buildPatch()
@@ -269,6 +270,7 @@ async function saveAll(): Promise<void> {
     if (exitKeys.length > 0) {
       const res = await api.riskSetExit({ ...exitPatch, reason: 'webui 面板编辑（退出纪律）' })
       if (res.error) throw new Error(res.error)
+      limitsRef.value?.setExitReceipt(res)
     }
     const res = await api.executionPolicySet(policyParams)
     if (res.error) throw new Error(res.error)
