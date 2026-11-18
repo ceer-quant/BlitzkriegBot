@@ -1491,6 +1491,7 @@ mod tests {
             (Self(buf.clone()), buf)
         }
 
+        #[allow(dead_code)]
         fn levels(&self) -> Vec<tracing::Level> {
             self.0.lock().expect("capture").clone()
         }
