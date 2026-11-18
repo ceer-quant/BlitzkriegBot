@@ -17,6 +17,8 @@ use tokio::sync::mpsc;
 
 mod accounts;
 mod assembly;
+mod assembly_boot;
+mod assembly_risk_db;
 mod cockpit_env;
 mod config;
 mod daily_loss_gate;
@@ -25,7 +27,10 @@ mod helpers;
 mod risk_admission;
 mod settlement_orders;
 mod strategies;
+mod trading_exit;
 mod trading_reset;
+mod trading_risk_limits;
+mod trading_round_duration;
 mod views;
 
 pub use config::*;
