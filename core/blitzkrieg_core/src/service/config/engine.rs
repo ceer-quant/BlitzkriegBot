@@ -3,10 +3,10 @@
 //! dylib discovery. Moved verbatim from `config.rs` (pure code motion,
 //! no logic edits).
 
-use crate::service::Core;
 use super::CoreConfig;
 use crate::engine::EngineConfig;
 use crate::scanner::ScannerConfig;
+use crate::service::Core;
 use crate::signal::{SpreadArbConfig, TrendConfig};
 use crate::strategy_engine::loader::{APPROVED_ROOTS, ENV_ALLOW_DIRS};
 use rust_decimal::Decimal;
