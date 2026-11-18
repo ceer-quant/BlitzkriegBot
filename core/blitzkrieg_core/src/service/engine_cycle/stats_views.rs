@@ -460,6 +460,11 @@ impl Core {
             "tops": self.stats.tops,
             "spots": self.stats.spots,
             "rounds": self.stats.rounds,
+            // #1274: JSONL append failure count — durable writes that were
+            // dropped. Trading never stops on this (fail-open); it is purely
+            // an observability signal, readable via `engine.stats` and the
+            // panel's `/api/ping` probe.
+            "jsonlWriteFailures": crate::jsonl::append_failures(),
             // issue #1199 R2: is the OPEN database an empty one? `true` = the
             // store is open and carries NO data (zero `account_risk` rows, no
             // `import_v1` marker) — the panel's reads and writes are landing
