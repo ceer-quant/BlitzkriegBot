@@ -111,18 +111,39 @@ pub struct RoundTiming {
     pub time_left_sec: i64,
 }
 
+/// One anchored round grid — a `(venue, duration)` family this deployment
+/// runs. The pool of these is the scanner's answer to "which grids exist",
+/// replacing a single global round length as the admission authority: an
+/// account's grid write adds ITS family to the pool and nothing else, so a
+/// sibling account's family keeps its grid instead of being closed off by a
+/// deployment-wide switch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Grid {
+    /// Slot length of this family's rounds, in seconds — the divisor every
+    /// slot derivation for the family floors to.
+    pub duration_sec: i64,
+}
+
+impl Grid {
+    fn new(duration_sec: i64) -> Self {
+        Self { duration_sec }
+    }
+}
+
 pub struct Scanner {
     cfg: ScannerConfig,
     markets: Vec<CryptoMarket>,
-    /// #1157: true once `set_scanner_round_duration` has been called at runtime,
-    /// i.e. the operator overrode the boot grid. Once overridden, the active
-    /// grid (`cfg.round_duration_sec`) is the SELECTION authority: a market is
-    /// only tradable in the round its family matches the active grid, and
-    /// `market_decl` keeps governing settlement timing only. Before any
-    /// override (boot default grid) the historic per-market declared clock is
-    /// preserved — "无写入场景维持现行为", so a dry/default boot with declared
-    /// markets behaves exactly as before.
-    grid_override: bool,
+    /// The round-grid pool: every `(venue, duration)` family this deployment
+    /// may enter a round in, keyed by the family itself. Empty = nothing has
+    /// been anchored yet, and the historic posture applies (each market rides
+    /// its own declared family clock, no family is refused).
+    ///
+    /// The venue dimension is NOT decoration: the same 15m on two venues is
+    /// two grids — each floors to its own wall clock (`clock_offset_ms` is a
+    /// venue property) and each carries its own expiry declaration in
+    /// `actual_end_time_ms`. The pool records WHO anchored a family so a
+    /// per-account write can never speak for a sibling account or venue.
+    grids: HashMap<(String, i64), Grid>,
     /// RFC-661 M1: the `(venue, token)` dual-key index over `markets` —
     /// every row lands under its OWN venue's token keys, so the same
     /// byte-identical token under two venues is TWO independent instruments
@@ -155,10 +176,11 @@ pub struct Scanner {
     /// venue's clock property, not a family's: the same venue's wall clock
     /// serves every round duration it lists.
     clock_offset_ms: HashMap<String, i64>,
-    /// #1157: `(token, active grid)` pairs already logged at INFO. The guard is
-    /// `&self` (every tick), so the set is interior mutability. Repeats are
-    /// debug; the refusal does not read this set.
-    off_grid_refusal_logged: std::sync::Mutex<HashSet<(String, i64)>>,
+    /// `(venue, family duration)` pairs already logged at INFO when an entry
+    /// was refused for naming no anchored grid. The gate is `&self` (every
+    /// tick), so the set is interior mutability. Repeats are debug; the
+    /// refusal does not read this set.
+    off_pool_refusal_logged: std::sync::Mutex<HashSet<(String, i64)>>,
 }
 
 impl Scanner {
@@ -166,12 +188,12 @@ impl Scanner {
         Self {
             cfg,
             markets: Vec::new(),
+            grids: HashMap::new(),
             token_index: HashMap::new(),
             token_venues: HashMap::new(),
             actual_end_time_ms: HashMap::new(),
             clock_offset_ms: HashMap::new(),
-            grid_override: false,
-            off_grid_refusal_logged: std::sync::Mutex::new(HashSet::new()),
+            off_pool_refusal_logged: std::sync::Mutex::new(HashSet::new()),
         }
     }
 
@@ -179,11 +201,67 @@ impl Scanner {
         self.cfg = cfg;
     }
 
-    /// #1157: mark the runtime grid as overridden by `set_scanner_round_duration`.
-    /// From this point on the active grid is the selection authority (see
-    /// `can_trade_reason_for` / `is_live_round_row`).
-    pub fn set_grid_override(&mut self, overridden: bool) {
-        self.grid_override = overridden;
+    /// Anchor ONE grid: the family a single account (or the boot) runs. The
+    /// write is additive by design — anchoring 300s for account A must not
+    /// evict account B's 900s grid, which is exactly the cross-account bleed
+    /// a single global round length caused.
+    ///
+    /// An empty `venue` anchors the venue-agnostic bucket (the legacy
+    /// `DEFAULT_VENUE`), the same bucket `actual_end_time_ms` uses for markets
+    /// without a venue tag.
+    pub fn anchor_grid(&mut self, venue: &str, duration_sec: i64) {
+        if duration_sec <= 0 {
+            return;
+        }
+        self.grids
+            .insert((venue.to_string(), duration_sec), Grid::new(duration_sec));
+    }
+
+    /// Replace the whole pool with `families` — the boot path, where the
+    /// complete truth (global family + every account's anchored families) is
+    /// known at once. Non-positive durations are skipped, never anchored.
+    pub fn set_grids(&mut self, families: impl IntoIterator<Item = (String, i64)>) {
+        self.grids.clear();
+        for (venue, duration_sec) in families {
+            self.anchor_grid(&venue, duration_sec);
+        }
+    }
+
+    /// The anchored grids, sorted for a deterministic readout (the legacy
+    /// bucket first, then venue, then duration).
+    pub fn grid_keys(&self) -> Vec<(String, i64)> {
+        let mut keys: Vec<(String, i64)> = self.grids.keys().cloned().collect();
+        keys.sort();
+        keys
+    }
+
+    /// Whether `(venue, duration_sec)` is a grid this deployment runs.
+    ///
+    /// An empty pool anchors nothing, so nothing is refused — the historic
+    /// no-write posture, where every market rides its own declared family
+    /// clock. Once anything is anchored the pool is the admission table: a
+    /// family is enterable iff some anchored grid runs that DURATION. The
+    /// venue dimension of the pool says who anchored the family, not who may
+    /// trade it — the account dimension of entry (this account's anchor vs
+    /// the market's declared family) belongs to the risk gate, which knows
+    /// the account, and the scanner does not.
+    pub fn admits_family(&self, venue: &str, duration_sec: i64) -> bool {
+        if self.grids.is_empty() {
+            return true;
+        }
+        if self.grids.contains_key(&(venue.to_string(), duration_sec)) {
+            return true;
+        }
+        self.grids.values().any(|g| g.duration_sec == duration_sec)
+    }
+
+    /// The slot of `duration_sec`'s grid on `venue`'s wall clock. Every slot
+    /// derivation in the scanner goes through here: a grid is a
+    /// `(venue, duration)` pair, never a deployment-wide constant.
+    pub fn slot_at(&self, venue: &str, duration_sec: i64, local_now_ms: i64) -> i64 {
+        let offset = self.clock_offset_ms.get(venue).copied().unwrap_or(0);
+        let venue_now = local_now_ms + offset;
+        venue_now / 1000 / duration_sec
     }
 
     pub fn markets(&self) -> &[CryptoMarket] {
@@ -261,15 +339,6 @@ impl Scanner {
             .unwrap_or(0)
     }
 
-    /// Current round slot, floored to the round boundary using venue time.
-    /// The slot grid is global this deployment (every plugin runs the same
-    /// round length); only the expiry refinements are per-venue.
-    pub fn current_slot(&self, local_now_ms: i64) -> i64 {
-        let offset = self.clock_offset_ms();
-        let venue_now = local_now_ms + offset;
-        venue_now / 1000 / self.cfg.round_duration_sec
-    }
-
     /// The round clock without a markets copy: slot, expiry and the two window
     /// gates. This is the shape the evaluation hot path consumes — it walks the
     /// scanner's live market list by reference, so cloning the owned snapshot
@@ -326,9 +395,7 @@ impl Scanner {
         duration_sec: i64,
         local_now_ms: i64,
     ) -> RoundTiming {
-        let offset = self.clock_offset_ms.get(venue).copied().unwrap_or(0);
-        let venue_now = local_now_ms + offset;
-        let slot = venue_now / 1000 / duration_sec;
+        let slot = self.slot_at(venue, duration_sec, local_now_ms);
         let grid = (slot + 1) * duration_sec * 1000;
         // Same-family fold only: the family key carries the duration, so a
         // sibling family's (much nearer) expiry never gates this clock. A
@@ -487,43 +554,39 @@ impl Scanner {
         } else {
             self.cfg.round_duration_sec
         };
-        // #1157: once the runtime grid has been overridden, the active grid is
-        // the selection authority — a market whose family does not match the
-        // active grid is not in this round and cannot be entered. This is a
-        // structural precondition (NoMarkets is never waivable), so a strategy
-        // exemption cannot force an off-grid entry. market_decl keeps governing
-        // settlement timing (`family_duration` above feeds `round_timing_for`),
-        // but it no longer governs which round a market may be traded in.
-        if self.grid_override && family_duration != self.cfg.round_duration_sec {
-            // #1157: INFO once per (token, active grid); repeats are debug.
-            // Drop the lock before logging so a subscriber cannot re-enter.
-            let grid = self.cfg.round_duration_sec;
+        // 查表即准入：市场的 (venue, 族时长) 必须是本部署锚定过的网格之一。
+        // 结构性前置（`NoMarkets` 永不可豁免），策略豁免也换不来入场。
+        // 池里没有这个族 = 没有任何账户声明过它 —— 这是配置事实，不是本账户
+        // 与市场族的冲突；后者由知道账户的风控闸门判（#1140）。
+        if !self.admits_family(&market.venue, family_duration) {
+            // INFO once per (venue, family); repeats are debug. Drop the lock
+            // before logging so a subscriber cannot re-enter.
             let first = {
                 let mut seen = self
-                    .off_grid_refusal_logged
+                    .off_pool_refusal_logged
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
-                seen.insert((market.up_token_id.clone(), grid))
+                seen.insert((market.venue.clone(), family_duration))
             };
             if first {
                 tracing::info!(
                     target: "engine",
                     market = %market.asset,
+                    venue = %market.venue,
                     token = %market.up_token_id,
                     declared = market.round_duration_sec,
-                    grid,
                     family = family_duration,
-                    "round grid override: market family does not match the active grid — entry refused (market_decl keeps governing settlement timing only)"
+                    "round grid pool: no account anchors this market's round family — entry refused (add the family to an account's ROUNDS or set its round duration)"
                 );
             } else {
                 tracing::debug!(
                     target: "engine",
                     market = %market.asset,
+                    venue = %market.venue,
                     token = %market.up_token_id,
                     declared = market.round_duration_sec,
-                    grid,
                     family = family_duration,
-                    "round grid override: market family does not match the active grid — entry refused (market_decl keeps governing settlement timing only)"
+                    "round grid pool: no account anchors this market's round family — entry refused"
                 );
             }
             return Err(TimingBlock::NoMarkets);
@@ -549,28 +612,30 @@ impl Scanner {
     /// per-market read views (`books_view`, the `marketPrices` rows of
     /// `engine.round`). The #560 contract ("expiry slot = the clock's current
     /// slot + 1, `round_slot == 0` legacy rows always pass") judged every row
-    /// on the GLOBAL grid (`current_slot(now) + 1`): a row whose family runs
-    /// its own round length (a PM daily discovery stamps `(slot, 86400)`)
-    /// never equals the 900s grid's `+1`, so BOTH views silently dropped every
-    /// foreign-family row — B1d's multi-family discovery instances fed rows
-    /// the panel could never show. The predicate therefore judges each row on
-    /// ITS OWN (venue, duration) family clock: the row's declared
-    /// `round_duration_sec` (0 = legacy/undeclared → the configured global
-    /// grid) picks the family, `round_timing_for` derives that family's
-    /// current slot, and the row is live iff its slot is that family's +1.
+    /// on the GLOBAL grid (`slot_at(legacy venue, cfg) + 1`): a row whose
+    /// family runs its own round length (a PM daily discovery stamps
+    /// `(slot, 86400)`) never equals the 900s grid's `+1`, so BOTH views
+    /// silently dropped every foreign-family row — B1d's multi-family
+    /// discovery instances fed rows the panel could never show. The predicate
+    /// therefore judges each row on ITS OWN (venue, duration) family clock: the
+    /// row's declared `round_duration_sec` (0 = legacy/undeclared → the
+    /// configured global grid) picks the family, `round_timing_for` derives
+    /// that family's current slot, and the row is live iff its slot is that
+    /// family's +1.
     ///
     /// `round_slot == 0` stays an unconditional pass (old corpora, the #560
     /// bridge). Single-family deployments (every row declares or defaults to
     /// the configured grid, offsets 0) resolve the family clock to exactly the
     /// global grid — the verdict is bit-identical with the pre-E2
-    /// `current_slot(now) + 1` comparison.
+    /// `slot + 1` comparison.
     ///
-    /// #1165 L4 (读视图真相): the grid override is a SELECTION authority only
+    /// #1165 L4 (读视图真相): the grid pool is an ADMISSION table only
     /// (`can_trade_reason_for`) — it never filters the read views. An in-flight
-    /// off-grid round stays visible until its natural settlement (#1129
-    /// semantics): the override write must not blank the round a position is
-    /// currently held in, and the engine clock must never be synthesized into
-    /// a fake countdown for a family whose rows have not landed yet.
+    /// round whose family was never anchored stays visible until its natural
+    /// settlement (#1129 semantics): an admission write must not blank the
+    /// round a position is currently held in, and the engine clock must never
+    /// be synthesized into a fake countdown for a family whose rows have not
+    /// landed yet.
     pub fn is_live_round_row(&self, market: &CryptoMarket, local_now_ms: i64) -> bool {
         if market.round_slot == 0 {
             return true;
@@ -645,6 +710,74 @@ mod tests {
     use rust_decimal_macros::dec;
     use std::sync::{Arc, Mutex};
 
+    /// 网格池的准入语义：锚定一个账户的族，绝不关闭同部署里别的族。
+    /// 这是 #1272 的根因所在 —— 单张全局网格下，账户 A 写 300s 会让账户 B
+    /// 的 900s 市场全部 NoMarkets；池化后 A 的写入只 ADD 自己的族。
+    #[test]
+    fn anchoring_a_sibling_grid_never_evicts_another_family() {
+        let mut s = Scanner::new(ScannerConfig {
+            round_duration_sec: 900,
+            ..Default::default()
+        });
+        // 没有任何锚定：历史姿态，不拒绝任何族（每行按自己声明的族走）。
+        assert!(s.admits_family("polymarket", 900));
+        assert!(s.admits_family("polymarket", 300));
+
+        s.anchor_grid("polymarket", 900);
+        s.anchor_grid("polymarket", 300);
+        assert!(
+            s.admits_family("polymarket", 900),
+            "the sibling account's 900s family keeps its grid"
+        );
+        assert!(s.admits_family("polymarket", 300));
+        assert!(
+            !s.admits_family("polymarket", 60),
+            "a family nobody anchored is not enterable"
+        );
+
+        // 池以 (venue, duration) 为键：同族在别的 venue 上锚定同样有效
+        // （venue 维度记录的是谁锚定的，不是谁可以交易）。
+        s.set_grids(vec![("kalshi".to_string(), 3600)]);
+        assert_eq!(
+            s.grid_keys(),
+            vec![("kalshi".to_string(), 3600)],
+            "set_grids replaces the pool wholesale (the boot path)"
+        );
+        assert!(s.admits_family("polymarket", 3600));
+        assert!(
+            !s.admits_family("polymarket", 900),
+            "a wholesale boot pool speaks only for what it lists"
+        );
+
+        // 非正值不是网格，绝不入池。
+        s.anchor_grid("polymarket", 0);
+        s.anchor_grid("polymarket", -300);
+        assert_eq!(s.grid_keys().len(), 1);
+    }
+
+    /// slot 计算一律带键：同一个 venue 上，不同族的 slot 各自按自己的网格取整，
+    /// 共用该 venue 的墙钟偏移（偏移是 venue 的属性，不是族的）。
+    #[test]
+    fn slot_at_floors_each_family_on_its_own_grid() {
+        let mut s = Scanner::new(ScannerConfig {
+            round_duration_sec: 900,
+            ..Default::default()
+        });
+        let now = 1_000_000i64;
+        // 无偏移：1_000_000 ms = 1000 s。
+        assert_eq!(s.slot_at("polymarket", 900, now), 1);
+        assert_eq!(s.slot_at("polymarket", 300, now), 3);
+        assert_eq!(s.slot_at("polymarket", 3600, now), 0);
+
+        // venue 偏移对该 venue 的每个族一致生效（这里 +500 ms 不跨边界）。
+        s.observe_end_time_for_venue("polymarket", 1_800_500, now);
+        assert_eq!(s.clock_offset_ms.get("polymarket").copied(), Some(500));
+        assert_eq!(s.slot_at("polymarket", 900, now), 1);
+        assert_eq!(s.slot_at("polymarket", 300, now), 3);
+        // 一个从未开口的 venue 没有偏移，按本地钟走。
+        assert_eq!(s.slot_at("kalshi", 300, now), 3);
+    }
+
     #[test]
     fn slot_and_round_state_math() {
         let s = Scanner::new(ScannerConfig {
@@ -653,7 +786,7 @@ mod tests {
         });
         // 900_000 ms boundary: slot 1, expiry 1_800_000.
         let now = 1_000_000i64;
-        assert_eq!(s.current_slot(now), 1);
+        assert_eq!(s.slot_at(DEFAULT_VENUE, 900, now), 1);
         let r = s.round_state(now);
         assert_eq!(r.expires_at_ms, 1_800_000);
         assert_eq!(r.time_left_sec, 800);
@@ -942,7 +1075,7 @@ mod tests {
     fn legacy_venue_entry_equals_pre_b1a_semantics() {
         // 回放逐字节不变的关键证明：多 venue 单族观察表下，旧入口
         // `round_timing_for_venue` 的结果与升级前语义一致。升级前：
-        // slot = current_slot（cfg 网格 + venue 偏移），折叠 = 全表
+        // slot = 全局网格（cfg 时长 + venue 偏移），折叠 = 全表
         // `>0` min（升级前全表 = 单族表，同族折叠 ≡ 全表 min），own
         // declaration 权威。这些期望值是升级前语义的手工演算（同一
         // 公式），不是改动后的输出。
@@ -1258,14 +1391,16 @@ mod tests {
         );
     }
 
-    /// #1157: once `set_scanner_round_duration` has been called at runtime, the
-    /// active grid is the selection authority — a market whose declared family
-    /// does not match the active grid is not tradable in this round
-    /// (`NoMarkets`, not waivable), while `market_decl` still governs settlement
-    /// timing only. Before any override the historic per-market declared clock
-    /// is preserved.
+    /// #1272：准入权威是网格池（查表），不是「当前唯一网格」。
+    ///
+    /// 钉住的行为：账户 A 锚定 300s 之后，账户 B 的 900s 市场**仍然可以入场**
+    /// —— 这正是池化修掉的跨账户串味（单张全局网格下它会变成 `NoMarkets`，
+    /// 因为写入入口是 per-account 而网格是全局的）。
+    ///
+    /// 同时钉住「无写入场景维持现行为」：池里一个族都没有时，声明 300s 的市场
+    /// 照样按自己的钟走，即使进程默认是 900s。
     #[test]
-    fn runtime_grid_override_makes_active_grid_the_selection_authority() {
+    fn pool_membership_is_the_admission_authority() {
         let mut s = Scanner::new(ScannerConfig {
             round_duration_sec: 900,
             min_round_age_sec: 0,
@@ -1275,72 +1410,73 @@ mod tests {
         let now = 1_000_000i64;
         s.set_markets(vec![gate_market(1_800_000, "polymarket")]);
 
-        // Before any override: a 5m-declared market trades on its own declared
-        // clock even though the boot grid is 900s — historic behavior preserved
-        // ("无写入场景维持现行为").
+        // 尚未锚定任何网格：历史姿态，声明 300s 的市场按自己的钟走。
         let mut m5 = gate_market(1_800_000, "polymarket");
         m5.round_duration_sec = 300;
         assert!(
             s.can_trade_reason_for(&m5, now).is_ok(),
-            "no override: declared market trades its own clock"
+            "nothing anchored: a declared market trades its own clock"
         );
 
-        // Runtime override to 1h: mirror Engine::set_scanner_round_duration.
-        s.cfg.round_duration_sec = 3600;
-        s.set_grid_override(true);
+        // 启动回填（进程默认 900s）+ 账户 A 的 per-account 写入锚定 300s。
+        s.set_grids(vec![
+            ("polymarket".to_string(), 900),
+            ("polymarket".to_string(), 300),
+        ]);
 
-        // A 5m-declared market is no longer in the active 1h round → blocked,
-        // and the block is structural (NoMarkets, never waivable).
-        assert_eq!(
-            s.can_trade_reason_for(&m5, now),
-            Err(TimingBlock::NoMarkets),
-            "override: 5m market not in the 1h round"
+        // 账户 B 的 900s 市场：池里有 900 → 照常入场。#1272 的回归点。
+        let mut m15 = gate_market(1_800_000, "polymarket");
+        m15.round_duration_sec = 900;
+        assert!(
+            s.can_trade_reason_for(&m15, now).is_ok(),
+            "a sibling account's 900s market keeps entering after A anchors 300s"
         );
-
-        // A 1h-declared market IS in the active round (slot 1 of the 3600s grid).
+        // 账户 A 的 300s 市场：池里有 300 → 入场。
+        assert!(
+            s.can_trade_reason_for(&m5, now).is_ok(),
+            "the anchoring account's own family enters"
+        );
+        // 没人锚定的族 → 结构性 NoMarkets（不可豁免）。
         let mut m1h = gate_market(3_600_000, "polymarket");
         m1h.round_duration_sec = 3600;
-        m1h.round_slot = 1;
-        assert!(
-            s.can_trade_reason_for(&m1h, now).is_ok(),
-            "override: 1h market in the 1h round"
+        assert_eq!(
+            s.can_trade_reason_for(&m1h, now),
+            Err(TimingBlock::NoMarkets),
+            "a family nobody anchors is not enterable"
         );
-
-        // An undeclared market falls back to the active grid → in the active round.
-        let mut m0 = gate_market(3_600_000, "polymarket");
+        // 未声明时长的行落 cfg 网格（900），池里有 → 入场。
+        let mut m0 = gate_market(1_800_000, "polymarket");
         m0.round_duration_sec = 0;
         assert!(
             s.can_trade_reason_for(&m0, now).is_ok(),
-            "override: undeclared market rides the active grid"
+            "undeclared rows ride the configured grid"
         );
 
-        // #1165 L4: the override is a SELECTION authority only — the read views
-        // keep every row's own family clock. The in-flight 5m round (the round
-        // a position is held in when the grid was overridden: its expiry slot
-        // is the 5m family's current slot + 1, expiry 1350 s → slot 4 at
-        // now=1000 s) stays a live read row until natural settlement, even
-        // though entries into its family are refused.
+        // #1165 L4：池是准入表，不是读视图过滤器 —— 在途轮次照旧可见。
+        // 5m 族在 now=1000s 的当前 slot = 3，故 round_slot 4 是 in-flight。
         let mut m5_inflight = gate_market(1_350_000, "polymarket");
         m5_inflight.round_duration_sec = 300;
         m5_inflight.round_slot = 4;
         assert!(
             !s.is_live_round_row(&m5, now),
-            "override: a 5m row whose family round already settled is not live"
+            "a 5m row whose family round already settled is not live"
         );
         assert!(
             s.is_live_round_row(&m5_inflight, now),
-            "override: the in-flight 5m round stays visible until natural settlement"
+            "the in-flight 5m round stays visible until natural settlement"
         );
         assert!(
-            s.is_live_round_row(&m1h, now),
-            "override: 1h row live on 1h grid"
+            s.is_live_round_row(&m15, now),
+            "the 900s row is live on the 900s grid"
         );
     }
 
-    /// #1157: repeated evaluations of one `(token, grid)` emit INFO once
-    /// (further hits are DEBUG). A new token or grid logs again.
+    /// 拒绝日志的去重口径：一个 `(venue, 族时长)` 只 INFO 一次（重复是 DEBUG），
+    /// 换 venue 或换族再 INFO 一次。去重键是「族」而不是「token」—— 一个族里
+    /// 的每个上市标的都会命中同一条诊断，按 token 记会把同一条配置事实刷成
+    /// 每个标的各一行。
     #[test]
-    fn off_grid_refusal_info_is_once_per_token_and_grid() {
+    fn off_pool_refusal_info_is_once_per_venue_and_family() {
         use tracing::Level;
         use tracing_subscriber::layer::SubscriberExt as _;
         use tracing_subscriber::registry;
@@ -1351,7 +1487,8 @@ mod tests {
             min_time_left_sec: 0,
             ..Default::default()
         });
-        s.set_grid_override(true);
+        // 只锚定 300s：900s 族在池外。
+        s.anchor_grid("polymarket", 300);
         let now = 1_000_000i64;
         let mut sol = gate_market(1_800_000, "polymarket");
         sol.asset = "SOL".into();
@@ -1360,13 +1497,13 @@ mod tests {
         sol.round_duration_sec = 900;
         s.set_markets(vec![sol.clone()]);
 
-        let (capture, got) = OffGridLogCapture::new();
+        let (capture, got) = OffPoolLogCapture::new();
         tracing::subscriber::with_default(registry().with(capture), || {
             for _ in 0..3 {
                 assert_eq!(
                     s.can_trade_reason_for(&sol, now),
                     Err(TimingBlock::NoMarkets),
-                    "off-grid entry stays refused on every tick"
+                    "an unanchored family stays refused on every tick"
                 );
             }
         });
@@ -1374,7 +1511,7 @@ mod tests {
         assert_eq!(
             levels.iter().filter(|l| **l == Level::INFO).count(),
             1,
-            "INFO once for the repeated (token, grid): {levels:?}"
+            "INFO once for the repeated (venue, family): {levels:?}"
         );
         assert_eq!(
             levels.iter().filter(|l| **l == Level::DEBUG).count(),
@@ -1382,20 +1519,17 @@ mod tests {
             "the two repeats are debug, not info: {levels:?}"
         );
         assert_eq!(
-            s.off_grid_refusal_logged.lock().expect("set").len(),
+            s.off_pool_refusal_logged.lock().expect("set").len(),
             1,
-            "the dedupe set grows once for the repeated market"
+            "the dedupe set grows once for the repeated family"
         );
 
+        // 同一族里的另一个标的：同一把键，不重复 INFO。
         let mut eth = sol.clone();
         eth.asset = "ETH".into();
         eth.up_token_id = "eth-up".into();
-        let (capture, got) = OffGridLogCapture::new();
+        let (capture, got) = OffPoolLogCapture::new();
         tracing::subscriber::with_default(registry().with(capture), || {
-            assert_eq!(
-                s.can_trade_reason_for(&eth, now),
-                Err(TimingBlock::NoMarkets)
-            );
             assert_eq!(
                 s.can_trade_reason_for(&eth, now),
                 Err(TimingBlock::NoMarkets)
@@ -1404,20 +1538,18 @@ mod tests {
         let levels = got.lock().expect("capture").clone();
         assert_eq!(
             levels.iter().filter(|l| **l == Level::INFO).count(),
-            1,
-            "a different token on the same grid logs INFO once: {levels:?}"
+            0,
+            "the same (venue, family) does not log INFO again: {levels:?}"
         );
-        assert_eq!(s.off_grid_refusal_logged.lock().expect("set").len(), 2);
+        assert_eq!(s.off_pool_refusal_logged.lock().expect("set").len(), 1);
 
-        s.cfg.round_duration_sec = 3600;
-        let (capture, got) = OffGridLogCapture::new();
+        // 换一个 venue 的同族：新键，再 INFO 一次。
+        let mut kalshi = sol.clone();
+        kalshi.venue = "kalshi".into();
+        let (capture, got) = OffPoolLogCapture::new();
         tracing::subscriber::with_default(registry().with(capture), || {
             assert_eq!(
-                s.can_trade_reason_for(&sol, now),
-                Err(TimingBlock::NoMarkets)
-            );
-            assert_eq!(
-                s.can_trade_reason_for(&sol, now),
+                s.can_trade_reason_for(&kalshi, now),
                 Err(TimingBlock::NoMarkets)
             );
         });
@@ -1425,37 +1557,38 @@ mod tests {
         assert_eq!(
             levels.iter().filter(|l| **l == Level::INFO).count(),
             1,
-            "the same token on a new active grid logs INFO once more: {levels:?}"
+            "a sibling venue's same family logs INFO once: {levels:?}"
         );
-        assert_eq!(s.off_grid_refusal_logged.lock().expect("set").len(), 3);
+        assert_eq!(s.off_pool_refusal_logged.lock().expect("set").len(), 2);
 
-        let mut on_grid = sol.clone();
-        on_grid.round_duration_sec = 3600;
+        // 锚定 900s 之后该族入场，且不进去重集合。
+        s.anchor_grid("polymarket", 900);
         assert!(
-            s.can_trade_reason_for(&on_grid, now).is_ok(),
-            "a family that matches the active grid is not an off-grid refusal"
+            s.can_trade_reason_for(&sol, now).is_ok(),
+            "an anchored family is not a refusal"
         );
         assert_eq!(
-            s.off_grid_refusal_logged.lock().expect("set").len(),
-            3,
-            "an on-grid row does not join the dedupe set"
+            s.off_pool_refusal_logged.lock().expect("set").len(),
+            2,
+            "an admitted row does not join the dedupe set"
         );
     }
 
-    /// `target = "engine"` events for the #1157 line. Thread-local subscriber.
+    /// `target = "engine"` events for the grid-pool refusal line. Thread-local
+    /// subscriber.
     #[derive(Clone)]
-    struct OffGridLogCapture(Arc<Mutex<Vec<tracing::Level>>>);
+    struct OffPoolLogCapture(Arc<Mutex<Vec<tracing::Level>>>);
 
-    impl OffGridLogCapture {
+    impl OffPoolLogCapture {
         fn new() -> (Self, Arc<Mutex<Vec<tracing::Level>>>) {
             let buf = Arc::new(Mutex::new(Vec::new()));
             (Self(buf.clone()), buf)
         }
     }
 
-    struct OffGridMessage<'a>(&'a mut String);
+    struct OffPoolMessage<'a>(&'a mut String);
 
-    impl tracing::field::Visit for OffGridMessage<'_> {
+    impl tracing::field::Visit for OffPoolMessage<'_> {
         fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
             if field.name() == "message" {
                 self.0.push_str(&format!("{value:?}"));
@@ -1469,7 +1602,7 @@ mod tests {
         }
     }
 
-    impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for OffGridLogCapture {
+    impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for OffPoolLogCapture {
         fn on_event(
             &self,
             event: &tracing::Event<'_>,
@@ -1479,8 +1612,8 @@ mod tests {
                 return;
             }
             let mut msg = String::new();
-            event.record(&mut OffGridMessage(&mut msg));
-            if !msg.contains("round grid override") {
+            event.record(&mut OffPoolMessage(&mut msg));
+            if !msg.contains("round grid pool") {
                 return;
             }
             self.0

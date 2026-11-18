@@ -657,6 +657,7 @@ impl CoreConfig {
     /// [`CoreConfig::allow_zero_strategies`] is the acknowledged opt-out.
     pub fn install_engine(&self, core: &mut Core) -> Result<(), String> {
         core.enable_engine(crate::engine::Engine::new(self.engine_config()));
+        core.seed_scanner_grids(self);
         // #1170 (方案 A): push the parsed family bindings into the engine
         // BEFORE the strategy packages load — registration stamps each scope
         // from the engine's table, so every load/reload/rebuild inherits the
