@@ -544,7 +544,12 @@ struct SettlementJournal {
 
 impl SettlementJournal {
     fn append(&self, line: &JournalLine) {
-        crate::jsonl::append(&self.path, line);
+        if !crate::jsonl::append(&self.path, line) {
+            tracing::warn!(
+                path = %self.path.display(),
+                "settlement journal append failed — settlement kept in memory, not durable; trading continues"
+            );
+        }
     }
 
     fn load(&self) -> Vec<JournalLine> {
