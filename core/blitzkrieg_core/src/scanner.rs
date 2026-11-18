@@ -235,6 +235,16 @@ impl Scanner {
         keys
     }
 
+    /// The process default grid duration — the length of the grid the countdown
+    /// runs when no per-account override anchors a different family. This is
+    /// `cfg.round_duration_sec`, exposed read-only so callers outside the
+    /// scanner module (e.g. the `round_duration.get` readout and the price-row
+    /// family-selection test) can name "the grid that's actually ticking" without
+    /// reaching into private fields.
+    pub fn round_duration_sec(&self) -> i64 {
+        self.cfg.round_duration_sec
+    }
+
     /// Whether `(venue, duration_sec)` is a grid this deployment runs.
     ///
     /// An empty pool anchors nothing, so nothing is refused — the historic

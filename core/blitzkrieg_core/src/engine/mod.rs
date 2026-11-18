@@ -877,6 +877,14 @@ impl Engine {
         self.cfg.max_orderbook_stale_ms
     }
 
+    /// The process default grid duration — the length of the grid the countdown
+    /// runs when no per-account override anchors a different family. Read by the
+    /// `round_duration.get` readout's `engine_active_sec` field and by tests that
+    /// need to name "the grid that's actually ticking" without hardcoding 300/900.
+    pub fn scanner_round_duration(&self) -> i64 {
+        self.scanner.round_duration_sec()
+    }
+
     /// The global sizing band: what a strategy without an override gets, and
     /// the CEILING every override is clamped to (E2-a). Also the band a report
     /// reads before any strategy is named (#202's worst-case-order view).
