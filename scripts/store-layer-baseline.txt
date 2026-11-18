@@ -21,9 +21,9 @@ core/blitzkrieg_core/src/position_db.rs:77 json-direct if crate::jsonl::rewrite_
 core/blitzkrieg_core/src/position_db.rs:91 json-direct if !crate::jsonl::rewrite_atomic(&self.recon_path, ms.to_string().as_bytes()) {
 core/blitzkrieg_core/src/service/config.rs:1281 json-direct if !crate::jsonl::rewrite_atomic(&self.path, buf.as_bytes()) {
 core/blitzkrieg_core/src/service/risk_admission/persist.rs:128 json-direct if !crate::jsonl::rewrite_atomic(&self.path, text.as_bytes()) {
-core/blitzkrieg_core/src/trade_db.rs:308 json-direct crate::jsonl::rewrite_atomic(&self.summary_path, text.as_bytes());
-core/blitzkrieg_core/src/trade_db.rs:349 json-direct if !crate::jsonl::rewrite_atomic(&self.jsonl_path, out.as_bytes()) {
-core/blitzkrieg_core/src/trade_db.rs:379 json-direct let _ = crate::jsonl::rewrite_atomic(&self.jsonl_path, b"");
-core/blitzkrieg_core/src/trade_db.rs:434 json-direct if !crate::jsonl::rewrite_atomic(&self.jsonl_path, out.as_bytes()) {
-core/blitzkrieg_core/src/trade_db.rs:498 json-direct if !crate::jsonl::rewrite_atomic(&archive_path, archive_body.as_bytes()) {
-core/blitzkrieg_core/src/trade_db.rs:519 json-direct if !crate::jsonl::rewrite_atomic(&self.jsonl_path, out.as_bytes()) {
+core/blitzkrieg_core/src/trade_db.rs:312 json-direct crate::jsonl::rewrite_atomic(&self.summary_path, text.as_bytes());
+core/blitzkrieg_core/src/trade_db.rs:353 json-direct if !crate::jsonl::rewrite_atomic(&self.jsonl_path, out.as_bytes()) {
+core/blitzkrieg_core/src/trade_db.rs:383 json-direct let _ = crate::jsonl::rewrite_atomic(&self.jsonl_path, b"");
+core/blitzkrieg_core/src/trade_db.rs:438 json-direct if !crate::jsonl::rewrite_atomic(&self.jsonl_path, out.as_bytes()) {
+core/blitzkrieg_core/src/trade_db.rs:502 json-direct if !crate::jsonl::rewrite_atomic(&archive_path, archive_body.as_bytes()) {
+core/blitzkrieg_core/src/trade_db.rs:523 json-direct if !crate::jsonl::rewrite_atomic(&self.jsonl_path, out.as_bytes()) {
