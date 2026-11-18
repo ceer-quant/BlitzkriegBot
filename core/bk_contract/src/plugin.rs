@@ -4,6 +4,7 @@
 //! Async dispatch uses boxed futures (the same pattern as `MarketAdapter`), so
 //! every trait stays object-safe and this crate needs no async-trait dependency.
 
+use crate::fee::FeeModel;
 use crate::modes::{MarketCapabilities, MarketMode};
 use crate::types::*;
 use std::future::Future;
@@ -129,6 +130,10 @@ pub trait MarketHost: Send + Sync {
     /// sweep cancels any venue-open id NOT in this set (orphans left by a crash
     /// or a previous process).
     fn known_venue_order_ids(&self) -> BoxFuture<'_, Vec<String>>;
+    /// 孤儿扫描对新下单的宽限期（毫秒）。默认 0：`on_order_accepted` 已在同 tick 将 venue id 绑入 `known_venue_order_ids`，下一 sweep（~5s）前已可见，无需额外宽限。
+    fn orphan_grace_ms(&self) -> i64 {
+        0
+    }
     /// Report that an orphan venue order was discovered and cancelled.
     fn note_orphan_cancelled(&self, venue_order_id: &str) -> BoxFuture<'_, ()>;
     /// Surface a venue/plugin error to the core (never swallowed).
@@ -212,6 +217,28 @@ pub trait MarketPlugin: Send + Sync {
         None
     }
     fn executor(&self) -> Option<&dyn OrderExecutor> {
+        None
+    }
+
+    /// The venue's own fee curve (#1279, **contract stage — nothing calls
+    /// this yet**; submitted for operator approval before any implementation).
+    ///
+    /// `None` (the default) = undeclared: the kernel keeps charging the shipped
+    /// schedule (`exit_policy::official_schedule`, `0.07 * p * (1-p)`), which is
+    /// what every existing and third-party plugin does today. The default is
+    /// what makes this addition source-compatible — a plugin that says nothing
+    /// compiles and behaves exactly as before, which is the same shape
+    /// `declare_modes` / `supported_round_secs` / `round_labels` /
+    /// `required_credential_env` / `feed_source` already use.
+    ///
+    /// The undeclared fallback is not a convenience, it is the parity
+    /// requirement: `scripts/core-parity.mjs::assertPinnedFeeModel` holds the
+    /// kernel's `core.feeQuote` against `scripts/lib/fee-model.mjs`, so a
+    /// fallback that drifted by one Decimal ulp turns that gate red. Any wiring
+    /// of this accessor must reproduce the current arithmetic — same operation
+    /// ORDER, not merely the same algebra — or the gate must be changed
+    /// deliberately in the same change.
+    fn fee_model(&self) -> Option<&dyn FeeModel> {
         None
     }
     /// The round-length families this plugin can actually discover, in
