@@ -92,10 +92,11 @@ const ALLOW = [
   // 下一会话读回的往返用例，1479→1562（+83 行）。
   { path: 'core/blitzkrieg_core/src/ipc/server/tests/tests_risk_rounds.rs', atAuthoring: 1562 },
   // #1284: rustfmt 尾迹把 scanner.rs 从 1526 涨到 1533（on_event 签名与
-  // 锁-推入链各换行展开，+7 行，无逻辑变更）。Debt marker —
-  // the file may shrink or die, never grow past atAuthoring. 1526→1533: the
-  // #1284 rustfmt pass (+7 lines, formatting only).
-  { path: 'core/blitzkrieg_core/src/scanner.rs', atAuthoring: 1533 },
+  // 锁-推入链各换行展开，+7 行，无逻辑变更）；随后 clippy 修复在
+  // OffPoolLogCapture::levels 上加 `#[allow(dead_code)]`（scanner.rs:1494），
+  // 又 +1 行（1533→1534）。Debt marker — the file may shrink or die, never
+  // grow past atAuthoring. 1526→1533 rustfmt (+7); 1533→1534 clippy (+1).
+  { path: 'core/blitzkrieg_core/src/scanner.rs', atAuthoring: 1534 },
   // #1284: settlement.rs grew past the limit on the #1238 binary-settlement
   // fallback path (+fallback_binary_price, jsonl warn, dec import). Debt
   // marker — split fallback_binary_price into its own module when the file
