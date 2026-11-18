@@ -1506,6 +1506,4 @@ pub struct MarketPluginUpdate {
 }
 
 /// [`MarketPluginUpdate::note`] — one spelling, used by the reply and the log.
-pub const MARKET_PLUGIN_SET_NOTE: &str = "next session: the data feed, discovery and executor are all built around \
-     the plugin chosen at boot, so a switch is a restart; an explicit \
-     --market-plugin flag still outranks this setting";
+pub const MARKET_PLUGIN_SET_NOTE: &str = "next session: the data feed, discovery and executor are all built around the plugin chosen at boot, so a switch is a restart; an explicit --market-plugin flag still outranks this setting";

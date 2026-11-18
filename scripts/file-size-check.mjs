@@ -95,6 +95,11 @@ const ALLOW = [
   // Scanner::live_round_rows): +34 lines (doc + method). Debt marker —
   // the file may shrink or die, never grow past atAuthoring.
   { path: 'core/blitzkrieg_core/src/scanner.rs', atAuthoring: 1526 },
+  // #1284: settlement.rs grew past the limit on the #1238 binary-settlement
+  // fallback path (+fallback_binary_price, jsonl warn, dec import). Debt
+  // marker — split fallback_binary_price into its own module when the file
+  // is next touched; this ALLOW entry never grows past 1530.
+  { path: 'core/blitzkrieg_core/src/settlement.rs', atAuthoring: 1530 },
   // #1199 第六轮：dispatch_boot_enablement_tests.rs 的 fixture 补 db_path
   // 与 env 断言迁 SQL，1483→1547（+64 行）。1547→1551: the #1199 第十次
   // 审计 T1-T3 测试盲区补钉（+4 行）。
