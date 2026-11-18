@@ -1497,14 +1497,21 @@ mod tests {
     }
 
     impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for OffPoolLogCapture {
-        fn on_event(&self, event: &tracing::Event<'_>, _ctx: tracing_subscriber::layer::Context<'_, S>) {
+        fn on_event(
+            &self,
+            event: &tracing::Event<'_>,
+            _ctx: tracing_subscriber::layer::Context<'_, S>,
+        ) {
             if event.metadata().target() != "engine" {
                 return;
             }
             let mut msg = String::new();
             event.record(&mut OffPoolMessage(&mut msg));
             if msg.contains("round grid pool") {
-                self.0.lock().expect("capture").push(*event.metadata().level());
+                self.0
+                    .lock()
+                    .expect("capture")
+                    .push(*event.metadata().level());
             }
         }
     }

@@ -91,10 +91,7 @@ fn run_core(sandbox: &Path, args: &[&str], grace: Duration) -> Run {
         // read ("no such table: main.orders"). An explicit BLITZKRIEG_DB_PATH is
         // honoured verbatim, so this keeps the child hermetic: nothing it writes
         // escapes the sandbox, and no two children share a file.
-        .env(
-            "BLITZKRIEG_DB_PATH",
-            sandbox.join("blitzkrieg.sqlite"),
-        )
+        .env("BLITZKRIEG_DB_PATH", sandbox.join("blitzkrieg.sqlite"))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
