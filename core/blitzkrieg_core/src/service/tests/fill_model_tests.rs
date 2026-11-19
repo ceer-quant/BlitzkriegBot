@@ -250,15 +250,42 @@ fn a_cancel_that_wins_the_race_leaves_no_ghost_fill() {
         .place(buy(FillPolicy::Taker, dec!(0.40), dec!(10)), 0, 1_000)
         .unwrap();
     c.cancel(&id, 1_050).unwrap();
+    assert_eq!(c.ome().get(&id).unwrap().status, OrderStatus::Cancelled);
+    assert_eq!(
+        c.ledger().reserved(),
+        dec!(4),
+        "reservation held until venue confirms"
+    );
     c.tick(1_100).unwrap(); // execute_at passes — for a dead order
     c.tick(1_200).unwrap(); // report_at passes
-    assert_eq!(c.ome().get(&id).unwrap().status, OrderStatus::Cancelled);
-    assert!(
-        c.positions().open_positions().is_empty(),
+    let o = c.ome().get(&id).unwrap();
+    assert_eq!(o.status, OrderStatus::Cancelled);
+    assert_eq!(
+        o.filled_size,
+        dec!(0),
         "no fill may report for an order the venue was told to forget"
     );
-    assert_eq!(c.ledger().balance(), dec!(1000));
-    assert_eq!(c.ledger().reserved(), Decimal::ZERO);
+    assert!(
+        c.positions().open_positions().is_empty(),
+        "no ghost position for a cancelled order"
+    );
+    assert_eq!(
+        c.ledger().balance(),
+        dec!(1000),
+        "no cash moved for a cancelled order"
+    );
+    assert_eq!(
+        c.ledger().reserved(),
+        dec!(4),
+        "reservation still held until the venue confirms"
+    );
+    // Venue confirms the cancel: release the reservation.
+    c.confirm_venue_cancel(&id, 1_300).unwrap();
+    assert_eq!(
+        c.ledger().reserved(),
+        Decimal::ZERO,
+        "reservation released on confirm"
+    );
 }
 
 // ── #183 · a dry maker fills at most what the book offers ──────────────
@@ -321,7 +348,20 @@ fn a_partially_filled_maker_keeps_its_remainder_cancellable() {
     let o = c.ome().get(&id).unwrap();
     assert_eq!(o.status, OrderStatus::Cancelled);
     assert_eq!(o.filled_size, dec!(4), "cancelling never unwinds a fill");
-    assert_eq!(c.ledger().reserved(), Decimal::ZERO, "2.4 released");
+    // #1291: the reservation is held until the venue confirms the cancel.
+    assert_eq!(
+        c.ledger().reserved(),
+        dec!(2.4),
+        "2.4 stays committed until the venue confirms"
+    );
+    assert_eq!(c.ledger().available(), c.ledger().balance() - dec!(2.4));
+    // Venue confirms the cancel: release.
+    c.confirm_venue_cancel(&id, 1_300).unwrap();
+    assert_eq!(
+        c.ledger().reserved(),
+        Decimal::ZERO,
+        "2.4 released on confirm"
+    );
     assert_eq!(
         c.ledger().available(),
         c.ledger().balance(),

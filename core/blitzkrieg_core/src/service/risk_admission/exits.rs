@@ -77,22 +77,52 @@ pub(crate) fn position_pnl_pct(pos: &crate::position::OpenPosition) -> Decimal {
 }
 
 impl Core {
+    /// #1291: cancel marks the order `Cancelled` immediately (the user asked
+    /// to withdraw) but keeps its reservation until the venue confirms — the
+    /// venue may still fill the resting order while the cancel is in flight,
+    /// so releasing the budget early would briefly let real exposure exceed
+    /// the plan. The reservation is released by `confirm_venue_cancel` when
+    /// the venue acknowledges; reconcile is the backstop if that confirm is
+    /// ever dropped.
     pub fn cancel(&mut self, id: &str, now_ms: i64) -> CoreResult<()> {
         let order = self
             .ome
             .get(id)
             .cloned()
             .ok_or_else(|| CoreError::new(CoreErrorCode::UnknownOrder, id))?;
-        let was_live = order.status.is_live();
-        self.release_order_bookkeeping(&order, was_live, "cancel");
+        if !order.status.is_live() {
+            // Already terminal: idempotent, never re-queue a venue cancel.
+            return Ok(());
+        }
         self.ome.mark_terminal(id, OrderStatus::Cancelled, now_ms)?;
         // The venue may still hold the order resting: hand its id to the live
         // bridge for a real cancel. Nothing to cancel when the venue never
         // acknowledged the order (no id — the venue never heard of it).
-        if was_live && let Some(vid) = order.venue_order_id {
+        if let Some(vid) = order.venue_order_id {
             let venue = self.execution_venue_of(order.account_id.as_str(), &order.token_id);
             self.queue_venue_cancel(venue, vid);
         }
+        self.emit_order(id);
+        Ok(())
+    }
+
+    /// #1291: the venue confirmed a cancel (the live bridge got an honest
+    /// terminal receipt). Release the reservation now — and only now — so a
+    /// fill that lands between the local cancel and the venue confirm can
+    /// never reuse this budget. Idempotent: a confirm for an order whose
+    /// reservation was already released is a no-op.
+    pub fn confirm_venue_cancel(&mut self, id: &str, now_ms: i64) -> CoreResult<()> {
+        let order = self
+            .ome
+            .get(id)
+            .cloned()
+            .ok_or_else(|| CoreError::new(CoreErrorCode::UnknownOrder, id))?;
+        if order.status != OrderStatus::Cancelled {
+            // The venue cancelled an order the user never asked to withdraw:
+            // mark it terminal and release.
+            self.ome.mark_terminal(id, OrderStatus::Cancelled, now_ms)?;
+        }
+        self.release_order_bookkeeping(&order, true, "venue cancel confirm");
         self.emit_order(id);
         Ok(())
     }

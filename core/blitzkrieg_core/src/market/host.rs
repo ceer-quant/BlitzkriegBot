@@ -711,7 +711,7 @@ impl MarketHost for CoreHost {
         Box::pin(async move {
             let mut c = self.core.lock().await;
             if let Some(core_id) = c.core_id_for_venue(&venue_id) {
-                let _ = c.cancel(&core_id, now_ms());
+                let _ = c.confirm_venue_cancel(&core_id, now_ms());
             }
         })
     }

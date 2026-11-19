@@ -479,6 +479,30 @@ impl Core {
                 crate::reconcile::ReconcileAction::FilledGap { .. } => {}
             }
         }
+        // #1291 backstop: a venue cancel confirm can be dropped (queue cap,
+        // bridge death). A locally-cancelled order the venue no longer lists
+        // has been cancelled at the venue — release its reservation even
+        // though the confirm never arrived.
+        let open: std::collections::HashSet<&str> =
+            snap.open_order_ids.iter().map(String::as_str).collect();
+        let stale: Vec<crate::model::TrackedOrder> = self
+            .ome
+            .all()
+            .into_iter()
+            .filter(|o| o.status == OrderStatus::Cancelled)
+            .filter_map(|o| {
+                o.venue_order_id
+                    .as_ref()
+                    .map(|vid| (o.clone(), vid.clone()))
+            })
+            .filter(|(_, vid)| !open.contains(vid.as_str()))
+            .map(|(o, _)| o)
+            .collect();
+        drop(open);
+        for order in stale {
+            self.release_order_bookkeeping(&order, true, "reconcile confirm backstop");
+            self.persist_order(&order.order_id);
+        }
         // #462: retire place-timeout orders the venue never gave evidence for
         // (see `resolve_place_timeouts`).
         self.resolve_place_timeouts(&snap);
@@ -768,6 +792,11 @@ impl Core {
             if let Err(e) = self.cancel(&id, snap.now_ms) {
                 tracing::warn!(order = %id, error = %e, "place-timeout retirement failed");
             } else {
+                // The venue never acknowledged this order, so there is no
+                // venue confirm to wait on (#1291): release now.
+                if let Err(e) = self.confirm_venue_cancel(&id, snap.now_ms) {
+                    tracing::warn!(order = %id, error = %e, "place-timeout release failed");
+                }
                 tracing::warn!(
                     order = %id,
                     waited_ms = snap.now_ms - submitted_at,

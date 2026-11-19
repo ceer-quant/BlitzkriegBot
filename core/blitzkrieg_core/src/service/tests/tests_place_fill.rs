@@ -492,7 +492,22 @@ fn cancel_releases_reservation() {
         .place(order(FillPolicy::Maker, dec!(0.40), dec!(5), "k1"), 0, 1)
         .unwrap();
     assert_eq!(c.ledger().available(), dec!(8));
+    // Cancel: the order is terminal immediately, but the reservation is held
+    // until the venue confirms (#1291).
     c.cancel(&id, 2).unwrap();
     assert_eq!(c.ome().get(&id).unwrap().status, OrderStatus::Cancelled);
+    assert_eq!(
+        c.ledger().reserved(),
+        dec!(2),
+        "reservation held until the venue confirms"
+    );
+    assert_eq!(c.ledger().available(), dec!(8));
+    // Venue confirms the cancel: release.
+    c.confirm_venue_cancel(&id, 3).unwrap();
+    assert_eq!(
+        c.ledger().reserved(),
+        Decimal::ZERO,
+        "reservation released on confirm"
+    );
     assert_eq!(c.ledger().available(), dec!(10));
 }

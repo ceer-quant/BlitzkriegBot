@@ -367,8 +367,15 @@ fn cancelled_order_releases_its_virtual_hold() {
     c.cancel(&id, now + 3_000).unwrap();
     assert_eq!(
         c.virtual_used(acct, "pair_dip"),
+        dec!(4.40),
+        "the cancelled order's hold is kept until the venue confirms"
+    );
+    // Venue confirms the cancel: release the virtual hold.
+    c.confirm_venue_cancel(&id, now + 4_000).unwrap();
+    assert_eq!(
+        c.virtual_used(acct, "pair_dip"),
         Decimal::ZERO,
-        "the cancelled order's hold must release"
+        "the cancelled order's hold must release on confirm"
     );
     // The freed pot funds the next batch (the pre-check re-passes).
     let mut limits = HashMap::new();
