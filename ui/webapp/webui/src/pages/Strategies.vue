@@ -28,6 +28,7 @@ import { usePanelStore } from '@/stores/panel'
 import { useStrategyParamsStore } from '@/stores/strategy-params'
 import { num, signedMoney, pct } from '@/lib/format'
 import { refusalProfile, refusalTotals, REFUSAL_NOTE } from '@/lib/rejections'
+import { isOrdinaryStrategy } from '@/lib/strategy-modes'
 import Card from '@/components/ui/card/Card.vue'
 import CardHeader from '@/components/ui/card/CardHeader.vue'
 import Badge from '@/components/ui/badge/Badge.vue'
@@ -50,9 +51,10 @@ const store = usePanelStore()
 // `isAccountEnabled` / `toggle`。
 const rows = computed<StrategyStatsRow[]>(() => store.strategyRows)
 
-/** 跨所套利已迁至独立「套利」页签（ArbitragePage.vue），对冲 pair_* 已迁至「对冲」页签；本页只统计与展示传统单所策略。 */
-const ARB_STRATEGY = 'cross_venue_arb' // 平台化时换成配置驱动
-const singleRows = computed<StrategyStatsRow[]>(() => rows.value.filter((r) => r.name !== ARB_STRATEGY && !r.name.startsWith('pair_') && r.arbActivePairs === undefined))
+/** 套利、对冲、做市等模式策略完全归属各自模式页管理；本页只统计与展示普通策略库策略。 */
+const singleRows = computed<StrategyStatsRow[]>(() =>
+  rows.value.filter((r) => isOrdinaryStrategy(r.name, r.arbActivePairs)),
+)
 
 const busy = ref<string | null>(null)
 
@@ -287,7 +289,7 @@ const attrBusy = ref(false)
 const attrErr = ref<string | null>(null)
 const attrDoc = ref<StrategyAttributionDoc | null>(null)
 const attrStrategies = computed(() =>
-  (attrDoc.value?.strategies ?? []).filter((a) => a.strategy !== ARB_STRATEGY && !a.strategy.startsWith('pair_')),
+  (attrDoc.value?.strategies ?? []).filter((a) => isOrdinaryStrategy(a.strategy)),
 )
 
 async function loadAttribution(): Promise<void> {

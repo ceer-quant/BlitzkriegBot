@@ -19,6 +19,7 @@ import { equityHeadline } from '@/lib/balance'
 import type { BalanceView } from '@/lib/balance'
 import { filterByAccount, filterByVenue } from '@/lib/account-filter'
 import { isKnownPnl, winLossFlat, collapsePairTrades } from '@/lib/trades'
+import { isOrdinaryStrategy } from '@/lib/strategy-modes'
 import StatTile from '@/components/ui/stat/StatTile.vue'
 import Card from '@/components/ui/card/Card.vue'
 import CardHeader from '@/components/ui/card/CardHeader.vue'
@@ -33,19 +34,21 @@ const store = usePanelStore()
 
 const snap = computed(() => store.snapshot)
 const strategyRows = computed(() => store.strategyRows)
-// 当前账户的启用策略数：口径唯一化，只认 account.list 行的 strategies 集合
-//（账本真值，issue 552 裁决），不跟随全局开关，也不把「已注册策略总数」
-// 误报成「该账户启用策略数」。与 Strategies.vue 的 isAccountEnabled 同源。
+const ordinaryStrategyRows = computed(() =>
+  strategyRows.value.filter((r) => isOrdinaryStrategy(r.name, r.arbActivePairs)),
+)
+// 当前账户的启用策略数：只统计普通策略库策略，不计入套利/对冲/做市等模式专属策略。
 const accounts = computed(() => store.accounts)
 const activeAccountId = computed(() => store.activeAccount)
-const activeAccountEnabledStrategyCount = computed(() => {
+const activeAccountStrategies = computed(() => {
   const id = activeAccountId.value
-  if (!id) return 0
+  if (!id) return []
   const row = accounts.value.find((a) => a.id === id)
-  const set = row?.strategies
-  if (!Array.isArray(set)) return 0 // 老内核缺字段：按 0 诚实缺失，不借全局开关
-  return set.length
+  return Array.isArray(row?.strategies) ? row.strategies : []
 })
+const activeAccountEnabledStrategyCount = computed(() =>
+  activeAccountStrategies.value.filter((name) => isOrdinaryStrategy(name)).length,
+)
 
 // ── issue 684 过期持仓清除（positions.force_close）──────────────────────────
 // 场地 updown 列表只载未来 ~20h 的未到期轮次，已过期 conditionId 的结算裁决
@@ -372,7 +375,7 @@ const unrealized = computed(() =>
  */
 const needsStrategyHint = computed(() => {
   if (snap.value === null) return false
-  return activeAccountEnabledStrategyCount.value === 0
+  return activeAccountStrategies.value.length === 0
 })
 
 /**
@@ -579,7 +582,7 @@ const needsStrategyHint = computed(() => {
             <Badge variant="default"><RollingNumber :value="activeAccountEnabledStrategyCount" /> 策略</Badge>
           </template>
         </CardHeader>
-        <RejectionChart :rows="strategyRows" :height="210" />
+        <RejectionChart :rows="ordinaryStrategyRows" :height="210" />
       </Card>
 
       <Card dense>

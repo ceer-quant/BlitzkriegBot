@@ -877,6 +877,35 @@ impl Core {
                     }
                 }
             }
+            // Market-Making Phase 0 shadow-only fail-closed gate: block opening
+            // BUY entries for MarketMaking strategies while Slow-MM is in
+            // learning/shadow mode (`!self.slow_mm.live_entries_allowed()`).
+            if !replay_sched
+                && !is_hedge_taker_rescue
+                && let Err(e) = self.check_market_making_live_gate(&req)
+            {
+                let reject_key = format!("{name}|market_making_shadow_only|{}", req.account_id);
+                if self.entry_reject_logged.insert(reject_key) {
+                    tracing::warn!(target: "strategy",
+                        strategy = %name,
+                        account = %req.account_id,
+                        reason = %e.message,
+                        "entry refused: market making is in Phase 0 shadow-only mode");
+                    if self.entry_reject_logged.len() > 512 {
+                        self.entry_reject_logged.clear();
+                    }
+                }
+                self.stats.note_place_rejected(req.account_id.as_str());
+                let acc = self
+                    .strategy_accounting
+                    .entry(strategy_acc_key(&name, req.account_id.as_str()))
+                    .or_default();
+                acc.rejected += 1;
+                *acc.rejection_causes
+                    .entry("market_making.shadow_only".to_string())
+                    .or_default() += 1;
+                continue;
+            }
             // Multi-modal capital & drawdown bulkhead isolation (30% Directional /
             // 30% MarketMaking / 40% Arbitrage): prevents one category's toxic-flow
             // blowout from spilling into sibling categories' principal.
@@ -1489,6 +1518,32 @@ impl Core {
                         req.size = capped;
                     }
                 }
+            }
+            if live
+                && !is_hedge_taker_rescue
+                && let Err(e) = self.check_market_making_live_gate(&req)
+            {
+                let reject_key = format!("{name}|market_making_shadow_only|{}", req.account_id);
+                if self.entry_reject_logged.insert(reject_key) {
+                    tracing::warn!(target: "strategy",
+                        strategy = %name,
+                        account = %req.account_id,
+                        reason = %e.message,
+                        "replay entry refused: market making is in Phase 0 shadow-only mode");
+                    if self.entry_reject_logged.len() > 512 {
+                        self.entry_reject_logged.clear();
+                    }
+                }
+                self.stats.note_place_rejected(req.account_id.as_str());
+                let acc = self
+                    .strategy_accounting
+                    .entry(strategy_acc_key(&name, req.account_id.as_str()))
+                    .or_default();
+                acc.rejected += 1;
+                *acc.rejection_causes
+                    .entry("market_making.shadow_only".to_string())
+                    .or_default() += 1;
+                continue;
             }
             if !is_hedge_taker_rescue
                 && req.side == crate::model::Side::Buy
@@ -2306,6 +2361,32 @@ impl Core {
             })
             .collect();
         compute_dynamic_bulkhead_weights(&self.risk.config().bulkhead, &perf)
+    }
+
+    /// Fail-closed Market-Making governance gate: while Slow-MM is in Phase 0
+    /// shadow/learning mode (`!self.slow_mm.live_entries_allowed()`), refuse all
+    /// opening BUY entries from `StrategyCategory::MarketMaking` strategies
+    /// (such as `passive_market_maker`). Closing / exit SELL intents are never
+    /// blocked so existing inventory can unwind cleanly.
+    pub fn check_market_making_live_gate(&self, req: &OrderRequest) -> CoreResult<()> {
+        if req.side != Side::Buy || crate::risk::is_close_intent(&req.internal_key) {
+            return Ok(());
+        }
+        if crate::risk::bulkhead::StrategyCategory::classify(&req.strategy)
+            != crate::risk::bulkhead::StrategyCategory::MarketMaking
+        {
+            return Ok(());
+        }
+        if self.slow_mm.live_entries_allowed() {
+            return Ok(());
+        }
+        Err(CoreError::new(
+            CoreErrorCode::RiskRejected,
+            format!(
+                "market_making_shadow_only: Slow-MM is in Phase 0 shadow learning mode — opening BUY refused for strategy `{}`",
+                req.strategy
+            ),
+        ))
     }
 
     /// Enforce category bulkhead capital & drawdown isolation for a candidate opening BUY.

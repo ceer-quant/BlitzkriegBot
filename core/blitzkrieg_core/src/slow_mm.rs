@@ -869,6 +869,7 @@ fn round4(v: f64) -> f64 {
 #[serde(rename_all = "camelCase", default)]
 pub struct SlowMmConfigPatch {
     pub enabled: Option<bool>,
+    pub live_entries_allowed: Option<bool>,
     pub preset: Option<SlowMmPreset>,
     pub simulated_rtt_ms: Option<u64>,
     pub min_half_spread: Option<f64>,
@@ -915,6 +916,7 @@ pub struct SlowMmMarketView {
 pub struct SlowMmStatusView {
     pub phase: String,
     pub enabled: bool,
+    pub live_entries_allowed: bool,
     pub simulated_rtt_ms: u64,
     pub started_at_ms: i64,
     pub elapsed_sec: i64,
@@ -1015,6 +1017,7 @@ impl MarketShadowSlot {
 #[derive(Debug, Clone)]
 pub struct SlowMmShadowManager {
     enabled: bool,
+    live_entries_allowed: bool,
     config: SlowMmConfig,
     simulated_rtt_ms: u64,
     measured_rtt: RttTracker,
@@ -1026,6 +1029,7 @@ impl SlowMmShadowManager {
     pub fn new(now_ms: i64) -> Self {
         Self {
             enabled: true,
+            live_entries_allowed: false,
             config: SlowMmConfig::default(),
             simulated_rtt_ms: DEFAULT_SIMULATED_RTT_MS,
             measured_rtt: RttTracker::new(),
@@ -1036,6 +1040,16 @@ impl SlowMmShadowManager {
 
     pub fn is_enabled(&self) -> bool {
         self.enabled
+    }
+
+    /// Whether Market-Making strategies are explicitly unlocked to submit live
+    /// opening orders. Defaults to `false` (Phase 0 shadow-only observation).
+    pub fn live_entries_allowed(&self) -> bool {
+        self.live_entries_allowed
+    }
+
+    pub fn set_live_entries_allowed(&mut self, allowed: bool) {
+        self.live_entries_allowed = allowed;
     }
 
     /// Record real live venue order round-trip latency (ms) so Slow-MM shadow
@@ -1138,6 +1152,9 @@ impl SlowMmShadowManager {
         let mut rebuild_sims = false;
         if let Some(enabled) = patch.enabled {
             self.enabled = enabled;
+        }
+        if let Some(live) = patch.live_entries_allowed {
+            self.live_entries_allowed = live;
         }
         if let Some(preset) = patch.preset {
             self.config = SlowMmConfig::from_preset(preset);
@@ -1297,8 +1314,13 @@ impl SlowMmShadowManager {
         let elapsed_sec = now_ms.saturating_sub(self.started_at_ms).max(0) / 1_000;
 
         SlowMmStatusView {
-            phase: "phase0_shadow".to_string(),
+            phase: if self.live_entries_allowed {
+                "live_enabled".to_string()
+            } else {
+                "phase0_shadow".to_string()
+            },
             enabled: self.enabled,
+            live_entries_allowed: self.live_entries_allowed,
             simulated_rtt_ms: self.simulated_rtt_ms,
             started_at_ms: self.started_at_ms,
             elapsed_sec,

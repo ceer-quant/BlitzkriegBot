@@ -246,9 +246,14 @@ fn managed_strategies_pool_reaches_16_without_duplicates() {
     );
     assert!(unique.contains("passive_market_maker"));
 
-    // Normal regime: 4 Calm + 1 Dislocation + 1 Passive MM + 3 Pair = 9
-    assert_eq!(g.recommended_strategies().len(), 9);
-    assert_eq!(g.eligible_pool_for_regime().len(), 9);
+    // Normal regime: 4 Calm + 1 Dislocation + 3 Pair = 8 (passive_market_maker
+    // stays in managed_strategies so auto-routing disables it during Phase 0 shadow)
+    assert_eq!(g.recommended_strategies().len(), 8);
+    assert_eq!(g.eligible_pool_for_regime().len(), 8);
+    assert!(
+        !g.eligible_pool_for_regime()
+            .contains(&"passive_market_maker")
+    );
     for s in g
         .recommended_strategies()
         .into_iter()

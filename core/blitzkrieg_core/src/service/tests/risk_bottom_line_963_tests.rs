@@ -2097,6 +2097,7 @@ fn bulkhead_category_drawdown_rolls_over_at_utc_midnight_and_clears_on_reset() {
     c.set_balance(dec!(1000));
     c.set_risk_bulkhead(BulkheadConfig::multi_modal_default())
         .unwrap();
+    c.slow_mm.set_live_entries_allowed(true);
 
     // Day 0: passive_market_maker buys 100 @ 0.80 ($80) and exits @ 0.30 ($30)
     // => -$50 realized loss (> 15% of MarketMaking's $300 pot = -$45).
@@ -2242,6 +2243,7 @@ fn engine_evaluate_cancels_resting_buy_same_tick_on_strategy_break() {
         .unwrap();
     engine.set_strategy_enabled("passive_market_maker", true);
     c.enable_engine(engine);
+    c.slow_mm.set_live_entries_allowed(true);
 
     let t = 1_700_000_000_000i64;
     c.book_snapshot(

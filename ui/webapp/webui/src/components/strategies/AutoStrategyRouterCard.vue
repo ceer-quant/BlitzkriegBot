@@ -14,6 +14,7 @@ import { api } from '@/api/client'
 import type { StrategyAutoRouteStatusDoc } from '@/api/strategy'
 import { usePanelStore } from '@/stores/panel'
 import { pct, signedMoney } from '@/lib/format'
+import { isOrdinaryStrategy } from '@/lib/strategy-modes'
 import Card from '@/components/ui/card/Card.vue'
 import Badge from '@/components/ui/badge/Badge.vue'
 import Button from '@/components/ui/button/Button.vue'
@@ -142,7 +143,13 @@ const confidencePct = computed(() => {
   return Math.max(0, Math.min(100, Math.round(v)))
 })
 
-const topVariants = computed(() => (status.value?.topVariants ?? []).slice(0, 3))
+const recommendedStrategies = computed(() =>
+  (status.value?.recommendedStrategies ?? []).filter((name) => isOrdinaryStrategy(name)),
+)
+
+const topVariants = computed(() =>
+  (status.value?.topVariants ?? []).filter((v) => isOrdinaryStrategy(v.strategy)).slice(0, 3),
+)
 
 function openEvolution(): void {
   store.requestNav('evolution')
@@ -236,10 +243,10 @@ watch(
             </div>
           </div>
         </div>
-        <div v-if="status?.recommendedStrategies?.length" class="mt-2.5 flex flex-wrap items-center gap-1.5">
+        <div v-if="recommendedStrategies.length" class="mt-2.5 flex flex-wrap items-center gap-1.5">
           <span class="text-[11px] text-faint-fg">当前行情适配策略：</span>
           <Badge
-            v-for="name in status.recommendedStrategies"
+            v-for="name in recommendedStrategies"
             :key="name"
             variant="outline"
             class="font-mono text-[11px]"
