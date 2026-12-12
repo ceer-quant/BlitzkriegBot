@@ -682,13 +682,12 @@ impl SpotPanicGuard {
     pub fn eligible_pool_for_regime(&self) -> Vec<&'static str> {
         match self.level() {
             SpotPanicLevel::Normal => vec![
-                // 4 canonical Calm makers + long-gamma dislocation maker + passive MM
+                // 4 canonical Calm makers + long-gamma dislocation maker
                 "calm_agree_5m_maker",
                 "calm_dual_5m_maker",
                 "calm_snr_5m_maker",
                 "calm_drift_5m_maker",
                 "fv_dislocation_5m_maker",
-                "passive_market_maker",
                 // 3 canonical Pair-Discount merge collectors
                 "pair_tight_5m_maker",
                 "pair_mid_5m_maker",

@@ -320,3 +320,119 @@ fn multimodal_bulkhead_isolates_mm_toxic_drawdown_from_arb_and_directional() {
     assert!(c.check_risk_bulkhead(&arb_ok).is_ok());
     assert!(c.check_risk_bulkhead(&dir_ok).is_ok());
 }
+
+#[test]
+fn market_making_phase0_shadow_blocks_opening_entries_auto_routes_off_and_keeps_exits_open() {
+    use blitzkrieg_core::engine::{Engine, EngineConfig};
+    use blitzkrieg_core::slow_mm::SlowMmConfigPatch;
+
+    let mut c = Core::new(CoreConfig {
+        mode: Mode::Dry,
+        dry_seed_balance: dec!(1000),
+        auto_exits_enabled: false,
+        ..Default::default()
+    });
+    c.set_balance(dec!(1000));
+
+    // 1. Default Slow-MM state is strictly Phase 0 shadow-only (zero live entries).
+    let st0 = c.slow_mm_status();
+    assert_eq!(st0.phase, "phase0_shadow");
+    assert!(!st0.live_entries_allowed);
+
+    // 2. Register both calm_agree_5m_maker and passive_market_maker, enable
+    //    passive_market_maker manually; auto-routing in Normal regime must enable
+    //    calm_agree_5m_maker while actively disabling passive_market_maker.
+    let loaded = load_lua_package(&package_dir()).expect("passive_market_maker package must load");
+    let adapter = LuaEngineAdapter::new(loaded.strategy, loaded.tunables).declare_entry_maker(true);
+    let calm_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../user_layer/strategies_lua/calm_agree_5m_maker");
+    let calm_loaded = load_lua_package(&calm_dir).expect("calm_agree_5m_maker package must load");
+    let calm_adapter =
+        LuaEngineAdapter::new(calm_loaded.strategy, calm_loaded.tunables).declare_entry_maker(true);
+    let mut engine = Engine::new(EngineConfig::default());
+    engine
+        .register_user_strategy(Box::new(calm_adapter), "test".to_string())
+        .expect("register calm_agree_5m_maker");
+    engine
+        .register_user_strategy(Box::new(adapter), "test".to_string())
+        .expect("register passive_market_maker");
+    assert!(engine.set_strategy_enabled("passive_market_maker", true));
+    c.enable_engine(engine);
+
+    let t0 = 1_700_000_000_000i64;
+    let route = c.apply_auto_strategy_routing("test", t0);
+    assert!(route.applied, "auto-route should apply in Normal regime");
+    assert!(
+        !route
+            .target_strategies
+            .contains(&"passive_market_maker".to_string()),
+        "Normal auto-route target must exclude passive_market_maker in Phase 0 shadow"
+    );
+    assert!(
+        c.enabled_strategy_names()
+            .contains(&"calm_agree_5m_maker".to_string()),
+        "Normal regime must keep calm_agree_5m_maker enabled"
+    );
+    assert!(
+        !c.enabled_strategy_names()
+            .contains(&"passive_market_maker".to_string()),
+        "auto-route must actively disable passive_market_maker in Phase 0 shadow"
+    );
+
+    // 3. Even if an operator forces passive_market_maker enabled or submits an opening
+    //    BUY directly into an engine-driven Core, the kernel refuses it fail-closed.
+    assert!(c.set_strategy_enabled("passive_market_maker", true));
+    c.book_snapshot(
+        UP,
+        vec![(dec!(0.48), dec!(200))],
+        vec![(dec!(0.50), dec!(200))],
+        t0,
+    );
+    let open_buy = OrderRequest {
+        token_id: UP.into(),
+        condition_id: "cond-pmm-shadow".into(),
+        side: Side::Buy,
+        mode: FillPolicy::Maker,
+        price: dec!(0.48),
+        size: dec!(10),
+        internal_key: "pmm-open-1".into(),
+        strategy: "passive_market_maker".into(),
+        asset: "BTC".into(),
+        direction: "up".into(),
+        round_slot: 1,
+        account_id: default_account_id(),
+    };
+    let err = c
+        .place(open_buy.clone(), -1, t0)
+        .expect_err("opening BUY for passive_market_maker must be refused in Phase 0 shadow");
+    assert!(
+        err.message.contains("market_making_shadow_only"),
+        "expected market_making_shadow_only error, got: {}",
+        err.message
+    );
+
+    // 4. Closing / exit SELL orders remain allowed so existing inventory can unwind.
+    let close_sell = OrderRequest {
+        side: Side::Sell,
+        price: dec!(0.48),
+        internal_key: "exit:pmm-open-1".into(),
+        ..open_buy.clone()
+    };
+    assert!(
+        c.check_market_making_live_gate(&close_sell).is_ok(),
+        "closing SELL must never be blocked by MarketMaking shadow-only gate"
+    );
+
+    // 5. Explicitly unlocking live_entries_allowed switches phase to live_enabled and
+    //    admits passive_market_maker opening entries.
+    let st1 = c.slow_mm_set_config(SlowMmConfigPatch {
+        live_entries_allowed: Some(true),
+        ..Default::default()
+    });
+    assert_eq!(st1.phase, "live_enabled");
+    assert!(st1.live_entries_allowed);
+    assert!(
+        c.place(open_buy, -1, t0 + 100).is_ok(),
+        "opening BUY must be admitted once live_entries_allowed is explicitly true"
+    );
+}

@@ -18,6 +18,7 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { Wallet, ChevronDown, Check, RefreshCw, Link2, Plus, Trash2, Timer } from 'lucide-vue-next'
 import { api } from '../api/client'
 import { money } from '../lib/format'
+import { isOrdinaryStrategy } from '../lib/strategy-modes'
 import { usePanelStore, type PanelAccountRow } from '../stores/panel'
 import AddAccountDialog from './AddAccountDialog.vue'
 import ConfirmWordDialog from './ui/confirm/ConfirmWordDialog.vue'
@@ -152,6 +153,12 @@ function toggle(): void {
 
 const venueLabel = (v: string | undefined): string =>
   v ? v : '未绑定（可交易任意交易所）'
+
+function ordinaryStrategyCount(a: AccountRow): number {
+  return Array.isArray(a.strategies)
+    ? a.strategies.filter((s) => isOrdinaryStrategy(s)).length
+    : 0
+}
 
 // ── 多账户扇出：交易开关 ────────────────────────────────────────────────────
 // 关 = 拒开仓、平仓照放（「关=拒开仓、放平仓」裁决）——exit 照流所以持仓
@@ -571,9 +578,9 @@ onBeforeUnmount(() => {
             >{{ freezeBusy === a.id ? '冻结中…' : '急冻' }}</button>
             <span
               class="min-w-0 flex-1 truncate"
-              :class="Array.isArray(a.strategies) && a.strategies.length ? 'text-fg' : 'text-faint-fg'"
-              :title="Array.isArray(a.strategies) && a.strategies.length ? `已启用 ${a.strategies.length} 个策略（启停在策略页按账户启用）` : '该账户暂无启用中的策略（启停在策略页按账户启用）'"
-            >{{ Array.isArray(a.strategies) && a.strategies.length ? `已启用 ${a.strategies.length} 个策略` : '未启用策略' }}</span>
+              :class="ordinaryStrategyCount(a) ? 'text-fg' : 'text-faint-fg'"
+              :title="ordinaryStrategyCount(a) ? `已启用 ${ordinaryStrategyCount(a)} 个策略（启停在策略页按账户启用）` : '该账户暂无启用中的普通策略（启停在策略页按账户启用）'"
+            >{{ ordinaryStrategyCount(a) ? `已启用 ${ordinaryStrategyCount(a)} 个策略` : '未启用策略' }}</span>
           </span>
           <!-- 轮次周期集行（issue 550）：只读摘要行 + 展开编辑段。老内核
                （rounds 缺字段）整段降级为只读提示，不出编辑面。 -->

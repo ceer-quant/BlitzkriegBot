@@ -58,6 +58,7 @@ export interface SlowMmMarketRowDoc {
 
 export interface SlowMmStatusDoc {
   phase: string
+  liveEntriesAllowed?: boolean
   enabled: boolean
   simulatedRttMs: number
   startedAtMs: number
@@ -88,6 +89,7 @@ export interface SlowMmStatusDoc {
 
 export interface SlowMmConfigPatchBody {
   enabled?: boolean
+  liveEntriesAllowed?: boolean
   preset?: SlowMmPreset
   simulatedRttMs?: number
   minHalfSpread?: number

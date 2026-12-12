@@ -501,12 +501,23 @@ impl Core {
 
         let all_installed: Vec<String> = self.strategy_names();
         let installed: std::collections::HashSet<String> = all_installed.iter().cloned().collect();
-        // Only `cross_venue_arb` (dedicated Cross-Venue Arb workbench) is
-        // exempt from being turned off when auto-routing is active; every
-        // other installed strategy (including `twap_sniper`, momentum, etc.)
-        // is strictly governed by the active regime's target list.
+        // Dedicated mode-owned strategies:
+        // - `cross_venue_arb` (Arbitrage mode) is always exempt from ordinary auto-routing.
+        // - MarketMaking strategies (`passive_market_maker`, `slow_mm*`, etc.) are owned
+        //   by Market-Making mode: ordinary auto-routing NEVER adds them to `target`.
+        //   While Phase 0 shadow is active (`!mm_live_allowed`), auto-routing actively
+        //   disables any leaked MarketMaking strategy on accounts; once live entries
+        //   are explicitly unlocked in Market-Making mode (`mm_live_allowed`), ordinary
+        //   auto-routing leaves MarketMaking strategies untouched.
         const AUTO_ROUTE_EXEMPT: &[&str] = &["cross_venue_arb"];
-        let is_exempt = |name: &str| AUTO_ROUTE_EXEMPT.contains(&name);
+        let mm_live_allowed = self.slow_mm.live_entries_allowed();
+        let is_market_making = |name: &str| {
+            crate::risk::bulkhead::StrategyCategory::classify(name)
+                == crate::risk::bulkhead::StrategyCategory::MarketMaking
+        };
+        let is_exempt = |name: &str| {
+            AUTO_ROUTE_EXEMPT.contains(&name) || (mm_live_allowed && is_market_making(name))
+        };
 
         // Base target set from current Regime, filtered to installed + compatible.
         // When an instantaneous >=50% liquidity cliff puts routing into its 10s
@@ -521,7 +532,11 @@ impl Core {
             self.spot_panic_guard
                 .smart_route_target_pool(now_ms)
                 .into_iter()
-                .filter(|s| installed.contains(*s) && self.compatibility_refusal(s).is_none())
+                .filter(|s| {
+                    installed.contains(*s)
+                        && self.compatibility_refusal(s).is_none()
+                        && !is_market_making(s)
+                })
                 .map(|s| s.to_string())
                 .collect()
         };
@@ -653,6 +668,7 @@ impl Core {
                     && pf >= rust_decimal_macros::dec!(1.25)
                     && ev_confident
                     && regime_allowed
+                    && !is_market_making(strat)
                     && installed.contains(strat)
                     && self.compatibility_refusal(strat).is_none()
                     && !target.iter().any(|t| t == strat)

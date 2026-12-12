@@ -252,7 +252,9 @@ async function resetShadowStats(): Promise<void> {
       <CardHeader label="抗延迟做市（Slow-MM · Phase 0 影子验证）">
         <template #action>
           <div class="flex flex-wrap items-center gap-2">
-            <Badge variant="gold" dot>仅影子观测 · 零实盘资金</Badge>
+            <Badge :variant="status?.liveEntriesAllowed ? 'up' : 'gold'" dot>
+              {{ status?.liveEntriesAllowed ? '实盘做市已解锁' : 'Phase 0 影子学习 · 禁止开仓' }}
+            </Badge>
             <Badge :variant="regimeBadge.variant">{{ regimeBadge.label }}</Badge>
             <div class="flex items-center gap-2 rounded-md border border-line bg-panel-2 px-2.5 py-1">
               <span class="text-[12px] text-muted-fg">影子采集中</span>

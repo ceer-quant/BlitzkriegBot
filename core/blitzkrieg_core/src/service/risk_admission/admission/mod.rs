@@ -689,6 +689,17 @@ impl Core {
             // account (issue #189, multi-account audit fix). Exits (SELL) are
             // never blocked so a drifted ledger never traps a position.
             self.audit_entry_gate_for(&req.account_id)?;
+            // Market-Making Phase 0 shadow-only fail-closed gate: block opening
+            // BUY entries for `StrategyCategory::MarketMaking` strategies (e.g.
+            // `passive_market_maker`) on live cores and engine-driven dry cores
+            // until Slow-MM live entries are explicitly unlocked. Exits/closes
+            // and historical replay backtests are never blocked here.
+            if !self.replay_sched()
+                && !crate::risk::is_close_intent(&req.internal_key)
+                && (self.config.mode == Mode::Live || self.engine.is_some())
+            {
+                self.check_market_making_live_gate(&req)?;
+            }
             // Adverse-selection ("falling knife") guard for high-probability
             // favorite Taker BUY entries: when a strategy submits a high-price
             // Taker BUY (>= 0.70) and the live mirrored book's best ask has
