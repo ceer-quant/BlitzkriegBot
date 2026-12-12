@@ -52,9 +52,8 @@ const store = usePanelStore()
 const rows = computed<StrategyStatsRow[]>(() => store.strategyRows)
 
 /** 套利、对冲、做市等模式策略完全归属各自模式页管理；本页只统计与展示普通策略库策略。 */
-const singleRows = computed<StrategyStatsRow[]>(() =>
-  rows.value.filter((r) => isOrdinaryStrategy(r.name, r.arbActivePairs)),
-)
+const ARB_STRATEGY = 'cross_venue_arb'
+const singleRows = computed<StrategyStatsRow[]>(() => rows.value.filter((r) => r.name !== ARB_STRATEGY && isOrdinaryStrategy(r.name, r.arbActivePairs)))
 
 const busy = ref<string | null>(null)
 
