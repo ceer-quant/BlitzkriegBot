@@ -167,7 +167,10 @@ end
 
 -- END common/decimal.lua
 
-BK_THESIS_DEATH_ENABLE = false
+-- THESIS DEATH DECLARATION
+--   entry thesis : zero-lag CEX spot leads 60s settlement TWAP by >= 11 bps with aligned 5s momentum (>= 1.5 bps)
+--   death cond 1 : spot vs TWAP dislocation flips to the opposite side (<= -6 bps) with confirming adverse 5s momentum (<= -3 bps)
+--   enforcement  : exits when convergence edge reverses with >= 25s remaining; final 25s rides to 0%-fee settlement
 
 local slot_seen = nil
 local traded_cond = {}
@@ -359,4 +362,37 @@ function bk_evaluate()
     end
 
     return out
+end
+
+function bk_thesis_death(h)
+    if type(h) ~= "table" or type(h.token_id) ~= "string" or type(h.condition_id) ~= "string" then
+        return false
+    end
+    local round = bk.round()
+    if round == nil or type(round.time_left_sec) ~= "number" or round.time_left_sec < 25 then
+        return false
+    end
+    local now_ms = (bk.now_ms and bk.now_ms()) or tonumber(round.now_ms) or 0
+    if now_ms <= 0 then return false end
+
+    local markets = bk.markets() or {}
+    local asset, dir_sign = nil, nil
+    for _, m in ipairs(markets) do
+        if m.condition_id == h.condition_id then
+            asset = m.asset
+            if m.up_token == h.token_id then
+                dir_sign = 1.0
+            elseif m.down_token == h.token_id then
+                dir_sign = -1.0
+            end
+            break
+        end
+    end
+    if asset == nil or dir_sign == nil then return false end
+
+    local disloc = get_disloc_bps(asset)
+    local r5 = get_spot_ret_bps(asset, 5000, now_ms)
+    if disloc == nil or r5 == nil then return false end
+
+    return (disloc * dir_sign) <= -6.0 and (r5 * dir_sign) <= -3.0
 end
