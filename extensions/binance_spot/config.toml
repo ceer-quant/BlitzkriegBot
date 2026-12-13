@@ -1,0 +1,25 @@
+# Extension config for the binance_spot real-time reference-price extension.
+#
+# Read at kernel startup (KI-11): [meta] is parsed and checked against the linked
+# extension, so name/version/extension_type drift is reported. [dependencies],
+# [market] and [risk] are recognised and reported as declared-but-inert rather
+# than acted on. No hot reload: restart to apply.
+
+[meta]
+name = "binance_spot"
+version = "0.1.0"
+extension_type = "market"
+enabled = false
+description = "Binance spot real-time @trade reference-price adapter (low-latency leading indicator)"
+
+[dependencies]
+blitzkrieg_core = ">=0.1.0"
+
+[market]
+data_endpoint = "wss://stream.binance.com:9443/ws"
+symbols = ["BTCUSDT", "ETHUSDT", "SOLUSDT", "XRPUSDT"]
+trading_enabled = false
+
+[risk]
+max_position_size = 1.0
+max_daily_loss = 500.0

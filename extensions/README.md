@@ -19,6 +19,7 @@ Two kinds of plugin live in the kernel, and they are **not** the same thing:
 | `extensions/predictfun/` | Market plugin | Self-contained REST/EIP-712 client (`alloy` signer + JWT/API-Key auth; predict.fun publishes no official Rust SDK) |
 | `extensions/polysimulator/` | Market plugin | Local paper/simulator matching venue following Polymarket orderbooks |
 | `extensions/chainlink/` | Data feed | Chainlink RTDS 60s TWAP settlement reference price feed |
+| `extensions/binance_spot/` | Data feed | Binance real-time `@trade` spot reference price feed (credential-free, selectable via `BK_SPOT_FEED=binance_spot\|chainlink\|none`) |
 | `extensions/notify_telegram/` | Notification | Telegram Bot alert channel (hot-reloadable via `notify.set` / Settings UI) |
 | `extensions/notify_clawbot/` | Notification | Weixin ClawBot (iLink Bot) alert channel with QR-code login (hot-reloadable via `notify.set` / Settings UI) |
 

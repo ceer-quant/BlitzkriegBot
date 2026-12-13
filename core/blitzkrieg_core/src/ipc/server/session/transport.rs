@@ -189,13 +189,32 @@ pub(in crate::ipc::server) fn spawn_session(
 
 /// Select which market plugins' `data_feed()`s boot when `feed_ws_enabled` is true.
 /// Preserves RFC-661 M2 reuse semantics (`actives` minus consumers whose `feed_source`
-/// is compiled in, plus unmounted `reused_sources`), and (post-fix) mounts reference
-/// `MarketType::Spot` feeds when spot assets are configured.
+/// is compiled in, plus unmounted `reused_sources`), and mounts a single reference
+/// `MarketType::Spot` feed when spot assets are configured (preventing basis jitter
+/// from interleaving multiple spot sources like `binance_spot` and `chainlink` into
+/// the same `DataEvent::Spot` stream).
 pub(crate) fn select_boot_feeds(
     actives: &[std::sync::Arc<dyn blitzkrieg_market_api::MarketPlugin>],
     reused_sources: &std::collections::BTreeSet<String>,
     registry: &crate::market::registry::MarketPluginRegistry,
     include_spot_feeds: bool,
+) -> Vec<std::sync::Arc<dyn blitzkrieg_market_api::MarketPlugin>> {
+    let pref = std::env::var("BK_SPOT_FEED").ok();
+    select_boot_feeds_with_spot_pref(
+        actives,
+        reused_sources,
+        registry,
+        include_spot_feeds,
+        pref.as_deref(),
+    )
+}
+
+pub(crate) fn select_boot_feeds_with_spot_pref(
+    actives: &[std::sync::Arc<dyn blitzkrieg_market_api::MarketPlugin>],
+    reused_sources: &std::collections::BTreeSet<String>,
+    registry: &crate::market::registry::MarketPluginRegistry,
+    include_spot_feeds: bool,
+    preferred_spot_feed: Option<&str>,
 ) -> Vec<std::sync::Arc<dyn blitzkrieg_market_api::MarketPlugin>> {
     let mut feeds_to_start: Vec<std::sync::Arc<dyn blitzkrieg_market_api::MarketPlugin>> =
         Vec::new();
@@ -219,22 +238,89 @@ pub(crate) fn select_boot_feeds(
         feeds_to_start.push(sp);
     }
     if include_spot_feeds {
-        // Reference oracle/spot plugins (e.g. `chainlink`, MarketType::Spot) have no
-        // account venue binding or trading rounds, so they are never in `actives`;
-        // mount their `data_feed()` automatically alongside prediction venues.
-        for name in registry.names() {
-            let Some(sp) = registry.get(&name) else {
-                continue;
-            };
-            if sp.market_type() == blitzkrieg_market_api::MarketType::Spot
-                && sp.data_feed().is_some()
-                && !feeds_to_start.iter().any(|p| p.name() == sp.name())
-            {
-                feeds_to_start.push(sp);
+        // If the operator already explicitly included a MarketType::Spot feed in
+        // `actives` (e.g. `--market-plugin polymarket,chainlink`), honor that choice
+        // instead of mounting a second competing spot source.
+        let already_has_spot = feeds_to_start
+            .iter()
+            .any(|p| p.market_type() == blitzkrieg_market_api::MarketType::Spot);
+        if !already_has_spot {
+            let spot_candidates: Vec<std::sync::Arc<dyn blitzkrieg_market_api::MarketPlugin>> =
+                registry
+                    .names()
+                    .into_iter()
+                    .filter_map(|name| registry.get(&name))
+                    .filter(|sp| {
+                        sp.market_type() == blitzkrieg_market_api::MarketType::Spot
+                            && sp.data_feed().is_some()
+                    })
+                    .collect();
+
+            let pref = preferred_spot_feed
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+
+            match pref {
+                Some(raw) if raw.eq_ignore_ascii_case("none") || raw.eq_ignore_ascii_case("off") => {
+                    eprintln!("blitzkrieg-core: BK_SPOT_FEED={raw} — spot reference feed disabled");
+                }
+                Some(raw) => {
+                    let mut matched = false;
+                    for want in raw.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                        if let Some(sp) = spot_candidates
+                            .iter()
+                            .find(|p| p.name().eq_ignore_ascii_case(want))
+                        {
+                            if !feeds_to_start.iter().any(|p| p.name() == sp.name()) {
+                                feeds_to_start.push(std::sync::Arc::clone(sp));
+                            }
+                            matched = true;
+                        } else {
+                            eprintln!(
+                                "blitzkrieg-core: WARNING BK_SPOT_FEED names unknown spot plugin '{want}' (available: {:?})",
+                                spot_candidates.iter().map(|p| p.name()).collect::<Vec<_>>()
+                            );
+                        }
+                    }
+                    if !matched && let Some(default_spot) = pick_default_spot_feed(&spot_candidates) {
+                        eprintln!(
+                            "blitzkrieg-core: BK_SPOT_FEED='{raw}' matched no spot plugin — falling back to '{}'",
+                            default_spot.name()
+                        );
+                        feeds_to_start.push(default_spot);
+                    }
+                }
+                None => {
+                    if let Some(default_spot) = pick_default_spot_feed(&spot_candidates) {
+                        if spot_candidates.len() > 1 {
+                            eprintln!(
+                                "blitzkrieg-core: multiple spot feeds registered ({:?}) — selected '{}' (override via BK_SPOT_FEED=binance_spot|chainlink|none)",
+                                spot_candidates.iter().map(|p| p.name()).collect::<Vec<_>>(),
+                                default_spot.name()
+                            );
+                        }
+                        feeds_to_start.push(default_spot);
+                    }
+                }
             }
         }
     }
     feeds_to_start
+}
+
+/// Deterministic single-source selection when multiple `MarketType::Spot` plugins
+/// are compiled in (`binance_spot` + `chainlink`). Prefer real-time `binance_spot`
+/// (credential-free, low-latency leading indicator) when present, then `chainlink`,
+/// then the first registered spot plugin.
+fn pick_default_spot_feed(
+    candidates: &[std::sync::Arc<dyn blitzkrieg_market_api::MarketPlugin>],
+) -> Option<std::sync::Arc<dyn blitzkrieg_market_api::MarketPlugin>> {
+    for preferred in ["binance_spot", "chainlink"] {
+        if let Some(found) = candidates.iter().find(|p| p.name() == preferred) {
+            return Some(std::sync::Arc::clone(found));
+        }
+    }
+    candidates.first().cloned()
 }
 
 #[cfg(test)]
@@ -293,7 +379,7 @@ mod spot_feed_boot_tests {
         }));
         let actives = crate::market::active_market_plugins(&reg, Some("polymarket"));
         let reused = std::collections::BTreeSet::new();
-        let selected = select_boot_feeds(&actives, &reused, &reg, true);
+        let selected = select_boot_feeds_with_spot_pref(&actives, &reused, &reg, true, None);
         let names: Vec<&str> = selected.iter().map(|p| p.name()).collect();
         assert_eq!(
             names,
@@ -301,14 +387,63 @@ mod spot_feed_boot_tests {
             "MarketType::Spot reference feed must start even when actives only names polymarket"
         );
 
-        let selected_no_spot = select_boot_feeds(&actives, &reused, &reg, false);
+        let selected_no_spot =
+            select_boot_feeds_with_spot_pref(&actives, &reused, &reg, false, None);
         let names_no_spot: Vec<&str> = selected_no_spot.iter().map(|p| p.name()).collect();
         assert_eq!(names_no_spot, vec!["polymarket"]);
 
         let actives_with_spot =
             crate::market::active_market_plugins(&reg, Some("polymarket,chainlink"));
-        let selected_dedup = select_boot_feeds(&actives_with_spot, &reused, &reg, true);
+        let selected_dedup =
+            select_boot_feeds_with_spot_pref(&actives_with_spot, &reused, &reg, true, None);
         let names_dedup: Vec<&str> = selected_dedup.iter().map(|p| p.name()).collect();
         assert_eq!(names_dedup, vec!["polymarket", "chainlink"]);
+    }
+
+    #[test]
+    fn select_boot_feeds_picks_single_spot_source_when_binance_and_chainlink_coexist() {
+        let reg = crate::market::registry::MarketPluginRegistry::new();
+        reg.register(Box::new(StubPlugin {
+            name: "polymarket",
+            market_type: MarketType::Prediction,
+            feed: NoopFeed("polymarket"),
+        }));
+        reg.register(Box::new(StubPlugin {
+            name: "chainlink",
+            market_type: MarketType::Spot,
+            feed: NoopFeed("chainlink"),
+        }));
+        reg.register(Box::new(StubPlugin {
+            name: "binance_spot",
+            market_type: MarketType::Spot,
+            feed: NoopFeed("binance-spot"),
+        }));
+        let actives = crate::market::active_market_plugins(&reg, Some("polymarket"));
+        let reused = std::collections::BTreeSet::new();
+
+        // Default: picks binance_spot only (no dual-source interleaving).
+        let default_sel = select_boot_feeds_with_spot_pref(&actives, &reused, &reg, true, None);
+        let default_names: Vec<&str> = default_sel.iter().map(|p| p.name()).collect();
+        assert_eq!(default_names, vec!["polymarket", "binance_spot"]);
+
+        // Explicit BK_SPOT_FEED=chainlink switches cleanly to chainlink.
+        let cl_sel =
+            select_boot_feeds_with_spot_pref(&actives, &reused, &reg, true, Some("chainlink"));
+        let cl_names: Vec<&str> = cl_sel.iter().map(|p| p.name()).collect();
+        assert_eq!(cl_names, vec!["polymarket", "chainlink"]);
+
+        // Explicit BK_SPOT_FEED=none disables spot auto-mount.
+        let none_sel =
+            select_boot_feeds_with_spot_pref(&actives, &reused, &reg, true, Some("none"));
+        let none_names: Vec<&str> = none_sel.iter().map(|p| p.name()).collect();
+        assert_eq!(none_names, vec!["polymarket"]);
+
+        // Explicit `--market-plugin polymarket,chainlink` does not auto-add binance_spot.
+        let explicit_cl =
+            crate::market::active_market_plugins(&reg, Some("polymarket,chainlink"));
+        let explicit_sel =
+            select_boot_feeds_with_spot_pref(&explicit_cl, &reused, &reg, true, None);
+        let explicit_names: Vec<&str> = explicit_sel.iter().map(|p| p.name()).collect();
+        assert_eq!(explicit_names, vec!["polymarket", "chainlink"]);
     }
 }

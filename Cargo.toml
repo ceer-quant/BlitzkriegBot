@@ -14,9 +14,10 @@ members = [
     # #841: the external composition root — the ONLY member that links the
     # concrete market extensions and produces the `blitzkrieg-core` binary.
     "core/blitzkrieg_launcher",
-"extensions/polymarket",
-"extensions/chainlink",
-"extensions/kalshi",
+    "extensions/polymarket",
+    "extensions/chainlink",
+    "extensions/binance_spot",
+    "extensions/kalshi",
     "extensions/predictfun",
     "extensions/polysimulator",
     "extensions/notify_telegram",
