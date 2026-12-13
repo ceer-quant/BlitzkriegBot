@@ -230,26 +230,26 @@ fn expiring_round_tokens_are_exempt_from_bid_depth_vacuum() {
 }
 
 #[test]
-fn managed_strategies_pool_reaches_21_without_duplicates() {
+fn managed_strategies_pool_reaches_20_without_duplicates() {
     let mut g = SpotPanicGuard::default();
     let managed = g.managed_strategies();
     assert_eq!(
         managed.len(),
-        21,
-        "managed_strategies should contain 21 canonical asset-agnostic strategies"
+        20,
+        "managed_strategies should contain 20 canonical asset-agnostic strategies"
     );
     let unique: HashSet<&str> = managed.iter().copied().collect();
     assert_eq!(
         unique.len(),
-        21,
+        20,
         "managed_strategies must not contain duplicates"
     );
     assert!(unique.contains("passive_market_maker"));
 
-    // Normal regime: 10 Orthogonal Alpha + 3 Pair = 13 (passive_market_maker
+    // Normal regime: 9 Orthogonal Alpha + 3 Pair = 12 (passive_market_maker
     // stays in managed_strategies so auto-routing disables it during Phase 0 shadow)
-    assert_eq!(g.recommended_strategies().len(), 13);
-    assert_eq!(g.eligible_pool_for_regime().len(), 13);
+    assert_eq!(g.recommended_strategies().len(), 12);
+    assert_eq!(g.eligible_pool_for_regime().len(), 12);
     assert!(
         !g.eligible_pool_for_regime()
             .contains(&"passive_market_maker")
@@ -265,13 +265,13 @@ fn managed_strategies_pool_reaches_21_without_duplicates() {
         );
     }
 
-    // Elevated regime (> 2.5% 1h move without panic drop): 4 Elevated + 10 Orthogonal Alpha + 3 Pair = 17
+    // Elevated regime (> 2.5% 1h move without panic drop): 4 Elevated + 9 Orthogonal Alpha + 3 Pair = 16
     let t0 = 1_700_000_000_000i64;
     g.on_spot("BTC", dec!(60000), t0);
     g.on_spot("BTC", dec!(61600), t0 + 120_000);
     assert_eq!(g.level(), SpotPanicLevel::Elevated);
-    assert_eq!(g.recommended_strategies().len(), 17);
-    assert_eq!(g.eligible_pool_for_regime().len(), 17);
+    assert_eq!(g.recommended_strategies().len(), 16);
+    assert_eq!(g.eligible_pool_for_regime().len(), 16);
     for s in g
         .recommended_strategies()
         .into_iter()

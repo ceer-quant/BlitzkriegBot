@@ -1038,7 +1038,6 @@ mod auto_route_tests {
                 "elevated_mom_5m_maker",
                 "reversion_fade_5m_maker",
                 "obi_pressure_5m_maker",
-                "twap_disloc_5m_taker",
                 "btc_lead_lag_5m_taker",
                 "vol_squeeze_5m_maker",
                 "beta_diverge_5m_maker",
