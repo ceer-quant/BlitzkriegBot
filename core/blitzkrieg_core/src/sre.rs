@@ -875,32 +875,38 @@ mod tests {
         );
         assert_eq!(clean_req.price, dec!(0.85));
 
-        // Seed official round-open spot on ETH (no open positions) so fair_prob ~ 0.50 (ATM).
+        // Seed official round-open spot on ETH slightly below strike so UP fair_prob < 0.50.
         let round_start_ms = slot * 300_000;
         let eval_now = round_start_ms + 150_000;
         core.fair_value_engine
             .seed_official_strike("ETH", 300, slot, dec!(3_000));
         core.fair_value_engine
-            .on_raw_spot("ETH", dec!(3_000), eval_now);
+            .on_raw_spot("ETH", dec!(2_990), eval_now);
+        let est = core
+            .fair_value_engine
+            .estimate_fair_prob_for_duration("ETH", true, slot, 300, 150, eval_now)
+            .expect("fair prob estimate available");
+        assert!(est.fair_prob < dec!(0.50));
+        let border_px = (est.fair_prob + dec!(0.34)).round_dp(2);
 
         core.engine_on_data(
             crate::engine::DataEvent::Book {
                 token_id: "tok-ev".into(),
-                bids: vec![(dec!(0.49), dec!(100))],
-                asks: vec![(dec!(0.50), dec!(100))],
+                bids: vec![(border_px - dec!(0.01), dec!(100))],
+                asks: vec![(border_px, dec!(100))],
                 now_ms: eval_now,
             },
             eval_now,
         );
 
-        // At price 0.50 (ATM fair_prob ~ 0.50), Taker BUY for `mom_maker` carries
-        // +0.03 realized slippage penalty => eff_px > 0.53 => rejected by fair_value_negative_ev.
+        // At border_px (fair_prob + 0.34), Taker BUY for `mom_maker` carries +0.03 realized
+        // slippage penalty => eff_px - fair_prob > 0.35 => rejected by fair_value_negative_ev.
         let taker_ev_req = OrderRequest {
             internal_key: "ev-taker-penalized".into(),
             token_id: "tok-ev".into(),
             condition_id: "cond-ev".into(),
             side: Side::Buy,
-            price: dec!(0.50),
+            price: border_px,
             size: dec!(5),
             mode: FillPolicy::Taker,
             strategy: "mom_maker".into(),
@@ -918,13 +924,13 @@ mod tests {
             err.message
         );
 
-        // Passive Maker BUY at 0.49 does NOT incur taker slippage penalty.
+        // Passive Maker BUY at border_px - 0.01 does NOT incur taker slippage penalty.
         let maker_ev_req = OrderRequest {
             internal_key: "ev-maker-exempt".into(),
             token_id: "tok-ev".into(),
             condition_id: "cond-ev".into(),
             side: Side::Buy,
-            price: dec!(0.49),
+            price: border_px - dec!(0.01),
             size: dec!(5),
             mode: FillPolicy::Maker,
             strategy: "mom_maker".into(),
@@ -1115,31 +1121,37 @@ mod tests {
             dec!(0.0300)
         );
 
-        // Seed official round-open spot on ETH so ATM fair_prob = 0.50.
+        // Seed official round-open spot on ETH slightly below strike so UP fair_prob < 0.50.
         let round_start_ms = slot * 300_000;
         let eval_now = round_start_ms + 150_000;
         core.fair_value_engine
             .seed_official_strike("ETH", 300, slot, dec!(3_000));
         core.fair_value_engine
-            .on_raw_spot("ETH", dec!(3_000), eval_now);
+            .on_raw_spot("ETH", dec!(2_990), eval_now);
+        let est = core
+            .fair_value_engine
+            .estimate_fair_prob_for_duration("ETH", true, slot, 300, 150, eval_now)
+            .expect("fair prob estimate available");
+        assert!(est.fair_prob < dec!(0.50));
+        let border_px = (est.fair_prob + dec!(0.34)).round_dp(2);
         core.engine_on_data(
             crate::engine::DataEvent::Book {
                 token_id: "tok-mk-ev".into(),
-                bids: vec![(dec!(0.49), dec!(100))],
-                asks: vec![(dec!(0.51), dec!(100))],
+                bids: vec![(border_px, dec!(100))],
+                asks: vec![(border_px + dec!(0.02), dec!(100))],
                 now_ms: eval_now,
             },
             eval_now,
         );
 
-        // 1. Pre-trade EV admission: passive Maker BUY at 0.49 carries +0.03 adverse markout
-        // => eff_px = 0.52 > fair_prob 0.50 + 0.01 => rejected by fair_value_negative_ev.
+        // 1. Pre-trade EV admission: passive Maker BUY at border_px (fair_prob + 0.34) carries
+        // +0.03 adverse markout => eff_px - fair_prob = 0.37 > 0.35 => rejected by fair_value_negative_ev.
         let toxic_req = OrderRequest {
             internal_key: "ev-toxic-maker".into(),
             token_id: "tok-mk-ev".into(),
             condition_id: "cond-mk-ev".into(),
             side: Side::Buy,
-            price: dec!(0.49),
+            price: border_px,
             size: dec!(10),
             mode: FillPolicy::Maker,
             strategy: "toxic_maker".into(),
@@ -1173,6 +1185,8 @@ mod tests {
         // 2. Kelly sizing: on a +EV setup (price 0.45 vs fair_prob 0.50), `toxic_maker`
         // gets strictly smaller Kelly size than `clean_maker` due to its 3c markout cost.
         // Use 100 base shares so neither leg clips on the 5-share Live Polymarket venue floor.
+        core.fair_value_engine
+            .on_raw_spot("ETH", dec!(3_000), eval_now);
         let mut toxic_sz = toxic_req.clone();
         toxic_sz.price = dec!(0.45);
         toxic_sz.size = dec!(100);

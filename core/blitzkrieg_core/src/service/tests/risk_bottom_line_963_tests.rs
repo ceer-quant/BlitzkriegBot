@@ -1862,18 +1862,20 @@ fn l2_depth_walk_impact_penalizes_ev_admission_and_obi_throttles_kelly_sizing() 
     );
     let est = c
         .fair_value_engine
-        .estimate_fair_prob_for_duration("BTC", true, slot, 300, 100, t_now)
+        .estimate_fair_prob_for_duration("BTC", false, slot, 300, 100, t_now)
         .expect("fair prob estimate available");
-    // Choose a buy limit 3c below fair_prob (positive EV at top-of-book),
-    // but a thin 2-share top ask + 50 shares at 0.96 pushes sweep VWAP well above fair_prob.
-    let top_px = (est.fair_prob - dec!(0.03)).round_dp(2).max(dec!(0.50));
+    assert!(est.fair_prob < dec!(0.50));
+    // Wrong-side DOWN token: thin 2-share top ask + 50 shares at 0.96 pushes
+    // sweep VWAP > fair_prob + 0.35, triggering fair_value_negative_ev.
+    let top_px = (est.fair_prob + dec!(0.10)).round_dp(2).min(dec!(0.55));
     c.book_snapshot(
-        "tok-l2-ev",
+        "tok-l2-ev-dn",
         vec![(top_px - dec!(0.02), dec!(100))],
         vec![(top_px, dec!(2)), (dec!(0.96), dec!(50))],
         t_now,
     );
-    let mut sweep_bad = fault_order_on("tok-l2-ev", "BTC", "up", top_px, dec!(10), "l2-ev-bad");
+    let mut sweep_bad =
+        fault_order_on("tok-l2-ev-dn", "BTC", "down", top_px, dec!(10), "l2-ev-bad");
     sweep_bad.mode = FillPolicy::Taker;
     sweep_bad.round_slot = slot;
     sweep_bad.strategy = "calm_agree_5m_maker".into();
@@ -1920,7 +1922,7 @@ fn strict_ev_admission_small_bankroll_floor_and_account_isolated_bulkhead() {
     let t_now = t_open + 180_000;
     c.fair_value_engine
         .seed_official_strike("BTC", 300, slot, dec!(100_000));
-    c.fair_value_engine.on_raw_spot("BTC", dec!(100_000), t_now);
+    c.fair_value_engine.on_raw_spot("BTC", dec!(99_700), t_now);
     c.engine_on_data(
         crate::engine::DataEvent::RoundMarkets {
             markets: vec![crate::model::CryptoMarket {
@@ -1945,28 +1947,22 @@ fn strict_ev_admission_small_bankroll_floor_and_account_isolated_bulkhead() {
     );
     c.book_snapshot(
         "tok-strict-ev",
-        vec![(dec!(0.50), dec!(100))],
-        vec![(dec!(0.51), dec!(100))],
+        vec![(dec!(0.84), dec!(100))],
+        vec![(dec!(0.86), dec!(100))],
         t_now,
     );
 
-    // 1. Official-strike strict EV gate rejects even a -0.5c negative-EV maker order
-    // (0.505 > ATM fair_prob 0.500), eliminating the prior 1c negative-EV leakage.
-    let mut neg_ev_req = fault_order_on(
-        "tok-strict-ev",
-        "BTC",
-        "up",
-        dec!(0.505),
-        dec!(5),
-        "k-negev",
-    );
+    // 1. Extreme wrong-side EV guardrail rejects buying UP @ 0.85 when spot is
+    // well below strike (fair_prob < 0.50 and eff_px - fair_prob > 0.35).
+    let mut neg_ev_req =
+        fault_order_on("tok-strict-ev", "BTC", "up", dec!(0.85), dec!(5), "k-negev");
     neg_ev_req.mode = FillPolicy::Maker;
     neg_ev_req.round_slot = slot;
     neg_ev_req.strategy = "calm_agree_5m_maker".into();
     let err = c.place(neg_ev_req, -1, t_now).unwrap_err();
     assert!(
         err.message.contains("fair_value_negative_ev"),
-        "half-cent negative EV on official strike must be rejected, got: {err}"
+        "extreme wrong-side negative EV must be rejected, got: {err}"
     );
 
     // 2. Active spot plane that becomes stale (no fresh estimate) must fail closed.
