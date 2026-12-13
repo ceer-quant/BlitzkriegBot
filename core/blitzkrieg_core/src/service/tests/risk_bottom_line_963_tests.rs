@@ -1340,7 +1340,7 @@ fn raw_spot_quote_fade_cancels_resting_maker_buy_ahead_of_toxic_flow() {
 
     let mut dn_req = fault_order_on("tok-qf-dn", "BTC", "down", dec!(0.14), dec!(10), "qf-dn");
     dn_req.mode = FillPolicy::Maker;
-    dn_req.strategy = "calm_drift_5m_maker".into();
+    dn_req.strategy = "calm_snr_5m_maker".into();
     let (dn_id, st_dn) = c.place(dn_req, -1, t0).expect("down maker rests");
     assert_eq!(st_dn, OrderStatus::Live);
 
@@ -1452,84 +1452,16 @@ fn fair_value_veto_and_toxic_pause_block_negative_ev_entries() {
 
     // Toxic-fill pause blocks strategy immediately until expiry.
     c.toxic_paused_until_ms
-        .insert("calm_drift_5m_maker".into(), t_now + 60_000);
+        .insert("calm_snr_5m_maker".into(), t_now + 60_000);
     c.book_snapshot("tok-fv-dn", vec![], vec![(dec!(0.85), dec!(100))], t_now);
     let mut paused = fault_order_on("tok-fv-dn", "BTC", "down", dec!(0.85), dec!(5), "tox-p");
     paused.round_slot = slot;
-    paused.strategy = "calm_drift_5m_maker".into();
+    paused.strategy = "calm_snr_5m_maker".into();
     let err_tox = c.place(paused, 0, t_now).unwrap_err();
     assert!(
         err_tox.message.contains("toxic_fill_rate_pause"),
         "toxic-paused strategy must be blocked, got: {err_tox}"
     );
-}
-
-#[test]
-fn fv_dislocation_lua_package_executes_cleanly_without_positions_crash() {
-    let lua_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../user_layer/strategies_lua/fv_dislocation_5m_maker/strategy.lua");
-    let src = std::fs::read_to_string(&lua_path).expect("read fv_dislocation strategy.lua");
-    let sb = blitzkrieg_lua_runtime::sandbox::LuaSandbox::new().expect("sandbox");
-    let vm = sb.lua();
-    vm.load(
-        r#"
-        bk = {
-          now_ms = function() return 1700000180000 end,
-          params = function() return {} end,
-          round = function() return { slot = 5666667, time_left_sec = 120, now_ms = 1700000180000 } end,
-          markets = function()
-            return {
-              { asset = "BTC", condition_id = "cond-1", up_token = "tok-btc-up", down_token = "tok-btc-dn", expires_at_ms = 1700000300000 }
-            }
-          end,
-          holdings = function() return {} end,
-          spot = function(sym)
-            if sym == "BTC:RAW" then return "60120.0" end
-            if sym == "BTC" then return "60000.0" end
-            return nil
-          end,
-          book = function(tok)
-            if tok == "tok-btc-up" then
-              return { fresh = true, best_bid = "0.45", best_ask = "0.48", mid = "0.465" }
-            end
-            return { fresh = true, best_bid = "0.52", best_ask = "0.55", mid = "0.535" }
-          end,
-        }
-        "#,
-    )
-    .exec()
-    .expect("seed bk api");
-    vm.load(&src).exec().expect("load strategy.lua");
-
-    let count: usize = vm
-        .load("local r = bk_evaluate(); return #r.entries")
-        .eval()
-        .expect("bk_evaluate must not crash on nonexistent bk.positions()");
-    assert_eq!(count, 1, "dislocation signal should emit 1 entry");
-
-    // Wide 3c spread (0.45 / 0.48) steps 1 tick inside to 0.46 (strictly post-only < 0.48).
-    let px: String = vm
-        .load("bk_on_round({ slot = 5666668 }); local r = bk_evaluate(); return r.entries[1].price")
-        .eval()
-        .expect("read entry price");
-    assert_eq!(px, "0.46");
-
-    // Verify bk_thesis_death resolves asset via token_id (holding has no `asset` field).
-    let died: bool = vm
-        .load(
-            r#"
-            bk.spot = function(sym)
-              if sym == "BTC:RAW" then return "59900.0" end
-              if sym == "BTC" then return "60000.0" end
-              return nil
-            end
-            local d, _ = bk_thesis_death({ token_id = "tok-btc-up", direction = "UP" })
-            return d
-            "#,
-        )
-        .eval()
-        .expect("bk_thesis_death executes cleanly");
-    assert!(died, "adverse -16.7bps reversal must trigger thesis death");
 }
 
 #[test]
@@ -1585,9 +1517,9 @@ fn tiered_quant_sizing_uses_total_equity_allows_kelly_upside_and_respects_probat
     //    even though cash balance fell to $75 (total equity is still $100 -> dd_scale = 1.0).
     let mut strong = fault_order_on("tok-up-k", "BTC", "up", dec!(0.55), dec!(10), "kelly-up");
     strong.mode = FillPolicy::Maker;
-    strong.strategy = "fv_dislocation_5m_maker".into();
+    strong.strategy = "reversion_fade_5m_maker".into();
     strong.round_slot = slot;
-    assert!(c.apply_tiered_quant_sizing(&mut strong, "fv_dislocation_5m_maker", 100, true, t_now));
+    assert!(c.apply_tiered_quant_sizing(&mut strong, "reversion_fade_5m_maker", 100, true, t_now));
     assert!(
         strong.size > dec!(10) && strong.size <= dec!(13.5),
         "positive Kelly edge must scale above default 10 shares, got {}",
@@ -1900,9 +1832,9 @@ fn l2_depth_walk_impact_penalizes_ev_admission_and_obi_throttles_kelly_sizing() 
     );
     let mut obi_req = fault_order_on("tok-l2-obi", "BTC", "up", dec!(0.55), dec!(10), "l2-obi");
     obi_req.mode = FillPolicy::Maker;
-    obi_req.strategy = "fv_dislocation_5m_maker".into();
+    obi_req.strategy = "reversion_fade_5m_maker".into();
     obi_req.round_slot = slot;
-    assert!(c.apply_tiered_quant_sizing(&mut obi_req, "fv_dislocation_5m_maker", 100, true, t_now));
+    assert!(c.apply_tiered_quant_sizing(&mut obi_req, "reversion_fade_5m_maker", 100, true, t_now));
     assert!(
         obi_req.size < dec!(10),
         "severe ask-wall OBI must cap Kelly upside and throttle size below 10, got {}",

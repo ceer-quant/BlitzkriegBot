@@ -1018,7 +1018,7 @@ mod auto_route_tests {
     }
 
     #[test]
-    fn preview_auto_route_targets_matches_applied_targets_and_excludes_fv_dislocation() {
+    fn preview_auto_route_targets_matches_applied_targets_across_regimes() {
         let cfg = CoreConfig {
             dry_seed_balance: dec!(1000),
             engine_enabled: true,
@@ -1030,13 +1030,13 @@ mod auto_route_tests {
             let engine = core.engine.as_mut().expect("engine installed");
             for name in [
                 "calm_agree_5m_maker",
-                "calm_drift_5m_maker",
-                "fv_dislocation_5m_maker",
                 "elevated_mom_5m_maker",
                 "reversion_fade_5m_maker",
                 "obi_pressure_5m_maker",
                 "twap_disloc_5m_taker",
                 "pair_tight_5m_maker",
+                "passive_market_maker",
+                "unmanaged_custom_lab",
             ] {
                 engine
                     .register_user_strategy(Box::new(DummyStrategy { name }), "test".to_string())
@@ -1048,17 +1048,12 @@ mod auto_route_tests {
         let preview_normal = core.preview_auto_route_targets(t0);
         let applied_normal = core.apply_auto_strategy_routing("test", t0);
         assert_eq!(preview_normal, applied_normal.target_strategies);
-        assert!(!preview_normal.contains(&"fv_dislocation_5m_maker".to_string()));
-        assert!(!preview_normal.contains(&"calm_drift_5m_maker".to_string()));
+        assert!(!preview_normal.contains(&"passive_market_maker".to_string()));
+        assert!(!preview_normal.contains(&"unmanaged_custom_lab".to_string()));
         assert!(preview_normal.contains(&"calm_agree_5m_maker".to_string()));
         assert!(preview_normal.contains(&"reversion_fade_5m_maker".to_string()));
-        assert!(
-            !core
-                .enabled_strategy_names()
-                .contains(&"fv_dislocation_5m_maker".to_string())
-        );
 
-        // Elevated regime (+1.2% 1m surge): preview must still match applied targets and exclude fv_dislocation.
+        // Elevated regime (+1.2% 1m surge): preview must still match applied targets.
         core.spot_panic_guard.on_spot("BTC", dec!(60000), t0);
         core.spot_panic_guard
             .on_spot("BTC", dec!(60720), t0 + 5_000);
@@ -1066,13 +1061,8 @@ mod auto_route_tests {
         let preview_elev = core.preview_auto_route_targets(t0 + 5_000);
         let applied_elev = core.apply_auto_strategy_routing("test", t0 + 5_000);
         assert_eq!(preview_elev, applied_elev.target_strategies);
-        assert!(!preview_elev.contains(&"fv_dislocation_5m_maker".to_string()));
+        assert!(!preview_elev.contains(&"passive_market_maker".to_string()));
         assert!(preview_elev.contains(&"elevated_mom_5m_maker".to_string()));
-        assert!(
-            !core
-                .enabled_strategy_names()
-                .contains(&"fv_dislocation_5m_maker".to_string())
-        );
     }
 
     #[test]

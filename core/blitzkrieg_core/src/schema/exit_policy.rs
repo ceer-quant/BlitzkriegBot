@@ -138,7 +138,7 @@ pub struct SetExitParams {
     /// 止损需现货翻转（出厂 false）。
     #[serde(default)]
     pub stop_require_spot_flip: Option<bool>,
-    /// 用对冲来止损（出厂 false）：退出时对比直接卖单与买对手腿锁 $1 结算，择优路由。
+    /// 用对冲来止损（出厂 true）：退出时对比直接卖单与买对手腿锁 $1 结算，择优路由。
     #[serde(default)]
     pub hedge_exit_enabled: Option<bool>,
     /// 一键还原出厂默认：为 true 时以 `ExitConfig::default()` 覆盖全部退出参数。

@@ -405,7 +405,7 @@ mod tests {
             StrategyCategory::Directional
         );
         assert_eq!(
-            StrategyCategory::classify("fv_dislocation_5m_maker"),
+            StrategyCategory::classify("reversion_fade_5m_maker"),
             StrategyCategory::Directional
         );
         assert_eq!(
