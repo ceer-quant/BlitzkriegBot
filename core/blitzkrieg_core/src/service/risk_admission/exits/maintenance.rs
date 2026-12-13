@@ -491,7 +491,7 @@ impl Core {
                     || active_tokens.contains(tok.as_str())
             });
         }
-        if self.thesis_wick_warned_at.len() > 64 {
+        if self.thesis_wick_warned_at.len() > 64 || self.hedge_exit_maker_cooldown_ms.len() > 64 {
             let open_ids: std::collections::HashSet<&str> = self
                 .positions
                 .open_positions()
@@ -499,6 +499,8 @@ impl Core {
                 .map(|p| p.id.as_str())
                 .collect();
             self.thesis_wick_warned_at
+                .retain(|pid, _| open_ids.contains(pid.as_str()));
+            self.hedge_exit_maker_cooldown_ms
                 .retain(|pid, _| open_ids.contains(pid.as_str()));
         }
         // Flush the market-data archive at most once a second, so a reader of the
@@ -1510,6 +1512,15 @@ impl Core {
                 ) else {
                     continue;
                 };
+                // Protect hold-to-settlement strategies (e.g. `calm_*` high-prob
+                // favorites) from `OverpricedTakeProfit` taker crumb-cutting
+                // (+$0.27..+$0.49) while still carrying full tail stop-loss risk;
+                // their holder ladder already governs `ceiling_tp_price`.
+                if holds_settlement(pos)
+                    && sig.kind == crate::fair_value::EvExitKind::OverpricedTakeProfit
+                {
+                    continue;
+                }
                 // Protect hold-to-settlement strategies from uncalibrated
                 // mid-round FairValueSalvage taker fire-sales until online FV
                 // calibration has observed at least 20 verified settlements.

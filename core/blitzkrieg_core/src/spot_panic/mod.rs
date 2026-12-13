@@ -675,21 +675,25 @@ impl SpotPanicGuard {
     }
 
     /// Canonical asset-agnostic strategy pool routed by regime:
-    /// - 10 canonical 5m tail-harvesting Makers (3 Calm / 4 Elevated / 3 Panic)
-    /// - 3 orthogonal mid-round alpha strategies (`reversion_fade_5m_maker`,
-    ///   `obi_pressure_5m_maker`, `twap_disloc_5m_taker`)
+    /// - 9 canonical 5m tail-harvesting Makers (2 Calm / 4 Elevated / 3 Panic)
+    /// - 7 orthogonal mid-round alpha strategies (`reversion_fade_5m_maker`,
+    ///   `obi_pressure_5m_maker`, `twap_disloc_5m_taker`, `btc_lead_lag_5m_taker`,
+    ///   `vol_squeeze_5m_maker`, `beta_diverge_5m_maker`, `depth_vacuum_5m_taker`)
     /// - 3 canonical directionless pair-discount merge collectors (`pair_*_5m_maker`)
     pub fn eligible_pool_for_regime(&self) -> Vec<&'static str> {
         match self.level() {
             SpotPanicLevel::Normal => vec![
-                // 3 canonical Calm makers
+                // 2 canonical Calm makers
                 "calm_agree_5m_maker",
                 "calm_dual_5m_maker",
-                "calm_snr_5m_maker",
-                // 3 orthogonal mid-round alpha strategies
+                // 7 orthogonal mid-round alpha strategies
                 "reversion_fade_5m_maker",
                 "obi_pressure_5m_maker",
                 "twap_disloc_5m_taker",
+                "btc_lead_lag_5m_taker",
+                "vol_squeeze_5m_maker",
+                "beta_diverge_5m_maker",
+                "depth_vacuum_5m_taker",
                 // 3 canonical Pair-Discount merge collectors
                 "pair_tight_5m_maker",
                 "pair_mid_5m_maker",
@@ -701,10 +705,14 @@ impl SpotPanicGuard {
                 "elevated_mom_5m_maker",
                 "elevated_agree_5m_maker",
                 "elevated_snr_5m_maker",
-                // 3 orthogonal mid-round alpha strategies
+                // 7 orthogonal mid-round alpha strategies
                 "reversion_fade_5m_maker",
                 "obi_pressure_5m_maker",
                 "twap_disloc_5m_taker",
+                "btc_lead_lag_5m_taker",
+                "vol_squeeze_5m_maker",
+                "beta_diverge_5m_maker",
+                "depth_vacuum_5m_taker",
                 // 3 canonical Pair-Discount merge collectors
                 "pair_tight_5m_maker",
                 "pair_mid_5m_maker",
@@ -728,10 +736,9 @@ impl SpotPanicGuard {
     /// Full universe of canonical strategies managed by automatic regime routing.
     pub fn managed_strategies(&self) -> &'static [&'static str] {
         &[
-            // 3 canonical Calm makers
+            // 2 canonical Calm makers
             "calm_agree_5m_maker",
             "calm_dual_5m_maker",
-            "calm_snr_5m_maker",
             // 4 canonical Elevated makers
             "elevated_dual_5m_maker",
             "elevated_mom_5m_maker",
@@ -741,10 +748,14 @@ impl SpotPanicGuard {
             "panic_crush_5m_maker",
             "panic_dual_5m_maker",
             "panic_mom_5m_maker",
-            // 3 orthogonal mid-round alpha strategies
+            // 7 orthogonal mid-round alpha strategies
             "reversion_fade_5m_maker",
             "obi_pressure_5m_maker",
             "twap_disloc_5m_taker",
+            "btc_lead_lag_5m_taker",
+            "vol_squeeze_5m_maker",
+            "beta_diverge_5m_maker",
+            "depth_vacuum_5m_taker",
             // 1 deep-water passive market maker
             "passive_market_maker",
             // 3 canonical Pair-Discount merge collectors
@@ -921,7 +932,7 @@ impl SpotPanicGuard {
 
     /// Live Smart Routing pool combining macro `SpotPanicLevel` with calibrated
     /// directional selection: keeps high-frequency positive-EV directional makers
-    /// (`calm_agree`, `calm_dual`, `calm_snr`) and orthogonal mid-round alphas
+    /// (`calm_agree`, `calm_dual`) and orthogonal mid-round alphas
     /// active in `Normal`, while gating `panic_*` makers strictly to `Panic`
     /// macro or micro-vol stress tiers.
     pub fn smart_route_target_pool(&self, now_ms: i64) -> Vec<&'static str> {
