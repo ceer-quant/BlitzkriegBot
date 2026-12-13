@@ -282,6 +282,9 @@ impl Core {
                 .set_async_persist(std::sync::Arc::clone(&worker));
             self.async_persist = Some(worker);
         }
+        if let Some(ledger) = self.intent_ledger.as_mut() {
+            ledger.enable_async_writes();
+        }
     }
 
     /// Write the intent audit's pending repeat summary line, if any, so a
@@ -295,6 +298,9 @@ impl Core {
     pub fn flush_persistence(&self) {
         if let Some(worker) = self.async_persist.as_ref() {
             worker.flush();
+        }
+        if let Some(ledger) = self.intent_ledger.as_ref() {
+            ledger.flush();
         }
     }
 

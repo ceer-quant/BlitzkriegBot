@@ -344,6 +344,14 @@ impl<'a> StrategyCtx<'a> {
 pub trait EngineStrategy: Send + Sync {
     fn name(&self) -> &str;
 
+    /// Whether this strategy runs inside an interpreted/scripted runtime (such
+    /// as the Lua sandbox) where per-tick marshaling carries non-trivial CPU
+    /// overhead. When `true`, disabled instances skip hot-path `on_book`,
+    /// `on_spot`, and `on_kline` fan-out and are re-hydrated on enable.
+    fn is_scripted(&self) -> bool {
+        false
+    }
+
     /// Observe a book / top-of-book update (own trend/price state).
     fn on_book(&mut self, token_id: &str, snap: &OrderbookSnapshot, now_ms: i64);
 

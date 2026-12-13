@@ -119,7 +119,7 @@ impl IntentState {
 }
 
 /// One intent identity: the `uq_intent` key from the #185 contract.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct IntentKey {
     pub account_id: String,
     pub strategy: String,
@@ -180,19 +180,220 @@ pub enum IntentClaim {
     Existing(IntentState),
 }
 
+enum IntentWriteOp {
+    Claim {
+        key: IntentKey,
+        now_ms: i64,
+    },
+    RecordOrdered {
+        key: IntentKey,
+        order_id: String,
+        status: String,
+        rejection: Option<(String, String)>,
+        now_ms: i64,
+    },
+    MarkConsumed {
+        key: IntentKey,
+        now_ms: i64,
+    },
+    Release {
+        key: IntentKey,
+        now_ms: i64,
+    },
+    Flush(std::sync::mpsc::SyncSender<()>),
+}
+
+struct IntentMemCache {
+    entries: std::collections::HashMap<IntentKey, (IntentState, i64)>,
+    oldest_created_ms: i64,
+}
+
+impl IntentMemCache {
+    fn new() -> Self {
+        Self {
+            entries: std::collections::HashMap::new(),
+            oldest_created_ms: i64::MAX,
+        }
+    }
+
+    fn prune(&mut self, now_ms: i64) {
+        let cutoff = now_ms.saturating_sub(INTENT_RETENTION_MS);
+        if self.oldest_created_ms < cutoff {
+            self.entries.retain(|_, (_, ts)| *ts >= cutoff);
+            self.oldest_created_ms = self
+                .entries
+                .values()
+                .map(|(_, ts)| *ts)
+                .min()
+                .unwrap_or(i64::MAX);
+        }
+        let max_rows = INTENT_MAX_ROWS as usize;
+        if self.entries.len() > max_rows {
+            let excess = self.entries.len() - max_rows;
+            let mut by_age: Vec<(i64, IntentKey)> = self
+                .entries
+                .iter()
+                .map(|(k, (_, ts))| (*ts, k.clone()))
+                .collect();
+            by_age.sort_by_key(|(ts, _)| *ts);
+            for (_, k) in by_age.into_iter().take(excess) {
+                self.entries.remove(&k);
+            }
+            self.oldest_created_ms = self
+                .entries
+                .values()
+                .map(|(_, ts)| *ts)
+                .min()
+                .unwrap_or(i64::MAX);
+        }
+    }
+}
+
+struct IntentAsyncState {
+    cache: std::sync::Mutex<IntentMemCache>,
+    tx: std::sync::mpsc::Sender<IntentWriteOp>,
+}
+
 /// The durable intent ledger over one SQLite connection.
 #[derive(Clone)]
 pub struct IntentLedger {
     db: Database,
+    async_state: Option<std::sync::Arc<IntentAsyncState>>,
 }
 
 impl IntentLedger {
     pub fn new(db: Database) -> Self {
-        Self { db }
+        Self {
+            db,
+            async_state: None,
+        }
     }
 
     pub fn database(&self) -> &Database {
         &self.db
+    }
+
+    /// Enable off-lock in-memory deduplication backed by a dedicated
+    /// background SQLite writer thread (`bk-intent-db`). Loads existing rows
+    /// from SQLite first so crash-recovered intents stay deduplicated, then
+    /// serves `claim` / `record_ordered` / `mark_consumed` / `release` from
+    /// memory while asynchronously persisting to SQLite.
+    pub fn enable_async_writes(&mut self) {
+        if self.async_state.is_some() {
+            return;
+        }
+        let mut cache = IntentMemCache::new();
+        if let Ok(rows) = self.load_all_rows() {
+            for (k, state, created_at_ms) in rows {
+                if created_at_ms < cache.oldest_created_ms {
+                    cache.oldest_created_ms = created_at_ms;
+                }
+                cache.entries.insert(k, (state, created_at_ms));
+            }
+        }
+        let (tx, rx) = std::sync::mpsc::channel::<IntentWriteOp>();
+        let db = self.db.clone();
+        let _ = std::thread::Builder::new()
+            .name("bk-intent-db".into())
+            .spawn(move || {
+                while let Ok(op) = rx.recv() {
+                    match op {
+                        IntentWriteOp::Claim { key, now_ms } => {
+                            if let Err(e) = claim_sync(&db, &key, now_ms) {
+                                tracing::warn!(error = %e, "async intent claim write failed");
+                            }
+                        }
+                        IntentWriteOp::RecordOrdered {
+                            key,
+                            order_id,
+                            status,
+                            rejection,
+                            now_ms,
+                        } => {
+                            let rej = rejection.as_ref().map(|(c, m)| (c.as_str(), m.as_str()));
+                            if let Err(e) =
+                                record_ordered_sync(&db, &key, &order_id, &status, rej, now_ms)
+                            {
+                                tracing::warn!(
+                                    error = %e,
+                                    "async intent record_ordered write failed"
+                                );
+                            }
+                        }
+                        IntentWriteOp::MarkConsumed { key, now_ms } => {
+                            if let Err(e) = mark_consumed_sync(&db, &key, now_ms) {
+                                tracing::warn!(
+                                    error = %e,
+                                    "async intent mark_consumed write failed"
+                                );
+                            }
+                        }
+                        IntentWriteOp::Release { key, now_ms } => {
+                            if let Err(e) = release_sync(&db, &key, now_ms) {
+                                tracing::warn!(error = %e, "async intent release write failed");
+                            }
+                        }
+                        IntentWriteOp::Flush(ack) => {
+                            let _ = ack.send(());
+                        }
+                    }
+                }
+            });
+        self.async_state = Some(std::sync::Arc::new(IntentAsyncState {
+            cache: std::sync::Mutex::new(cache),
+            tx,
+        }));
+    }
+
+    /// Block until all queued background SQLite intent writes have landed.
+    pub fn flush(&self) {
+        if let Some(st) = self.async_state.as_ref() {
+            let (tx, rx) = std::sync::mpsc::sync_channel(1);
+            if st.tx.send(IntentWriteOp::Flush(tx)).is_ok() {
+                let _ = rx.recv();
+            }
+        }
+    }
+
+    fn load_all_rows(&self) -> Result<Vec<(IntentKey, IntentState, i64)>, String> {
+        self.db.with_connection(|conn| {
+            let mut stmt = conn
+                .prepare_cached(
+                    "SELECT account_id, strategy, condition_id, round_slot, direction, \
+                     state, order_id, order_status, reject_code, reject_message, created_at_ms \
+                     FROM order_intents",
+                )
+                .map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map([], |r| {
+                    Ok((
+                        IntentKey {
+                            account_id: r.get(0)?,
+                            strategy: r.get(1)?,
+                            condition_id: r.get(2)?,
+                            round_slot: r.get(3)?,
+                            direction: r.get(4)?,
+                        },
+                        r.get::<_, String>(5)?,
+                        r.get::<_, Option<String>>(6)?,
+                        r.get::<_, Option<String>>(7)?,
+                        r.get::<_, Option<String>>(8)?,
+                        r.get::<_, Option<String>>(9)?,
+                        r.get::<_, i64>(10)?,
+                    ))
+                })
+                .map_err(|e| e.to_string())?;
+            let mut out = Vec::new();
+            for row in rows {
+                let (key, state, order_id, order_status, code, message, created_at_ms) =
+                    row.map_err(|e| e.to_string())?;
+                if let Some(parsed) = parse_row_state(&state, order_id, order_status, code, message)
+                {
+                    out.push((key, parsed, created_at_ms));
+                }
+            }
+            Ok(out)
+        })
     }
 
     /// Claim the intent, pruning the table to its bounds in the same
@@ -209,88 +410,34 @@ impl IntentLedger {
     /// silent default). The caller decides the posture; the placement path
     /// refuses the entry.
     pub fn claim(&self, key: &IntentKey, now_ms: i64) -> Result<IntentClaim, String> {
-        self.db
-            .with_connection(|conn| -> Result<IntentClaim, String> {
-                let tx = conn
-                    .unchecked_transaction()
-                    .map_err(|e| format!("intent claim: begin failed: {e}"))?;
-                let inserted = tx
-                    .execute_cached(
-                        "INSERT OR IGNORE INTO order_intents \
-                         (account_id, strategy, condition_id, round_slot, direction, \
-                          state, order_id, reject_code, reject_message, order_status, \
-                          created_at_ms, updated_at_ms) \
-                         VALUES (?1, ?2, ?3, ?4, ?5, 'reserved', NULL, NULL, NULL, NULL, ?6, ?6)",
-                        params![
-                            key.account_id,
-                            key.strategy,
-                            key.condition_id,
-                            key.round_slot,
-                            key.direction,
-                            now_ms,
-                        ],
-                    )
-                    .map_err(|e| format!("intent claim: insert failed: {e}"))?;
-                let outcome = if inserted == 1 {
-                    IntentClaim::Claimed
-                } else {
-                    let state = read_state(&tx, key)
-                        .map_err(|e| format!("intent claim: read failed: {e}"))?
-                        .ok_or_else(|| {
-                            // The insert was ignored, so a row MUST exist: a
-                            // vanished row would mean the unique key is not the
-                            // one we read (or a concurrent DELETE). Say so
-                            // instead of calling it free.
-                            "intent claim: insert ignored but no row found — refusing to \
-                             treat the intent as unclaimed"
-                                .to_string()
-                        })?;
-                    match state {
-                        // A released/superseded claim carries NO outcome, so
-                        // the intent is claimable again — the same transaction
-                        // re-arms the row (the unique key never leaves, so a
-                        // concurrent duplicate still loses the race below).
-                        IntentState::Consumed | IntentState::Abandoned => {
-                            let n = tx
-                                .execute_cached(
-                                    "UPDATE order_intents SET state = 'reserved', order_id = NULL, \
-                                     reject_code = NULL, reject_message = NULL, order_status = NULL, \
-                                     created_at_ms = ?6, updated_at_ms = ?6 \
-                                     WHERE account_id = ?1 AND strategy = ?2 AND condition_id = ?3 \
-                                       AND round_slot = ?4 AND direction = ?5 \
-                                       AND state IN ('consumed', 'abandoned')",
-                                    params![
-                                        key.account_id,
-                                        key.strategy,
-                                        key.condition_id,
-                                        key.round_slot,
-                                        key.direction,
-                                        now_ms,
-                                    ],
-                                )
-                                .map_err(|e| format!("intent claim: re-arm failed: {e}"))?;
-                            if n == 1 {
-                                IntentClaim::Claimed
-                            } else {
-                                // Another caller re-armed or recorded it
-                                // between our read and this update (a race the
-                                // single connection makes unlikely, but the
-                                // answer must stay honest): report the row as
-                                // it stands now.
-                                let now = read_state(&tx, key)
-                                    .map_err(|e| format!("intent claim: read failed: {e}"))?
-                                    .unwrap_or(IntentState::Reserved);
-                                IntentClaim::Existing(now)
-                            }
-                        }
-                        other => IntentClaim::Existing(other),
+        if let Some(st) = self.async_state.as_ref() {
+            let mut cache = st
+                .cache
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let outcome = match cache.entries.get(key) {
+                None | Some((IntentState::Consumed | IntentState::Abandoned, _)) => {
+                    cache
+                        .entries
+                        .insert(key.clone(), (IntentState::Reserved, now_ms));
+                    if now_ms < cache.oldest_created_ms {
+                        cache.oldest_created_ms = now_ms;
                     }
-                };
-                prune(&tx, now_ms)?;
-                tx.commit()
-                    .map_err(|e| format!("intent claim: commit failed: {e}"))?;
-                Ok(outcome)
-            })
+                    IntentClaim::Claimed
+                }
+                Some((existing, _)) => IntentClaim::Existing(existing.clone()),
+            };
+            cache.prune(now_ms);
+            drop(cache);
+            if outcome == IntentClaim::Claimed {
+                let _ = st.tx.send(IntentWriteOp::Claim {
+                    key: key.clone(),
+                    now_ms,
+                });
+            }
+            return Ok(outcome);
+        }
+        claim_sync(&self.db, key, now_ms)
     }
 
     /// Record the first submit's real result: the order it placed, plus the
@@ -305,45 +452,41 @@ impl IntentLedger {
         rejection: Option<(&str, &str)>,
         now_ms: i64,
     ) -> Result<(), String> {
-        let (reject_code, reject_message) = match rejection {
-            Some((c, m)) => (Some(c), Some(m)),
-            None => (None, None),
-        };
-        self.db.with_connection(|conn| {
-            let n = conn
-                .execute_cached(
-                    "UPDATE order_intents SET state = 'ordered', order_id = ?6, \
-                         order_status = ?7, reject_code = ?8, reject_message = ?9, \
-                         updated_at_ms = ?10 \
-                         WHERE account_id = ?1 AND strategy = ?2 AND condition_id = ?3 \
-                           AND round_slot = ?4 AND direction = ?5 AND state = 'reserved'",
-                    params![
-                        key.account_id,
-                        key.strategy,
-                        key.condition_id,
-                        key.round_slot,
-                        key.direction,
-                        order_id,
-                        status,
-                        reject_code,
-                        reject_message,
-                        now_ms,
-                    ],
-                )
-                .map_err(|e| format!("intent record_ordered: {e}"))?;
-            if n != 1 {
-                // The row is not 'reserved': either it was already
-                // recorded (a re-entrant call) or it was never claimed. The
-                // first is harmless; the second means the caller skipped
-                // the claim — say so, do not pretend.
-                let state = read_state(conn, key).map_err(|e| e.to_string())?;
-                return Err(format!(
-                    "intent record_ordered: no reserved row to update (state: {state:?}) — \
+        if let Some(st) = self.async_state.as_ref() {
+            let mut cache = st
+                .cache
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            match cache.entries.get_mut(key) {
+                Some((state @ IntentState::Reserved, _)) => {
+                    *state = IntentState::Ordered {
+                        order_id: order_id.to_string(),
+                        status: status.to_string(),
+                        rejection: rejection.map(|(c, m)| IntentRejection {
+                            code: c.to_string(),
+                            message: m.to_string(),
+                        }),
+                    };
+                }
+                other => {
+                    let st_opt = other.map(|(s, _)| s.clone());
+                    return Err(format!(
+                        "intent record_ordered: no reserved row to update (state: {st_opt:?}) — \
                          the claim was not taken"
-                ));
+                    ));
+                }
             }
-            Ok(())
-        })
+            drop(cache);
+            let _ = st.tx.send(IntentWriteOp::RecordOrdered {
+                key: key.clone(),
+                order_id: order_id.to_string(),
+                status: status.to_string(),
+                rejection: rejection.map(|(c, m)| (c.to_string(), m.to_string())),
+                now_ms,
+            });
+            return Ok(());
+        }
+        record_ordered_sync(&self.db, key, order_id, status, rejection, now_ms)
     }
 
     /// Mark a claim SUPERSEDED: the order it recorded was retired by the #848
@@ -351,23 +494,22 @@ impl IntentLedger {
     /// consumed; a `refused` row stays (the refusal is still the first result
     /// of that intent until a new claim supersedes it).
     pub fn mark_consumed(&self, key: &IntentKey, now_ms: i64) -> Result<(), String> {
-        self.db.with_connection(|conn| {
-            conn.execute_cached(
-                "UPDATE order_intents SET state = 'consumed', updated_at_ms = ?6 \
-                 WHERE account_id = ?1 AND strategy = ?2 AND condition_id = ?3 \
-                   AND round_slot = ?4 AND direction = ?5 AND state = 'ordered'",
-                params![
-                    key.account_id,
-                    key.strategy,
-                    key.condition_id,
-                    key.round_slot,
-                    key.direction,
-                    now_ms,
-                ],
-            )
-            .map_err(|e| format!("intent mark_consumed: {e}"))?;
-            Ok(())
-        })
+        if let Some(st) = self.async_state.as_ref() {
+            let mut cache = st
+                .cache
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Some((state @ IntentState::Ordered { .. }, _)) = cache.entries.get_mut(key) {
+                *state = IntentState::Consumed;
+            }
+            drop(cache);
+            let _ = st.tx.send(IntentWriteOp::MarkConsumed {
+                key: key.clone(),
+                now_ms,
+            });
+            return Ok(());
+        }
+        mark_consumed_sync(&self.db, key, now_ms)
     }
 
     /// Release a claim that produced no outcome (the submit never reached the
@@ -377,27 +519,33 @@ impl IntentLedger {
     /// Only a `reserved` row is released: an `ordered`/`refused` row is the
     /// first result and must stay replayable.
     pub fn release(&self, key: &IntentKey, now_ms: i64) -> Result<(), String> {
-        self.db.with_connection(|conn| {
-            conn.execute_cached(
-                "UPDATE order_intents SET state = 'abandoned', updated_at_ms = ?6 \
-                 WHERE account_id = ?1 AND strategy = ?2 AND condition_id = ?3 \
-                   AND round_slot = ?4 AND direction = ?5 AND state = 'reserved'",
-                params![
-                    key.account_id,
-                    key.strategy,
-                    key.condition_id,
-                    key.round_slot,
-                    key.direction,
-                    now_ms,
-                ],
-            )
-            .map_err(|e| format!("intent release: {e}"))?;
-            Ok(())
-        })
+        if let Some(st) = self.async_state.as_ref() {
+            let mut cache = st
+                .cache
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Some((state @ IntentState::Reserved, _)) = cache.entries.get_mut(key) {
+                *state = IntentState::Abandoned;
+            }
+            drop(cache);
+            let _ = st.tx.send(IntentWriteOp::Release {
+                key: key.clone(),
+                now_ms,
+            });
+            return Ok(());
+        }
+        release_sync(&self.db, key, now_ms)
     }
 
     /// Read one intent's state (`None` = never claimed, or pruned away).
     pub fn state(&self, key: &IntentKey) -> Result<Option<IntentState>, String> {
+        if let Some(st) = self.async_state.as_ref() {
+            let cache = st
+                .cache
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            return Ok(cache.entries.get(key).map(|(s, _)| s.clone()));
+        }
         self.db
             .with_connection(|conn| read_state(conn, key).map_err(|e| e.to_string()))
     }
@@ -413,10 +561,202 @@ impl IntentLedger {
     /// keeps flagging — an API written for the linter, not for the code.
     #[allow(clippy::len_without_is_empty)]
     pub fn len(&self) -> Result<i64, String> {
+        if let Some(st) = self.async_state.as_ref() {
+            let cache = st
+                .cache
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            return Ok(cache.entries.len() as i64);
+        }
         self.db.with_connection(|conn| {
             conn.query_row("SELECT COUNT(*) FROM order_intents", [], |r| r.get(0))
                 .map_err(|e| e.to_string())
         })
+    }
+}
+
+fn claim_sync(db: &Database, key: &IntentKey, now_ms: i64) -> Result<IntentClaim, String> {
+    db.with_connection(|conn| -> Result<IntentClaim, String> {
+        let tx = conn
+            .unchecked_transaction()
+            .map_err(|e| format!("intent claim: begin failed: {e}"))?;
+        let inserted = tx
+            .execute_cached(
+                "INSERT OR IGNORE INTO order_intents \
+                 (account_id, strategy, condition_id, round_slot, direction, \
+                  state, order_id, reject_code, reject_message, order_status, \
+                  created_at_ms, updated_at_ms) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, 'reserved', NULL, NULL, NULL, NULL, ?6, ?6)",
+                params![
+                    key.account_id,
+                    key.strategy,
+                    key.condition_id,
+                    key.round_slot,
+                    key.direction,
+                    now_ms,
+                ],
+            )
+            .map_err(|e| format!("intent claim: insert failed: {e}"))?;
+        let outcome = if inserted == 1 {
+            IntentClaim::Claimed
+        } else {
+            let state = read_state(&tx, key)
+                .map_err(|e| format!("intent claim: read failed: {e}"))?
+                .ok_or_else(|| {
+                    "intent claim: insert ignored but no row found — refusing to \
+                     treat the intent as unclaimed"
+                        .to_string()
+                })?;
+            match state {
+                IntentState::Consumed | IntentState::Abandoned => {
+                    let n = tx
+                        .execute_cached(
+                            "UPDATE order_intents SET state = 'reserved', order_id = NULL, \
+                             reject_code = NULL, reject_message = NULL, order_status = NULL, \
+                             created_at_ms = ?6, updated_at_ms = ?6 \
+                             WHERE account_id = ?1 AND strategy = ?2 AND condition_id = ?3 \
+                               AND round_slot = ?4 AND direction = ?5 \
+                               AND state IN ('consumed', 'abandoned')",
+                            params![
+                                key.account_id,
+                                key.strategy,
+                                key.condition_id,
+                                key.round_slot,
+                                key.direction,
+                                now_ms,
+                            ],
+                        )
+                        .map_err(|e| format!("intent claim: re-arm failed: {e}"))?;
+                    if n == 1 {
+                        IntentClaim::Claimed
+                    } else {
+                        let now = read_state(&tx, key)
+                            .map_err(|e| format!("intent claim: read failed: {e}"))?
+                            .unwrap_or(IntentState::Reserved);
+                        IntentClaim::Existing(now)
+                    }
+                }
+                other => IntentClaim::Existing(other),
+            }
+        };
+        prune(&tx, now_ms)?;
+        tx.commit()
+            .map_err(|e| format!("intent claim: commit failed: {e}"))?;
+        Ok(outcome)
+    })
+}
+
+fn record_ordered_sync(
+    db: &Database,
+    key: &IntentKey,
+    order_id: &str,
+    status: &str,
+    rejection: Option<(&str, &str)>,
+    now_ms: i64,
+) -> Result<(), String> {
+    let (reject_code, reject_message) = match rejection {
+        Some((c, m)) => (Some(c), Some(m)),
+        None => (None, None),
+    };
+    db.with_connection(|conn| {
+        let n = conn
+            .execute_cached(
+                "UPDATE order_intents SET state = 'ordered', order_id = ?6, \
+                     order_status = ?7, reject_code = ?8, reject_message = ?9, \
+                     updated_at_ms = ?10 \
+                     WHERE account_id = ?1 AND strategy = ?2 AND condition_id = ?3 \
+                       AND round_slot = ?4 AND direction = ?5 AND state = 'reserved'",
+                params![
+                    key.account_id,
+                    key.strategy,
+                    key.condition_id,
+                    key.round_slot,
+                    key.direction,
+                    order_id,
+                    status,
+                    reject_code,
+                    reject_message,
+                    now_ms,
+                ],
+            )
+            .map_err(|e| format!("intent record_ordered: {e}"))?;
+        if n != 1 {
+            let state = read_state(conn, key).map_err(|e| e.to_string())?;
+            return Err(format!(
+                "intent record_ordered: no reserved row to update (state: {state:?}) — \
+                     the claim was not taken"
+            ));
+        }
+        Ok(())
+    })
+}
+
+fn mark_consumed_sync(db: &Database, key: &IntentKey, now_ms: i64) -> Result<(), String> {
+    db.with_connection(|conn| {
+        conn.execute_cached(
+            "UPDATE order_intents SET state = 'consumed', updated_at_ms = ?6 \
+             WHERE account_id = ?1 AND strategy = ?2 AND condition_id = ?3 \
+               AND round_slot = ?4 AND direction = ?5 AND state = 'ordered'",
+            params![
+                key.account_id,
+                key.strategy,
+                key.condition_id,
+                key.round_slot,
+                key.direction,
+                now_ms,
+            ],
+        )
+        .map_err(|e| format!("intent mark_consumed: {e}"))?;
+        Ok(())
+    })
+}
+
+fn release_sync(db: &Database, key: &IntentKey, now_ms: i64) -> Result<(), String> {
+    db.with_connection(|conn| {
+        conn.execute_cached(
+            "UPDATE order_intents SET state = 'abandoned', updated_at_ms = ?6 \
+             WHERE account_id = ?1 AND strategy = ?2 AND condition_id = ?3 \
+               AND round_slot = ?4 AND direction = ?5 AND state = 'reserved'",
+            params![
+                key.account_id,
+                key.strategy,
+                key.condition_id,
+                key.round_slot,
+                key.direction,
+                now_ms,
+            ],
+        )
+        .map_err(|e| format!("intent release: {e}"))?;
+        Ok(())
+    })
+}
+
+fn parse_row_state(
+    state: &str,
+    order_id: Option<String>,
+    order_status: Option<String>,
+    code: Option<String>,
+    message: Option<String>,
+) -> Option<IntentState> {
+    match state {
+        "reserved" => Some(IntentState::Reserved),
+        "ordered" => Some(IntentState::Ordered {
+            order_id: order_id?,
+            status: order_status.unwrap_or_else(|| "Pending".to_string()),
+            rejection: match (code, message) {
+                (Some(code), Some(message)) => Some(IntentRejection { code, message }),
+                _ => None,
+            },
+        }),
+        "consumed" => Some(IntentState::Consumed),
+        "abandoned" => Some(IntentState::Abandoned),
+        other => {
+            tracing::error!(
+                state = other,
+                "intent ledger holds an unknown state — treating the intent as still claimed"
+            );
+            Some(IntentState::Reserved)
+        }
     }
 }
 
@@ -671,5 +1011,71 @@ mod tests {
         let mut newest = key();
         newest.round_slot += total - 1;
         assert_eq!(l.state(&newest).unwrap(), Some(IntentState::Reserved));
+    }
+
+    #[test]
+    fn async_writes_dedup_in_memory_and_persist_to_sqlite_on_flush() {
+        let (db, mut l) = ledger("async-persist");
+        // Pre-seed one row before enabling async mode to verify boot preload.
+        let mut pre = key();
+        pre.round_slot += 100;
+        assert_eq!(l.claim(&pre, 1_000).unwrap(), IntentClaim::Claimed);
+        l.record_ordered(&pre, "dry_pre", "Filled", None, 1_001)
+            .unwrap();
+
+        l.enable_async_writes();
+
+        // Pre-seeded intent stays deduplicated in memory.
+        assert_eq!(
+            l.claim(&pre, 1_002).unwrap(),
+            IntentClaim::Existing(IntentState::Ordered {
+                order_id: "dry_pre".into(),
+                status: "Filled".into(),
+                rejection: None,
+            })
+        );
+
+        // New intent lifecycle served from memory and persisted asynchronously.
+        let k = key();
+        assert_eq!(l.claim(&k, 2_000).unwrap(), IntentClaim::Claimed);
+        assert_eq!(
+            l.claim(&k, 2_001).unwrap(),
+            IntentClaim::Existing(IntentState::Reserved)
+        );
+        l.record_ordered(&k, "dry_async_1", "Filled", None, 2_002)
+            .unwrap();
+        assert_eq!(
+            l.claim(&k, 2_003).unwrap(),
+            IntentClaim::Existing(IntentState::Ordered {
+                order_id: "dry_async_1".into(),
+                status: "Filled".into(),
+                rejection: None,
+            })
+        );
+
+        // Second intent claimed then released -> re-claimable.
+        let mut k2 = key();
+        k2.direction = "down".into();
+        assert_eq!(l.claim(&k2, 2_010).unwrap(), IntentClaim::Claimed);
+        l.release(&k2, 2_011).unwrap();
+        assert_eq!(l.claim(&k2, 2_012).unwrap(), IntentClaim::Claimed);
+        l.record_ordered(&k2, "dry_async_2", "Live", None, 2_013)
+            .unwrap();
+        l.mark_consumed(&k2, 2_014).unwrap();
+
+        l.flush();
+
+        // Fresh synchronous IntentLedger over the same SQLite DB must see all durable states.
+        let fresh = IntentLedger::new(db.db().clone());
+        assert_eq!(
+            fresh.state(&k).unwrap(),
+            Some(IntentState::Ordered {
+                order_id: "dry_async_1".into(),
+                status: "Filled".into(),
+                rejection: None,
+            })
+        );
+        assert_eq!(fresh.state(&k2).unwrap(), Some(IntentState::Consumed));
+        assert_eq!(fresh.len().unwrap(), 3);
     }
 }

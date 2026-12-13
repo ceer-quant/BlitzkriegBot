@@ -641,7 +641,9 @@ impl Engine {
                 b.apply_snapshot(&bids, &asks, now_ms);
                 let snap = b.snapshot(&token_id);
                 for s in &mut self.strategies {
-                    s.strategy.on_book(&token_id, &snap, now_ms);
+                    if s.enabled || !s.strategy.is_scripted() {
+                        s.strategy.on_book(&token_id, &snap, now_ms);
+                    }
                 }
                 self.near_miss.on_book(&token_id, &snap, now_ms);
                 self.feed_klines(&token_id, &snap, now_ms);
@@ -670,7 +672,9 @@ impl Engine {
                 b.update_top(best_bid, best_ask, now_ms);
                 let snap = b.snapshot(&token_id);
                 for s in &mut self.strategies {
-                    s.strategy.on_book(&token_id, &snap, now_ms);
+                    if s.enabled || !s.strategy.is_scripted() {
+                        s.strategy.on_book(&token_id, &snap, now_ms);
+                    }
                 }
                 self.near_miss.on_book(&token_id, &snap, now_ms);
                 self.feed_klines(&token_id, &snap, now_ms);
@@ -714,7 +718,9 @@ impl Engine {
                 };
                 if should_wake {
                     for s in &mut self.strategies {
-                        s.strategy.on_spot(&asset, price, at);
+                        if s.enabled || !s.strategy.is_scripted() {
+                            s.strategy.on_spot(&asset, price, at);
+                        }
                     }
                 }
                 self.feed_kline_price(&asset, price, now_ms);
@@ -890,7 +896,9 @@ impl Engine {
                     {
                         if let Some(snap) = self.book_snapshot(&t) {
                             for s in &mut self.strategies {
-                                s.strategy.on_book(&t, &snap, now_ms);
+                                if s.enabled || !s.strategy.is_scripted() {
+                                    s.strategy.on_book(&t, &snap, now_ms);
+                                }
                             }
                         }
                     }
@@ -1182,7 +1190,9 @@ impl Engine {
                 for t in tokens {
                     if let Some(snap) = self.book_snapshot(&t) {
                         for s in &mut self.strategies {
-                            s.strategy.on_book(&t, &snap, now);
+                            if s.enabled || !s.strategy.is_scripted() {
+                                s.strategy.on_book(&t, &snap, now);
+                            }
                         }
                     }
                 }
@@ -1235,7 +1245,9 @@ impl Engine {
             b.apply_snapshot(bids, asks, now_ms);
             let snap = b.snapshot(token_id);
             for s in &mut self.strategies {
-                s.strategy.on_book(token_id, &snap, now_ms);
+                if s.enabled || !s.strategy.is_scripted() {
+                    s.strategy.on_book(token_id, &snap, now_ms);
+                }
             }
             self.near_miss.on_book(token_id, &snap, now_ms);
             self.feed_klines(token_id, &snap, now_ms);
@@ -1271,6 +1283,9 @@ impl Engine {
         }
         // §10.4: strategies see CLOSED bars only, in closure order.
         for s in &mut self.strategies {
+            if !s.enabled && s.strategy.is_scripted() {
+                continue;
+            }
             for bar in &closed {
                 s.strategy.on_kline(bar);
             }

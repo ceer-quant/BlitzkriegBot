@@ -700,6 +700,7 @@ pub async fn run(
             .expect("boot installs the cell")
             .clone(),
     );
+    concrete_host.enable_book_coalescing(config.performance.book_coalesce_ms);
 
     // P4: Rust-native feeds. Start the Chainlink 60s TWAP reference feed now
     // (symbols known at boot); the orderbook subscriptions are added when
@@ -1029,6 +1030,8 @@ pub async fn run(
             now_ms(),
         );
         let low_spec_mode = config.low_spec_mode;
+        let eval_min_interval_ms = config.performance.eval_min_interval_ms;
+        let pending_cancels_len = core.lock().await.pending_cancels_len();
         tokio::spawn(async move {
             // Maintenance is deadline-scheduled: a busy kernel keeps the plain
             // `tick_ms` cadence, a quiet one sleeps to its next clock deadline
@@ -1036,47 +1039,83 @@ pub async fn run(
             // every 10 ms for nothing.
             let tick = tick_ms.max(10);
             let mut next_housekeeping = tokio::time::Instant::now();
+            let mut last_eval_at: Option<tokio::time::Instant> = None;
             loop {
                 let run_housekeeping = tokio::select! {
                     _ = eval_notify.notified() => tokio::time::Instant::now() >= next_housekeeping,
                     _ = tokio::time::sleep_until(next_housekeeping) => true,
                 };
+                // Enforce minimum interval between non-urgent evaluations so
+                // bursty WebSocket ticks do not saturate CPU on 2H2G hosts.
+                // Pending venue cancels (Quote Fade / Stop Loss) bypass this
+                // throttle immediately.
+                if !run_housekeeping
+                    && eval_min_interval_ms > 0
+                    && pending_cancels_len.load(std::sync::atomic::Ordering::Acquire) == 0
+                    && let Some(prev) = last_eval_at
+                {
+                    let min_gap = std::time::Duration::from_millis(eval_min_interval_ms);
+                    let elapsed = prev.elapsed();
+                    if elapsed < min_gap {
+                        tokio::time::sleep(min_gap - elapsed).await;
+                    }
+                }
                 let now = now_ms();
                 watchdog.beat(now);
                 if run_housekeeping {
                     let tick_start = std::time::Instant::now();
-                    {
-                        let mut c = core.lock().await;
-                        if let Err(e) = c.tick(now) {
-                            tracing::warn!(error = %e, "core tick failed");
-                        }
+                    let core_tick = core.clone();
+                    let tick_res = tokio::task::spawn_blocking(move || {
+                        let mut c = core_tick.blocking_lock();
+                        let res = c.tick(now);
                         // Tell polled feeds how fresh the books must be;
                         // an unchanged tier is dropped by the feed.
                         c.publish_feed_poll_urgency(now);
+                        res
+                    })
+                    .await;
+                    match tick_res {
+                        Ok(Err(e)) => tracing::warn!(error = %e, "core tick failed"),
+                        Err(e) => tracing::warn!(error = %e, "core tick blocking task panicked"),
+                        Ok(Ok(())) => {}
                     }
                     tracing::debug!(
                         elapsed_ms = tick_start.elapsed().as_millis(),
-                        "maintenance tick housekeeping (lock released before placement)"
+                        "maintenance tick housekeeping (offloaded via spawn_blocking)"
                     );
                 }
                 let eval_start = std::time::Instant::now();
-                let mut c = core.lock().await;
-                if c.has_engine() {
-                    let n = c.engine_evaluate(now);
-                    if n > 0 {
-                        tracing::info!(placed = n, "engine placed entries");
+                let core_eval = core.clone();
+                let eval_out = tokio::task::spawn_blocking(move || {
+                    let mut c = core_eval.blocking_lock();
+                    let placed = if c.has_engine() {
+                        c.engine_evaluate(now)
+                    } else {
+                        0
+                    };
+                    // Re-arm under the same lock: after a pass, sleep per the
+                    // kernel's own deadline; after a data wake that left the
+                    // kernel busy, never sleep past one plain cadence step.
+                    let wake = c.next_live_maintenance_ms(now);
+                    let urgent_fast_path = c.spot_panic_guard.level()
+                        == crate::spot_panic::SpotPanicLevel::Panic
+                        || c.pending_cancels_len()
+                            .load(std::sync::atomic::Ordering::Acquire)
+                            > 0;
+                    (placed, wake, urgent_fast_path)
+                })
+                .await;
+                let (placed, wake, urgent_fast_path) = match eval_out {
+                    Ok(v) => v,
+                    Err(e) => {
+                        tracing::error!(error = %e, "engine_evaluate blocking task panicked");
+                        (0, None, false)
                     }
+                };
+                if placed > 0 {
+                    tracing::info!(placed, "engine placed entries");
                 }
-                // Re-arm under the same lock: after a pass, sleep per the
-                // kernel's own deadline; after a data wake that left the
-                // kernel busy, never sleep past one plain cadence step.
-                let wake = c.next_live_maintenance_ms(now);
-                let urgent_fast_path = c.spot_panic_guard.level()
-                    == crate::spot_panic::SpotPanicLevel::Panic
-                    || c.pending_cancels_len()
-                        .load(std::sync::atomic::Ordering::Acquire)
-                        > 0;
-                drop(c);
+                last_eval_at = Some(tokio::time::Instant::now());
                 // Adaptive lock-relief pacing: never stall behind a sleep when
                 // Panic or pending venue cancels (Quote Fade / Stop Loss) are
                 // active; otherwise bound lock-relief yield to <= 40ms so
@@ -1100,7 +1139,7 @@ pub async fn run(
                 }
                 tracing::debug!(
                     elapsed_ms = eval_start.elapsed().as_millis(),
-                    "engine evaluate (decide + place, single lock acquisition)"
+                    "engine evaluate (decide + place, offloaded via spawn_blocking)"
                 );
             }
         });
@@ -1163,6 +1202,7 @@ pub async fn run(
     // 4 行/11μs，journald+syslog 无上限轮转 7 天写满 50G）。三者都在
     // Ok 臂复位；sleep 只在 Err 臂，shutdown 最多多等一个封顶 2s 的退避。
     let mut accept_err = AcceptErrState::default();
+    let outbound_queue_cap = config.performance.outbound_queue_cap;
     loop {
         tokio::select! {
             accept = listener.accept() => match accept {
@@ -1188,7 +1228,7 @@ pub async fn run(
                             peer.describe()
                         );
                     }
-                    spawn_session(
+                    spawn_session_with_cap(
                         stream,
                         peer,
                         core.clone(),
@@ -1200,6 +1240,7 @@ pub async fn run(
                         data_plane.clone(),
                         read_cache.clone(),
                         live_executors.clone(),
+                        outbound_queue_cap,
                     )
                 }
                 Err(e) => {
@@ -1231,7 +1272,8 @@ pub async fn run(
             _ = &mut shutdown => break,
         }
     }
-    // Drain background persistence and near-miss records before exiting.
+    // Drain coalesced orderbook mailbox and background persistence before exiting.
+    concrete_host.flush_coalesced_books().await;
     {
         let mut c = core.lock().await;
         c.flush_intent_audit();
@@ -1255,6 +1297,7 @@ pub(super) const MAX_LINE_BYTES: usize = 1024 * 1024;
 /// 内存上界估算：1024 条 × 单条 JSON（通知 KB 级；响应受 MAX_LINE_BYTES
 /// 1MB 约束的最坏情形仅理论存在，典型快照几十 KB）——典型几 MB、
 /// 理论上界 ~1GB，但关键是「有界」：最坏情形不再随时间无限增长。
+#[cfg(test)]
 const OUTBOUND_QUEUE_CAP: usize = 1024;
 
 /// 写端单次 write_all / 响应入队的等待上限（#1282 契约 2）。超时判定
@@ -1283,7 +1326,9 @@ pub(super) struct BroadcastFrame {
 
 mod transport;
 pub(crate) use transport::select_boot_feeds;
+#[cfg(test)]
 pub(super) use transport::spawn_session;
+pub(super) use transport::spawn_session_with_cap;
 
 /// Compute lock-relief sleep duration (ms) after `engine_evaluate`:
 /// - Returns `0` immediately whenever `urgent_fast_path` is active (SpotPanic

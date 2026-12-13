@@ -316,6 +316,164 @@ fn snapshot_from_api(
 pub type PollAdmissionGate =
     std::sync::Arc<dyn Fn(Vec<api::MarketDescriptor>) -> BoxFuture<'static, bool> + Send + Sync>;
 
+type BookLevels = Vec<(rust_decimal::Decimal, rust_decimal::Decimal)>;
+
+struct CoalescedBook {
+    bids: BookLevels,
+    asks: BookLevels,
+    min_order_size: Option<rust_decimal::Decimal>,
+    ts_ms: i64,
+}
+
+struct CoalescedTop {
+    best_bid: Option<rust_decimal::Decimal>,
+    best_ask: Option<rust_decimal::Decimal>,
+    ts_ms: i64,
+}
+
+#[derive(Default)]
+struct CoalesceMailbox {
+    books: std::collections::HashMap<String, CoalescedBook>,
+    tops: std::collections::HashMap<String, CoalescedTop>,
+}
+
+struct BookCoalescer {
+    mailbox: std::sync::Mutex<CoalesceMailbox>,
+    notify: tokio::sync::Notify,
+    max_tick_lag_ms: i64,
+}
+
+impl BookCoalescer {
+    fn new(max_tick_lag_ms: i64) -> Self {
+        Self {
+            mailbox: std::sync::Mutex::new(CoalesceMailbox::default()),
+            notify: tokio::sync::Notify::new(),
+            max_tick_lag_ms,
+        }
+    }
+
+    fn push_book(&self, update: api::BookUpdate) {
+        let mut mb = self
+            .mailbox
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let prev_min = mb
+            .books
+            .get(&update.token_id)
+            .and_then(|existing| existing.min_order_size);
+        mb.books.insert(
+            update.token_id,
+            CoalescedBook {
+                bids: update.bids,
+                asks: update.asks,
+                min_order_size: update.min_order_size.or(prev_min),
+                ts_ms: update.ts_ms,
+            },
+        );
+        drop(mb);
+        self.notify.notify_one();
+    }
+
+    fn push_books(&self, updates: Vec<api::BookUpdate>, ts_ms: i64) {
+        if updates.is_empty() {
+            return;
+        }
+        let mut mb = self
+            .mailbox
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        for u in updates {
+            let eff_ts = if u.ts_ms > 0 { u.ts_ms } else { ts_ms };
+            let prev_min = mb
+                .books
+                .get(&u.token_id)
+                .and_then(|existing| existing.min_order_size);
+            mb.books.insert(
+                u.token_id,
+                CoalescedBook {
+                    bids: u.bids,
+                    asks: u.asks,
+                    min_order_size: u.min_order_size.or(prev_min),
+                    ts_ms: eff_ts,
+                },
+            );
+        }
+        drop(mb);
+        self.notify.notify_one();
+    }
+
+    fn push_top(&self, update: api::TopOfBookUpdate) {
+        let mut mb = self
+            .mailbox
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        mb.tops.insert(
+            update.token_id,
+            CoalescedTop {
+                best_bid: update.best_bid,
+                best_ask: update.best_ask,
+                ts_ms: update.ts_ms,
+            },
+        );
+        drop(mb);
+        self.notify.notify_one();
+    }
+
+    async fn flush(&self, core: &Arc<AsyncMutex<Core>>) {
+        let (books, tops) = {
+            let mut mb = self
+                .mailbox
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if mb.books.is_empty() && mb.tops.is_empty() {
+                return;
+            }
+            (std::mem::take(&mut mb.books), std::mem::take(&mut mb.tops))
+        };
+        let mut c = core.lock().await;
+        let now = now_ms();
+        let mut fresh_books: Vec<(String, BookLevels, BookLevels)> =
+            Vec::with_capacity(books.len());
+        let mut max_book_ts: i64 = 0;
+        for (token_id, b) in books {
+            if is_host_tick_stale(b.ts_ms, now, self.max_tick_lag_ms) {
+                continue;
+            }
+            if let Some(min) = b.min_order_size {
+                c.note_venue_min_shares(&token_id, Some(min));
+            }
+            if b.ts_ms > max_book_ts {
+                max_book_ts = b.ts_ms;
+            }
+            fresh_books.push((token_id, b.bids, b.asks));
+        }
+        let mut applied = false;
+        if !fresh_books.is_empty() {
+            let batch_ts = if max_book_ts > 0 { max_book_ts } else { now };
+            c.engine_on_books(fresh_books, batch_ts);
+            applied = true;
+        }
+        for (token_id, t) in tops {
+            if is_host_tick_stale(t.ts_ms, now, self.max_tick_lag_ms) {
+                continue;
+            }
+            c.engine_on_data(
+                crate::engine::DataEvent::TopOfBook {
+                    token_id,
+                    best_bid: t.best_bid,
+                    best_ask: t.best_ask,
+                    now_ms: t.ts_ms,
+                },
+                now,
+            );
+            applied = true;
+        }
+        if applied {
+            c.notify_eval();
+        }
+    }
+}
+
 /// Implements [`MarketHost`] over the shared `Core`. Cloneable so each plugin
 /// component can hold its own handle (hand-written `Clone`: the poll-admission
 /// cell is a `Mutex<Option<Arc<_>>>`, and `Arc` already shares the gate — a
@@ -363,6 +521,7 @@ pub struct CoreHost {
     pending_cancels_len:
         std::sync::Arc<std::sync::OnceLock<std::sync::Arc<std::sync::atomic::AtomicUsize>>>,
     max_tick_lag_ms: i64,
+    book_coalescer: std::sync::Arc<std::sync::Mutex<Option<std::sync::Arc<BookCoalescer>>>>,
 }
 
 /// Default maximum queue/lock lag (ms) before `CoreHost` drops a stale market
@@ -400,12 +559,60 @@ impl CoreHost {
             feed_reuse: std::sync::Arc::new(std::sync::Mutex::new(None)),
             pending_cancels_len: cell,
             max_tick_lag_ms: resolve_max_tick_lag_ms(),
+            book_coalescer: std::sync::Arc::new(std::sync::Mutex::new(None)),
         }
     }
 
     pub fn with_max_tick_lag_ms(mut self, ms: i64) -> Self {
         self.max_tick_lag_ms = ms.max(0);
         self
+    }
+
+    /// Enable tick-level orderbook coalescing across all clones of this host.
+    /// High-frequency WebSocket bursts overwrite the latest book per `token_id`
+    /// in an in-memory mailbox without taking `core.lock()`, and a background
+    /// flusher drains the deduplicated batch every `interval_ms` under a single
+    /// `core.lock()` + single `notify_eval()`.
+    ///
+    /// Disabled (`0`) by default in `CoreHost::new` so unit tests stay
+    /// synchronous.
+    pub fn enable_book_coalescing(&self, interval_ms: u64) {
+        if interval_ms == 0 {
+            return;
+        }
+        let coalescer = std::sync::Arc::new(BookCoalescer::new(self.max_tick_lag_ms));
+        {
+            let mut slot = self
+                .book_coalescer
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if slot.is_some() {
+                return;
+            }
+            *slot = Some(std::sync::Arc::clone(&coalescer));
+        }
+        let core = Arc::clone(&self.core);
+        tokio::spawn(async move {
+            let window = std::time::Duration::from_millis(interval_ms);
+            loop {
+                coalescer.notify.notified().await;
+                // hft-allow-sleep: bounded coalescing flush window on dedicated background task
+                tokio::time::sleep(window).await;
+                coalescer.flush(&core).await;
+            }
+        });
+    }
+
+    /// Immediately flush any coalesced orderbook updates into `Core`.
+    pub async fn flush_coalesced_books(&self) {
+        let coalescer = self
+            .book_coalescer
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        if let Some(c) = coalescer {
+            c.flush(&self.core).await;
+        }
     }
 
     /// Assembly sets the active plugin name after selection (empty string =
@@ -475,6 +682,7 @@ impl CoreHost {
             feed_reuse: std::sync::Arc::clone(&self.feed_reuse),
             pending_cancels_len: std::sync::Arc::clone(&self.pending_cancels_len),
             max_tick_lag_ms: self.max_tick_lag_ms,
+            book_coalescer: std::sync::Arc::clone(&self.book_coalescer),
         }
     }
 
@@ -501,6 +709,15 @@ impl MarketHost for CoreHost {
                     budget_ms = self.max_tick_lag_ms,
                     "stale book dropped before core lock"
                 );
+                return;
+            }
+            let coalescer = self
+                .book_coalescer
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .clone();
+            if let Some(coalescer) = coalescer {
+                coalescer.push_book(update);
                 return;
             }
             let mut c = self.core.lock().await;
@@ -545,6 +762,15 @@ impl MarketHost for CoreHost {
                 );
                 return;
             }
+            let coalescer = self
+                .book_coalescer
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .clone();
+            if let Some(coalescer) = coalescer {
+                coalescer.push_books(updates, ts_ms);
+                return;
+            }
             let mut c = self.core.lock().await;
             let post_now = now_ms();
             if is_host_tick_stale(ts_ms, post_now, self.max_tick_lag_ms) {
@@ -587,6 +813,15 @@ impl MarketHost for CoreHost {
                     budget_ms = self.max_tick_lag_ms,
                     "stale top-of-book dropped before core lock"
                 );
+                return;
+            }
+            let coalescer = self
+                .book_coalescer
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .clone();
+            if let Some(coalescer) = coalescer {
+                coalescer.push_top(update);
                 return;
             }
             let mut c = self.core.lock().await;
@@ -1275,6 +1510,59 @@ mod poison_heal_tests {
             "lock-poisoning expects are back in production code (heal instead, \
              see the top-of-file policy): {:?}",
             offenders
+        );
+    }
+
+    #[tokio::test]
+    async fn book_coalescer_merges_burst_and_preserves_min_order_size() {
+        use rust_decimal_macros::dec;
+        let mut core_val = Core::new(crate::service::CoreConfig::default());
+        core_val.enable_engine(crate::engine::Engine::new(
+            crate::engine::EngineConfig::default(),
+        ));
+        let core = Arc::new(AsyncMutex::new(core_val));
+        let host = CoreHost::new(core.clone()).with_max_tick_lag_ms(0);
+        // Use a large window so flush_coalesced_books deterministically drains the burst.
+        host.enable_book_coalescing(60_000);
+
+        // First update carries min_order_size = 5; subsequent 20 WS deltas omit it.
+        host.on_books(
+            vec![api::BookUpdate {
+                token_id: "tok-up".into(),
+                bids: vec![(dec!(0.40), dec!(10))],
+                asks: vec![(dec!(0.42), dec!(10))],
+                ts_ms: 1_000,
+                min_order_size: Some(dec!(5)),
+            }],
+            1_000,
+        )
+        .await;
+        for i in 1..=20_i64 {
+            let bid = dec!(0.40) + rust_decimal::Decimal::new(i, 3);
+            let ask = bid + dec!(0.02);
+            host.on_book(api::BookUpdate {
+                token_id: "tok-up".into(),
+                bids: vec![(bid, dec!(12))],
+                asks: vec![(ask, dec!(12))],
+                ts_ms: 1_000 + i,
+                min_order_size: None,
+            })
+            .await;
+        }
+        host.flush_coalesced_books().await;
+
+        let c = core.lock().await;
+        let eng = c.engine().expect("engine installed");
+        assert_eq!(
+            eng.venue_min_shares("tok-up"),
+            Some(dec!(5)),
+            "coalesced WS deltas without min_order_size must preserve prior min_order_size"
+        );
+        let snap = eng.book_snapshot("tok-up").expect("coalesced book applied");
+        assert_eq!(
+            snap.best_bid,
+            dec!(0.420),
+            "coalesced book must carry the latest burst bid"
         );
     }
 }
