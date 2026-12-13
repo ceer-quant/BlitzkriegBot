@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "0c9df9371cfc3ce17c34d87b61e1966cc9182efb4923b470fce6b3da1a612172",
+  "sha256": "c3102377f384a9d3e6cbff95650ef70af164eb0468ac3ed24732797cb1e59b15",
   "author": "BlitzkriegBot",
   "description": "Deep-water passive market maker: quotes 2-3 ticks away from midpoint with dual-sided complement inventory skew and sub-second toxic-flow quote cancellation.",
   "holds_to_settlement": true,

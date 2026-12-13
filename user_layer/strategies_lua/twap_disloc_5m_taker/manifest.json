@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "7aa672b17288e983204b7ec2e750fcf9bb4457eb41761acb8df4f1d9f622b850",
+  "sha256": "bf1441e232835ac67f315943912fcefce6af2441dcf43dba2160c6d99de849fa",
   "author": "BlitzkriegBot",
   "description": "Zero-Lag Spot vs 60s TWAP Dislocation 5m Taker: crosses tight ask (0.30-0.78) when zero-lag CEX spot leads 60s settlement TWAP by >=11 bps with aligned 5s momentum (>=1.5 bps).",
   "holds_to_settlement": true,
