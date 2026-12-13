@@ -18,7 +18,6 @@ export type TabId =
   | 'blueprint'
   | 'smart_trading'
   | 'strategies'
-  | 'hedge'
   | 'arbitrage'
   | 'market_making'
   | 'decisions'
@@ -53,7 +52,6 @@ export const NAV: NavEntry[] = [
     label: '策略',
     children: [
       { kind: 'page', id: 'strategies', label: '策略' },
-      { kind: 'page', id: 'hedge', label: '对冲' },
       { kind: 'page', id: 'arbitrage', label: '套利' },
       { kind: 'page', id: 'market_making', label: '做市' },
       { kind: 'page', id: 'blueprint', label: '蓝图' },

@@ -1038,6 +1038,9 @@ impl Core {
         // open position is dropped, never left to fire on a later position.
         let intents = std::mem::take(&mut self.strategy_exits);
         if self.positions.open_positions().is_empty() {
+            if !self.replay_sched() {
+                self.sync_hedge_exit_makers(now_ms);
+            }
             return Ok(());
         }
 
@@ -1652,6 +1655,9 @@ impl Core {
         }
 
         self.submit_exit_jobs(jobs, now_ms);
+        if !self.replay_sched() {
+            self.sync_hedge_exit_makers(now_ms);
+        }
         Ok(())
     }
 

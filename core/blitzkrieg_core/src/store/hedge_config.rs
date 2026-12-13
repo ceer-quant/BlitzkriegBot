@@ -19,10 +19,16 @@ pub(crate) fn load_hedge_config(path: Option<&Path>) -> HedgeConfig {
                     if !cfg.profiles.iter().any(|p| p.name == std_name) {
                         cfg.profiles.push(crate::service::HedgeProfileConfig {
                             name: std_name.to_string(),
-                            enabled: true,
+                            enabled: false,
                             assets: "BTC,ETH,SOL,XRP".to_string(),
                         });
                     }
+                }
+                // Standalone hedge mode retired: ensure legacy hedge-config.json
+                // files on disk cannot re-enable standalone pair_* strategies.
+                cfg.enabled = false;
+                for prof in &mut cfg.profiles {
+                    prof.enabled = false;
                 }
                 cfg
             }

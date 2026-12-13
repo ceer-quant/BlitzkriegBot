@@ -65,7 +65,6 @@ const FILES = [
   ['智能交易', 'src', 'pages', 'SmartTradingPage.vue'],
   ['策略', 'src', 'pages', 'Strategies.vue'],
   ['套利', 'src', 'pages', 'ArbitragePage.vue'],
-  ['对冲', 'src', 'pages', 'HedgePage.vue'],
   ['插件', 'src', 'pages', 'Plugins.vue'],
   ['设置壳', 'src', 'pages', 'SettingsPage.vue'],
   ['设置·通用', 'src', 'pages', 'settings', 'SettingsGeneral.vue'],
@@ -260,7 +259,6 @@ check('modal dialogs keep backdrop non-dismissible to prevent accidental form lo
   const modals = [
     ['AddAccountDialog', read('src', 'components', 'AddAccountDialog.vue')],
     ['CreateArbDialog', read('src', 'components', 'CreateArbDialog.vue')],
-    ['HedgeConfigDialog', read('src', 'components', 'HedgeConfigDialog.vue')],
     ['CreateStrategyDialog', read('src', 'components', 'strategies', 'CreateStrategyDialog.vue')],
     ['ConfirmWordDialog', read('src', 'components', 'ui', 'confirm', 'ConfirmWordDialog.vue')],
     ['ConfirmDialog', read('src', 'components', 'ui', 'confirm', 'ConfirmDialog.vue')],
