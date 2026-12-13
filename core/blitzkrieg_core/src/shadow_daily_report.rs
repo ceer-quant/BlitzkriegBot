@@ -746,7 +746,7 @@ mod spot_and_report_wiring_tests {
         let views = vec![VariantView {
             id: "baseline".into(),
             label: "live(baseline)".into(),
-            strategy: "calm_agree_5m_maker".into(),
+            strategy: "late_drift_5m_maker".into(),
             sample_count: 20,
             win_rate: dec!(0.80),
             profit_factor: dec!(1.85),

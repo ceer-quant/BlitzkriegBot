@@ -117,7 +117,7 @@ if (TEETH) {
   const sandbox = mkdtempSync(join(tmpdir(), 'lua-decimal-teeth-'));
   try {
     // 1. byte-divergent embedded block (the mantissa regression itself)
-    let r = writeMutated(LUA_DIR, sandbox, 'calm_agree_5m_maker', corruptBlock);
+    let r = writeMutated(LUA_DIR, sandbox, 'late_drift_5m_maker', corruptBlock);
     check('divergent copy reds (pre-hardening dec_rescale re-embedded)', r.status !== 0, `exit=${r.status}`);
 
     // 2. stale manifest sha256 (entry edited, manifest not re-signed)
@@ -125,7 +125,7 @@ if (TEETH) {
     check('stale manifest sha256 reds (loader would refuse the package)', r.status !== 0, `exit=${r.status}`);
 
     // 3. markers stripped — the block is now invisible to the gate
-    r = writeMutated(LUA_DIR, sandbox, 'calm_dual_5m_maker', stripMarkers);
+    r = writeMutated(LUA_DIR, sandbox, 'trend_pullback_5m_maker', stripMarkers);
     check('stripped markers red (no markers = unguarded copy)', r.status !== 0, `exit=${r.status}`);
 
     // 4. source dropped — the ONE source of truth must exist
@@ -139,14 +139,14 @@ if (TEETH) {
     const dir = join(sandbox, 'strategies_lua');
     rmSync(dir, { recursive: true, force: true });
     cpSync(LUA_DIR, dir, { recursive: true });
-    corruptBlock(join(dir, 'calm_agree_5m_maker'));
-    stripMarkers(join(dir, 'calm_dual_5m_maker'));
+    corruptBlock(join(dir, 'late_drift_5m_maker'));
+    stripMarkers(join(dir, 'trend_pullback_5m_maker'));
     const healed = runSync(sandbox, ['--apply'], dir);
     check('--apply heals the mutated tree (exit 0)', healed.status === 0, `exit=${healed.status}`);
     const verify = runSync(sandbox, [], dir);
     check('post-heal verdict pass is clean', verify.status === 0, `${verify.stdout.trim()}`);
-    const pkg = JSON.parse(readFileSync(join(dir, 'calm_agree_5m_maker', 'manifest.json'), 'utf8'));
-    const actual = createHash('sha256').update(readFileSync(join(dir, 'calm_agree_5m_maker', 'strategy.lua'))).digest('hex');
+    const pkg = JSON.parse(readFileSync(join(dir, 'late_drift_5m_maker', 'manifest.json'), 'utf8'));
+    const actual = createHash('sha256').update(readFileSync(join(dir, 'late_drift_5m_maker', 'strategy.lua'))).digest('hex');
     check('healed manifest re-signed to the entry digest', pkg.sha256 === actual, pkg.sha256.slice(0, 12));
 
     const reds = checks.filter((c) => !c.ok).length;

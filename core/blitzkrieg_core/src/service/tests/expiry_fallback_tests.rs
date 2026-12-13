@@ -1255,7 +1255,7 @@ fn live_mode_expiry_fallback_cash_policy_never_double_credits_venue_cash() {
     c.set_balance(dec!(1026.77));
     let mut pos = c.positions_mut().open(
         OpenParams {
-            strategy: "calm_dual_5m_maker".into(),
+            strategy: "trend_pullback_5m_maker".into(),
             asset: "BTC".into(),
             direction: crate::model::SignalDirection::Down,
             token_id: "tok".into(),
@@ -1322,7 +1322,7 @@ fn live_mode_receivable_fallback_redemption_never_double_credits_venue_cash() {
     c.set_balance(dec!(1026.77));
     let mut pos = c.positions_mut().open(
         OpenParams {
-            strategy: "calm_dual_5m_maker".into(),
+            strategy: "trend_pullback_5m_maker".into(),
             asset: "BTC".into(),
             direction: crate::model::SignalDirection::Down,
             token_id: "tok".into(),
