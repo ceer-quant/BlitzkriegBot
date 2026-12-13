@@ -1067,8 +1067,10 @@ mod hedge_exit_tests {
     use rust_decimal_macros::dec;
 
     fn make_dry_core_with_balance(balance: Decimal, hedge_exit_enabled: bool) -> Core {
-        let mut cfg = CoreConfig::default();
-        cfg.dry_seed_balance = balance;
+        let mut cfg = CoreConfig {
+            dry_seed_balance: balance,
+            ..Default::default()
+        };
         cfg.positions.exit.hedge_exit_enabled = hedge_exit_enabled;
         Core::new(cfg)
     }
