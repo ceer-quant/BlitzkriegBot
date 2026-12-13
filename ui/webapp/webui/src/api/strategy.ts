@@ -195,11 +195,36 @@ export interface ShadowTopVariantDoc {
   isBaseline: boolean
 }
 
+export interface MarketPatternMetricsDoc {
+  efficiencyRatio: number
+  whipsawFlips: number
+  vol45sBps: number
+  vol180sBps: number
+  volCompression: number
+  crossAssetDispersionBps: number
+  consensusAligned: number
+  consensusTracked: number
+  drainedTokens: number
+}
+
+export type MarketPatternKey =
+  | 'balanced'
+  | 'trending'
+  | 'chop_whipsaw'
+  | 'vol_squeeze'
+  | 'divergence'
+  | 'thin_book_stress'
+
 export interface StrategyAutoRouteStatusDoc {
   accountId?: string
   enabled: boolean
   guardEnabled: boolean
-  regime: 'normal_confidence' | 'low_liquidity' | 'extreme_panic' | string
+  regime: 'normal_confidence' | 'low_liquidity' | 'extreme_panic' | 'unsure' | string
+  marketPattern?: MarketPatternKey | string
+  patternConfidence?: number
+  patternReason?: string
+  patternHoldRemainingSecs?: number
+  patternMetrics?: MarketPatternMetricsDoc
   confidenceIndex: number
   reason: string
   cooldownRemainingSecs: number
@@ -217,6 +242,11 @@ export interface StrategyAutoRouteSetDoc {
   enabled: boolean
   guardEnabled: boolean
   regime: string
+  marketPattern?: MarketPatternKey | string
+  patternConfidence?: number
+  patternReason?: string
+  patternHoldRemainingSecs?: number
+  patternMetrics?: MarketPatternMetricsDoc
   confidenceIndex: number
   reason: string
   cooldownRemainingSecs: number

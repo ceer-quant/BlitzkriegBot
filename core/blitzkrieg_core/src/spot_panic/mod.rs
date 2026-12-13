@@ -37,10 +37,12 @@ use rust_decimal_macros::dec;
 use std::collections::{HashMap, HashSet, VecDeque};
 
 pub mod high_conviction;
+pub mod pattern;
 pub use high_conviction::{
     HighConvictionConfig, HighConvictionInput, HighConvictionVerdict, LiquidityCliffGuard,
     evaluate_high_conviction,
 };
+pub use pattern::{MarketPattern, MarketPatternMetrics, MarketPatternSnapshot};
 
 pub const DEFAULT_ANCHOR_ASSET: &str = "BTC";
 pub const DEFAULT_PANIC_1M_DROP_PCT: Decimal = dec!(2.0);
@@ -449,6 +451,7 @@ pub struct SpotPanicGuard {
     drain_pending: bool,
     pending_transitions: VecDeque<SpotPanicTransition>,
     liquidity_cliff: LiquidityCliffGuard,
+    pattern_state: pattern::PatternState,
 }
 
 impl Default for SpotPanicGuard {
@@ -480,6 +483,7 @@ impl SpotPanicGuard {
             drain_pending: false,
             pending_transitions: VecDeque::new(),
             liquidity_cliff: LiquidityCliffGuard::default(),
+            pattern_state: pattern::PatternState::new(),
         }
     }
 
@@ -950,7 +954,14 @@ impl SpotPanicGuard {
                 }
             }
         }
-        pool
+        if matches!(
+            self.level(),
+            SpotPanicLevel::Normal | SpotPanicLevel::Elevated
+        ) {
+            self.filter_pool_by_pattern(pool)
+        } else {
+            pool
+        }
     }
 
     /// Surgical malignant-order admission gate for Smart-Routed high-probability
@@ -1656,6 +1667,7 @@ impl SpotPanicGuard {
             }
             _ => {}
         }
+        self.refresh_market_pattern(now_ms);
     }
 
     /// Returns `Some(reason)` when an opening BUY price exceeds the high-vol

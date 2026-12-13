@@ -252,11 +252,17 @@ pub(crate) async fn handle_se(
                 .unwrap_or_else(|| c.enabled_strategy_names());
             let recommended_strategies = c.preview_auto_route_targets(now);
             let g = &c.spot_panic_guard;
+            let pat = g.market_pattern_snapshot(now);
             Ok(serde_json::json!({
                 "accountId": resolved_acct,
                 "enabled": acct_enabled,
                 "guardEnabled": g.is_enabled(),
                 "regime": g.regime_wire_name(),
+                "marketPattern": pat.pattern,
+                "patternConfidence": pat.confidence_pct,
+                "patternReason": pat.reason,
+                "patternHoldRemainingSecs": pat.hold_remaining_secs,
+                "patternMetrics": pat.metrics,
                 "confidenceIndex": g.confidence_index(now),
                 "reason": g.last_reason(),
                 "cooldownRemainingSecs": g.cooldown_remaining_secs(now),
@@ -298,11 +304,17 @@ pub(crate) async fn handle_se(
                     None
                 };
                 let g = &c.spot_panic_guard;
+                let pat = g.market_pattern_snapshot(now);
                 Ok(serde_json::json!({
                     "accountId": resolved_acct,
                     "enabled": saved_on,
                     "guardEnabled": g.is_enabled(),
                     "regime": g.regime_wire_name(),
+                    "marketPattern": pat.pattern,
+                    "patternConfidence": pat.confidence_pct,
+                    "patternReason": pat.reason,
+                    "patternHoldRemainingSecs": pat.hold_remaining_secs,
+                    "patternMetrics": pat.metrics,
                     "confidenceIndex": g.confidence_index(now),
                     "reason": g.last_reason(),
                     "cooldownRemainingSecs": g.cooldown_remaining_secs(now),
