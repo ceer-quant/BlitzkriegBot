@@ -72,6 +72,7 @@ export interface RiskExitView {
   stopMinTimeLeftSec?: number
   stopMaxSpread?: number | string
   stopRequireSpotFlip?: boolean
+  hedgeExitEnabled?: boolean
 }
 
 /** The whole `risk.limits` readout. */
@@ -185,6 +186,7 @@ export interface RiskSetExitBody {
   stopMinTimeLeftSec?: number
   stopMaxSpread?: string | number
   stopRequireSpotFlip?: boolean
+  hedgeExitEnabled?: boolean
   resetDefaults?: boolean
   reason?: string
 }

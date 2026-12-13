@@ -532,6 +532,11 @@ impl SqliteStore {
                         exit.stop_require_spot_flip = v;
                     }
                 }
+                "hedgeExitEnabled" => {
+                    if let Ok(v) = raw.parse::<bool>() {
+                        exit.hedge_exit_enabled = v;
+                    }
+                }
                 other => {
                     tracing::warn!(
                         account = %account_id,

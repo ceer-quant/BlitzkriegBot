@@ -138,6 +138,9 @@ pub struct SetExitParams {
     /// 止损需现货翻转（出厂 false）。
     #[serde(default)]
     pub stop_require_spot_flip: Option<bool>,
+    /// 用对冲来止损（出厂 false）：退出时对比直接卖单与买对手腿锁 $1 结算，择优路由。
+    #[serde(default)]
+    pub hedge_exit_enabled: Option<bool>,
     /// 一键还原出厂默认：为 true 时以 `ExitConfig::default()` 覆盖全部退出参数。
     #[serde(default)]
     pub reset_defaults: bool,
@@ -190,6 +193,7 @@ impl SetExitParams {
             && self.stop_min_time_left_sec.is_none()
             && self.stop_max_spread.is_none()
             && self.stop_require_spot_flip.is_none()
+            && self.hedge_exit_enabled.is_none()
             && !self.reset_defaults
     }
 
@@ -242,6 +246,7 @@ impl SetExitParams {
             stop_min_time_left_sec: Some(cfg.stop_min_time_left_sec),
             stop_max_spread: Some(cfg.stop_max_spread),
             stop_require_spot_flip: Some(cfg.stop_require_spot_flip),
+            hedge_exit_enabled: Some(cfg.hedge_exit_enabled),
             reset_defaults: true,
             reason,
         }

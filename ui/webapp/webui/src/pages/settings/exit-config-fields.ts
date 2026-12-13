@@ -57,6 +57,7 @@ export const EXIT_FIELD_DEFS: readonly ExitFieldDef[] = [
   { key: 'stopMinTimeLeftSec', label: '尾盘禁停时间', hint: '默认 60，0 = 关闭，最后 N 秒不触发止损', unit: '秒', kind: 'nonneg-int', group: 'dynamic-stop' },
   { key: 'stopMaxSpread', label: '止损点差上限', hint: '默认 0.05，0 = 关闭，盘口点差超限不砸空盘', unit: 'USD', kind: 'price', group: 'dynamic-stop' },
   { key: 'stopRequireSpotFlip', label: '止损需现货翻转', hint: '默认开启，仅在现货动量反向击穿时才放行止损', kind: 'bool', group: 'dynamic-stop' },
+  { key: 'hedgeExitEnabled', label: '用对冲来止损', hint: '退出时对比直接卖单与买对手腿锁 $1 结算，择优路由', kind: 'bool', group: 'dynamic-stop' },
 
   // 3. 移动止盈与比例回撤
   { key: 'trailingEnabled', label: '移动止盈', hint: '浮盈回吐即锁利离场', kind: 'bool', group: 'trailing' },

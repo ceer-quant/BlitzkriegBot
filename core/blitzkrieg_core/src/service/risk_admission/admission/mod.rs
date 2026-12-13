@@ -370,7 +370,8 @@ impl Core {
                  simulated fill is booked and no position is opened",
             ));
         }
-        let is_hedge_taker_rescue = self.is_hedge_taker_rescue(&req);
+        let is_hedge_exit = req.side == Side::Buy && req.internal_key.starts_with("exit-hedge:");
+        let is_hedge_taker_rescue = self.is_hedge_taker_rescue(&req) || is_hedge_exit;
         // Scheduled venue maintenance-window guard: block new opening BUY
         // entries during PreDrain / InWindow / PostCooldown; exits (SELL /
         // close intents) and hedge taker rescues are never blocked.
@@ -681,10 +682,11 @@ impl Core {
             }
         }
 
-        // Entry gates apply to opening BUY orders only; exits (SELL) are never
-        // blocked by capacity, breaker or cooldowns.
+        // Entry gates apply to opening BUY orders only; exits (SELL) and
+        // synthetic hedge-exit BUYs (`exit-hedge:`) are never blocked by
+        // capacity, breaker, or cooldowns.
         let mut fv_prob_for_calib: Option<Decimal> = None;
-        if entry_gates && req.side == Side::Buy {
+        if entry_gates && req.side == Side::Buy && !is_hedge_exit {
             // A failing accounting audit blocks NEW entries for the affected
             // account (issue #189, multi-account audit fix). Exits (SELL) are
             // never blocked so a drifted ledger never traps a position.

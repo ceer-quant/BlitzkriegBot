@@ -11,6 +11,7 @@ use super::exits::{
     strategy_signal_sell_bid,
 };
 use super::*;
+use crate::position::OpenPosition;
 
 /// A unit of closing work resolved against a concrete open position.
 ///
@@ -472,6 +473,25 @@ impl Core {
                     }
                 }
             }
+            // Smart Synthetic Hedge Exit ("用对冲来止损"): when enabled, compare
+            // direct SELL on the held leg's bid book against BUYing the opposite
+            // binary leg to lock `$1.00` settlement. If a live hedge-exit BUY is
+            // already in flight for this position's partner token, wait for it
+            // instead of double-selling; otherwise route to the opposite-leg BUY
+            // whenever net proceeds are >= direct SELL (or held-leg bids are
+            // hollow) and free cash covers the opposite leg.
+            if exit_cfg.hedge_exit_enabled {
+                if self.has_live_hedge_exit_buy(&job) {
+                    continue;
+                }
+                if let Some(hedge_order) = self.try_build_hedge_exit_order(&job, size, now_ms) {
+                    if let Err(e) = self.place(hedge_order, 0, now_ms) {
+                        self.emit_error(e);
+                    } else {
+                        continue;
+                    }
+                }
+            }
             let exit_maker_timeout_ms = exit_cfg.exit_maker_timeout_ms;
             let order = OrderRequest {
                 token_id: job.token.clone(),
@@ -500,5 +520,404 @@ impl Core {
                 self.emit_error(e);
             }
         }
+    }
+
+    /// Resolve the opposite binary token ID for an open position (preferring
+    /// `pos.partner_token_id`, falling back to the engine's live market pair).
+    fn resolve_partner_token_for_position(&self, pos: &OpenPosition) -> Option<String> {
+        if !pos.partner_token_id.is_empty() && pos.partner_token_id != pos.token_id {
+            return Some(pos.partner_token_id.clone());
+        }
+        self.engine
+            .as_ref()
+            .and_then(|e| e.market_for_token(&pos.token_id))
+            .and_then(|m| {
+                let opp = if m.up_token_id == pos.token_id {
+                    &m.down_token_id
+                } else if m.down_token_id == pos.token_id {
+                    &m.up_token_id
+                } else {
+                    return None;
+                };
+                (!opp.is_empty() && *opp != pos.token_id).then(|| opp.clone())
+            })
+    }
+
+    /// True when a live BUY order is already resting/in-flight on this
+    /// position's opposite binary leg for the same account.
+    fn has_live_hedge_exit_buy(&self, job: &ExitJob) -> bool {
+        let Some(pos) = self
+            .positions
+            .open_positions()
+            .iter()
+            .find(|p| p.id == job.position_id)
+        else {
+            return false;
+        };
+        let Some(partner_token) = self.resolve_partner_token_for_position(pos) else {
+            return false;
+        };
+        self.ome
+            .live_for(&partner_token, Side::Buy)
+            .into_iter()
+            .any(|o| o.status.is_live() && o.account_id == job.account_id)
+    }
+
+    /// Build a synthetic hedge-exit BUY order on the opposite binary leg when
+    /// `hedge_exit_enabled` is on and buying the opposite leg locks at least as
+    /// much net value as direct selling (or held-leg bids are hollow), with
+    /// sufficient free cash in the position's account.
+    pub(crate) fn try_build_hedge_exit_order(
+        &self,
+        job: &ExitJob,
+        size: Decimal,
+        now_ms: i64,
+    ) -> Option<OrderRequest> {
+        if size <= Decimal::ZERO {
+            return None;
+        }
+        let pos = self
+            .positions
+            .open_positions()
+            .iter()
+            .find(|p| p.id == job.position_id && p.account_id == job.account_id)?
+            .clone();
+        if pos.condition_id.is_empty() {
+            return None;
+        }
+        let partner_token = self.resolve_partner_token_for_position(&pos)?;
+        // Never double-hedge a position that already has a paired counterpart
+        // leg open on the same (account_id, condition_id).
+        let already_paired = self.positions.open_positions().iter().any(|other| {
+            other.account_id == pos.account_id
+                && other.condition_id == pos.condition_id
+                && other.shares > Decimal::ZERO
+                && (other.token_id == partner_token || other.direction != pos.direction)
+        });
+        if already_paired {
+            return None;
+        }
+        // Skip if a live BUY already exists on the opposite leg.
+        if self
+            .ome
+            .live_for(&partner_token, Side::Buy)
+            .into_iter()
+            .any(|o| o.status.is_live() && o.account_id == job.account_id)
+        {
+            return None;
+        }
+        let hedge_key = format!(
+            "exit-hedge:{}:{}:{:?}",
+            job.account_id.as_str(),
+            job.token,
+            job.reason
+        );
+        if self.placement_blocked(&hedge_key, now_ms) {
+            return None;
+        }
+        let exit_cfg = self.exit_config_for(&job.account_id);
+        let opp_book = self.books.get(&partner_token)?;
+        if exit_cfg.max_book_age_sec > 0
+            && opp_book.received_ms > 0
+            && now_ms.saturating_sub(opp_book.received_ms) > exit_cfg.max_book_age_sec * 1_000
+        {
+            return None;
+        }
+        let (opp_vwap, opp_worst_ask) =
+            opp_book.walk_marketable(Side::Buy, Decimal::new(99, 2), size)?;
+        if opp_worst_ask <= Decimal::ZERO || opp_worst_ask >= Decimal::ONE {
+            return None;
+        }
+        let fees = crate::exit_policy::fee_schedule();
+        let hedge_fee = fees.fee_per_share(opp_vwap);
+        let hedge_net = Decimal::ONE - opp_vwap - hedge_fee;
+        if hedge_net <= Decimal::ZERO {
+            return None;
+        }
+        // Compare against actual L2 direct-sell net proceeds on the held leg.
+        // If held-leg bid depth cannot even cover `size` (`None`), the bid book
+        // is hollow (flash-dump scenario) and synthetic hedge wins immediately.
+        let sell_net = self
+            .books
+            .get(&job.token)
+            .and_then(|b| b.sell_sweep_vwap(size))
+            .map(|(sell_vwap, _)| sell_vwap - fees.fee_per_share(sell_vwap));
+        if let Some(direct_sell_net) = sell_net
+            && hedge_net < direct_sell_net
+        {
+            return None;
+        }
+        let slip_ticks = self.config.exit_taker_slip_ticks.max(1);
+        let opp_limit = (opp_worst_ask + Decimal::new(slip_ticks, 2)).min(Decimal::new(99, 2));
+        let required_cash = (opp_limit + fees.fee_per_share(opp_limit)) * size;
+        let available_cash = self.accounts.ledger_of(&job.account_id).ok()?.available();
+        if available_cash < required_cash {
+            tracing::debug!(
+                target: "exit",
+                position_id = %job.position_id,
+                partner_token = %partner_token,
+                available_cash = %available_cash,
+                required_cash = %required_cash,
+                "hedge-exit skipped (insufficient free cash); falling back to direct SELL"
+            );
+            return None;
+        }
+        let opp_direction = if job.direction.eq_ignore_ascii_case("up") {
+            "down".to_string()
+        } else {
+            "up".to_string()
+        };
+        tracing::info!(
+            target: "exit",
+            position_id = %job.position_id,
+            token = %job.token,
+            partner_token = %partner_token,
+            reason = ?job.reason,
+            size = %size,
+            opp_vwap = %opp_vwap.round_dp(4),
+            opp_limit = %opp_limit,
+            hedge_net = %hedge_net.round_dp(4),
+            direct_sell_net = ?sell_net.map(|v| v.round_dp(4)),
+            "smart hedge-exit routed: BUY opposite leg instead of direct SELL"
+        );
+        Some(OrderRequest {
+            token_id: partner_token,
+            condition_id: job.condition_id.clone(),
+            side: Side::Buy,
+            mode: FillPolicy::Taker,
+            price: opp_limit,
+            size,
+            internal_key: hedge_key,
+            strategy: job.strategy.clone(),
+            asset: job.asset.clone(),
+            direction: opp_direction,
+            round_slot: pos.round_slot,
+            account_id: job.account_id.clone(),
+        })
+    }
+}
+
+#[cfg(test)]
+mod hedge_exit_tests {
+    use super::*;
+    use crate::model::{FillPolicy, OrderRole, Side, SignalDirection};
+    use crate::position::OpenParams;
+    use crate::service::CoreConfig;
+    use rust_decimal_macros::dec;
+
+    fn make_dry_core_with_balance(balance: Decimal, hedge_exit_enabled: bool) -> Core {
+        let mut cfg = CoreConfig::default();
+        cfg.dry_seed_balance = balance;
+        cfg.positions.exit.hedge_exit_enabled = hedge_exit_enabled;
+        Core::new(cfg)
+    }
+
+    fn seed_open_up_position(core: &mut Core, shares: Decimal) -> String {
+        let pos = core.positions.open(
+            OpenParams {
+                strategy: "trend_follow".into(),
+                asset: "BTC".into(),
+                direction: SignalDirection::Up,
+                token_id: "tok_up".into(),
+                condition_id: "cond_btc_5m".into(),
+                entry_price: dec!(0.50),
+                was_maker: true,
+                target_exit_price: None,
+                expires_at_ms: 300_000,
+                account_id: crate::model::default_account_id(),
+                venue: String::new(),
+                partner_token_id: "tok_dn".into(),
+                round_duration_sec: 300,
+                round_slot: 100,
+            },
+            1_000,
+        );
+        core.positions.apply_entry_fill(
+            &pos.id,
+            shares,
+            dec!(0.50),
+            Decimal::ZERO,
+            OrderRole::Maker,
+        );
+        pos.id
+    }
+
+    fn make_stop_job(pos_id: &str) -> ExitJob {
+        ExitJob {
+            position_id: pos_id.into(),
+            token: "tok_up".into(),
+            condition_id: "cond_btc_5m".into(),
+            price: dec!(0.20),
+            reason: ExitReason::StopLoss,
+            use_maker: false,
+            exit_price: None,
+            internal_key: "exit:default:tok_up:StopLoss".into(),
+            strategy: "trend_follow".into(),
+            asset: "BTC".into(),
+            direction: "up".into(),
+            account_id: crate::model::default_account_id(),
+            close_shares: None,
+        }
+    }
+
+    #[test]
+    fn hedge_exit_routes_to_opposite_buy_on_flash_dump_slippage() {
+        let mut core = make_dry_core_with_balance(dec!(100), true);
+        let pos_id = seed_open_up_position(&mut core, dec!(20));
+        // Held UP leg bid book collapsed (-80% fill at 0.10 for 20 shares).
+        core.book_snapshot(
+            "tok_up",
+            vec![(dec!(0.10), dec!(50))],
+            vec![(dec!(0.22), dec!(50))],
+            10_000,
+        );
+        // Opposite DOWN leg ask book offers 0.78 -> synthetic recovery 1 - 0.78 = 0.22 (-56%).
+        core.book_snapshot(
+            "tok_dn",
+            vec![(dec!(0.76), dec!(50))],
+            vec![(dec!(0.78), dec!(50))],
+            10_000,
+        );
+        let job = make_stop_job(&pos_id);
+        let req = core
+            .try_build_hedge_exit_order(&job, dec!(20), 10_000)
+            .expect("should route to opposite-leg BUY");
+        assert_eq!(req.side, Side::Buy);
+        assert_eq!(req.token_id, "tok_dn");
+        assert_eq!(req.direction, "down");
+        assert_eq!(req.mode, FillPolicy::Taker);
+        assert!(req.internal_key.starts_with("exit-hedge:"));
+        assert_eq!(req.size, dec!(20));
+    }
+
+    #[test]
+    fn hedge_exit_routes_to_opposite_buy_when_held_bid_book_is_hollow() {
+        let mut core = make_dry_core_with_balance(dec!(100), true);
+        let pos_id = seed_open_up_position(&mut core, dec!(20));
+        // Held UP leg has only 5 shares of bid depth (< 20 shares needed).
+        core.book_snapshot(
+            "tok_up",
+            vec![(dec!(0.20), dec!(5))],
+            vec![(dec!(0.25), dec!(50))],
+            10_000,
+        );
+        core.book_snapshot(
+            "tok_dn",
+            vec![(dec!(0.78), dec!(50))],
+            vec![(dec!(0.80), dec!(50))],
+            10_000,
+        );
+        let job = make_stop_job(&pos_id);
+        let req = core
+            .try_build_hedge_exit_order(&job, dec!(20), 10_000)
+            .expect("hollow held bid book should route to opposite-leg BUY");
+        assert_eq!(req.token_id, "tok_dn");
+        assert_eq!(req.side, Side::Buy);
+    }
+
+    #[test]
+    fn hedge_exit_falls_back_to_sell_when_direct_sell_is_better() {
+        let mut core = make_dry_core_with_balance(dec!(100), true);
+        let pos_id = seed_open_up_position(&mut core, dec!(20));
+        // Held UP leg has thick bid at 0.25; opposite DOWN ask is expensive at 0.80 (1-0.80 = 0.20 < 0.25).
+        core.book_snapshot(
+            "tok_up",
+            vec![(dec!(0.25), dec!(100))],
+            vec![(dec!(0.26), dec!(100))],
+            10_000,
+        );
+        core.book_snapshot(
+            "tok_dn",
+            vec![(dec!(0.74), dec!(100))],
+            vec![(dec!(0.80), dec!(100))],
+            10_000,
+        );
+        let job = make_stop_job(&pos_id);
+        assert!(
+            core.try_build_hedge_exit_order(&job, dec!(20), 10_000)
+                .is_none(),
+            "direct SELL yields strictly better net proceeds"
+        );
+    }
+
+    #[test]
+    fn hedge_exit_falls_back_to_sell_when_cash_is_insufficient() {
+        let mut core = make_dry_core_with_balance(dec!(5), true);
+        let pos_id = seed_open_up_position(&mut core, dec!(20));
+        core.book_snapshot(
+            "tok_up",
+            vec![(dec!(0.10), dec!(50))],
+            vec![(dec!(0.22), dec!(50))],
+            10_000,
+        );
+        core.book_snapshot(
+            "tok_dn",
+            vec![(dec!(0.76), dec!(50))],
+            vec![(dec!(0.78), dec!(50))],
+            10_000,
+        );
+        let job = make_stop_job(&pos_id);
+        assert!(
+            core.try_build_hedge_exit_order(&job, dec!(20), 10_000)
+                .is_none(),
+            "insufficient free cash must fall back cleanly to direct SELL"
+        );
+    }
+
+    #[test]
+    fn hedge_exit_disabled_keeps_normal_sell_path() {
+        let mut core = make_dry_core_with_balance(dec!(100), false);
+        let pos_id = seed_open_up_position(&mut core, dec!(20));
+        core.book_snapshot(
+            "tok_up",
+            vec![(dec!(0.10), dec!(50))],
+            vec![(dec!(0.22), dec!(50))],
+            10_000,
+        );
+        core.book_snapshot(
+            "tok_dn",
+            vec![(dec!(0.76), dec!(50))],
+            vec![(dec!(0.78), dec!(50))],
+            10_000,
+        );
+        let job = make_stop_job(&pos_id);
+        core.submit_exit_jobs(vec![job], 10_000);
+        // Should have placed a SELL on tok_up, never a BUY on tok_dn.
+        assert!(
+            core.ome.live_for("tok_dn", Side::Buy).is_empty(),
+            "must not submit opposite-leg BUY when hedge_exit_enabled is false"
+        );
+    }
+
+    #[test]
+    fn hedge_exit_submits_and_bypasses_kill_switch_and_entry_caps() {
+        let mut core = make_dry_core_with_balance(dec!(100), true);
+        let pos_id = seed_open_up_position(&mut core, dec!(20));
+        core.book_snapshot(
+            "tok_up",
+            vec![(dec!(0.10), dec!(50))],
+            vec![(dec!(0.22), dec!(50))],
+            10_000,
+        );
+        core.book_snapshot(
+            "tok_dn",
+            vec![(dec!(0.76), dec!(50))],
+            vec![(dec!(0.78), dec!(50))],
+            10_000,
+        );
+        // Engage kill switch: new entries are frozen, but hedge-exit BUY must still pass.
+        core.risk.kill("emergency");
+        let job = make_stop_job(&pos_id);
+        core.submit_exit_jobs(vec![job], 10_000);
+        // In dry mode, the taker BUY on tok_dn fills immediately and opens the paired DOWN leg!
+        let has_dn_pos = core
+            .positions
+            .open_positions()
+            .iter()
+            .any(|p| p.token_id == "tok_dn" && p.shares == dec!(20));
+        assert!(
+            has_dn_pos,
+            "hedge-exit BUY should fill on tok_dn to lock $1.00 complete set even under kill switch"
+        );
     }
 }
