@@ -307,6 +307,19 @@ impl TradeStats {
     /// `winRatePct` through [`crate::metrics::Tally::win_rate_pct_of`] —
     /// this function owns no formula of its own.
     pub fn of_trades(trades: &[TradeLine], fees_usd: Decimal) -> Self {
+        Self::of_trades_with_equity(trades, fees_usd, Decimal::ZERO)
+    }
+
+    /// Fold a replay's trade lines into aggregate stats using `initial_equity`
+    /// as the starting account equity for peak-to-trough percentage drawdown.
+    /// Maximum absolute drawdown (`max_drawdown_usd`) and maximum percentage
+    /// drawdown (`max_drawdown_pct`) are tracked independently because they
+    /// need not occur at the same point on the equity curve.
+    pub fn of_trades_with_equity(
+        trades: &[TradeLine],
+        fees_usd: Decimal,
+        initial_equity: Decimal,
+    ) -> Self {
         let mut wins = 0u64;
         let mut losses = 0u64;
         let mut flat = 0u64;
@@ -328,11 +341,9 @@ impl TradeStats {
             }
         }
         let closed = trades.len() as u64;
-        // Realized equity curve: start from zero PnL, walk the trades in close
-        // order, track peak-to-trough. Percentage is of the peak that preceded
-        // the trough (a drawdown cannot exceed the equity that made it).
-        let mut equity = Decimal::ZERO;
-        let mut peak = Decimal::ZERO;
+        let base_equity = initial_equity.max(Decimal::ZERO);
+        let mut equity = base_equity;
+        let mut peak = base_equity;
         let mut max_dd = Decimal::ZERO;
         let mut max_dd_pct = Decimal::ZERO;
         for t in trades {
@@ -343,10 +354,11 @@ impl TradeStats {
             let dd = peak - equity;
             if dd > max_dd {
                 max_dd = dd;
-                // Peak is > 0 whenever a drawdown exists (a fall from a positive
-                // peak), so the division is safe; guard anyway.
-                if peak > Decimal::ZERO {
-                    max_dd_pct = (dd / peak) * Decimal::ONE_HUNDRED;
+            }
+            if peak > Decimal::ZERO && dd > Decimal::ZERO {
+                let dd_pct = (dd / peak) * Decimal::ONE_HUNDRED;
+                if dd_pct > max_dd_pct {
+                    max_dd_pct = dd_pct;
                 }
             }
         }
@@ -713,6 +725,8 @@ pub struct WindowAndGridFilterSource {
     inner: Box<dyn DataSource>,
     since_ms: Option<i64>,
     round_duration_sec: Option<i64>,
+    delivered_events: u64,
+    delivered_spot_events: u64,
 }
 
 impl WindowAndGridFilterSource {
@@ -725,6 +739,8 @@ impl WindowAndGridFilterSource {
             inner,
             since_ms,
             round_duration_sec,
+            delivered_events: 0,
+            delivered_spot_events: 0,
         }
     }
 }
@@ -749,6 +765,10 @@ impl DataSource for WindowAndGridFilterSource {
                     continue;
                 }
             }
+            self.delivered_events += 1;
+            if matches!(te.event, DataEvent::Spot { .. }) {
+                self.delivered_spot_events += 1;
+            }
             return Some(te);
         }
     }
@@ -758,6 +778,9 @@ impl DataSource for WindowAndGridFilterSource {
     }
 
     fn stats(&self) -> SourceStats {
-        self.inner.stats()
+        let mut s = self.inner.stats();
+        s.events = self.delivered_events;
+        s.spot_events = self.delivered_spot_events;
+        s
     }
 }

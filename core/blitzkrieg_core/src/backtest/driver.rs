@@ -436,7 +436,11 @@ impl EventBacktester {
     /// the win-rate SSOT test (`tests/metrics_ssot.rs`) drives the exact same
     /// code the replay does, instead of a re-implementation of it.
     fn trade_stats(&self, fees_usd: Decimal) -> TradeStats {
-        TradeStats::of_trades(&self.trades, fees_usd)
+        TradeStats::of_trades_with_equity(
+            &self.trades,
+            fees_usd,
+            self.core.config().dry_seed_balance,
+        )
     }
 }
 
