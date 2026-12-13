@@ -87,9 +87,9 @@ impl DataFeed for BinanceSpotDataFeed {
             // `binance_spot_loop` never returns (reconnects forever). It must
             // run on a background task so kernel boot is never blocked before
             // the IPC socket is bound.
-            tokio::spawn(async move {
-                crate::feed::binance_spot_loop(host, config.spot_assets).await
-            });
+            tokio::spawn(
+                async move { crate::feed::binance_spot_loop(host, config.spot_assets).await },
+            );
             Ok(())
         })
     }

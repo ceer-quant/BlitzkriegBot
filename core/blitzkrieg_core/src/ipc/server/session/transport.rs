@@ -256,12 +256,12 @@ pub(crate) fn select_boot_feeds_with_spot_pref(
                     })
                     .collect();
 
-            let pref = preferred_spot_feed
-                .map(str::trim)
-                .filter(|s| !s.is_empty());
+            let pref = preferred_spot_feed.map(str::trim).filter(|s| !s.is_empty());
 
             match pref {
-                Some(raw) if raw.eq_ignore_ascii_case("none") || raw.eq_ignore_ascii_case("off") => {
+                Some(raw)
+                    if raw.eq_ignore_ascii_case("none") || raw.eq_ignore_ascii_case("off") =>
+                {
                     eprintln!("blitzkrieg-core: BK_SPOT_FEED={raw} — spot reference feed disabled");
                 }
                 Some(raw) => {
@@ -282,7 +282,8 @@ pub(crate) fn select_boot_feeds_with_spot_pref(
                             );
                         }
                     }
-                    if !matched && let Some(default_spot) = pick_default_spot_feed(&spot_candidates) {
+                    if !matched && let Some(default_spot) = pick_default_spot_feed(&spot_candidates)
+                    {
                         eprintln!(
                             "blitzkrieg-core: BK_SPOT_FEED='{raw}' matched no spot plugin — falling back to '{}'",
                             default_spot.name()
@@ -439,8 +440,7 @@ mod spot_feed_boot_tests {
         assert_eq!(none_names, vec!["polymarket"]);
 
         // Explicit `--market-plugin polymarket,chainlink` does not auto-add binance_spot.
-        let explicit_cl =
-            crate::market::active_market_plugins(&reg, Some("polymarket,chainlink"));
+        let explicit_cl = crate::market::active_market_plugins(&reg, Some("polymarket,chainlink"));
         let explicit_sel =
             select_boot_feeds_with_spot_pref(&explicit_cl, &reused, &reg, true, None);
         let explicit_names: Vec<&str> = explicit_sel.iter().map(|p| p.name()).collect();

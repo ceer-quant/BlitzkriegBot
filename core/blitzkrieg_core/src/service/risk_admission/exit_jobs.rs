@@ -610,9 +610,7 @@ impl Core {
         let mut waiting_ack = false;
         for id in maker_ids {
             let already_cancelling = self.ome.get(&id).is_some_and(|o| o.cancel_requested);
-            if !already_cancelling
-                && let Err(e) = self.cancel(&id, now_ms)
-            {
+            if !already_cancelling && let Err(e) = self.cancel(&id, now_ms) {
                 tracing::debug!(
                     target: "exit",
                     order = %id,
