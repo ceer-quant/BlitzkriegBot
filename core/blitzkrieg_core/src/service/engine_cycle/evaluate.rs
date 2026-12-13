@@ -2562,7 +2562,7 @@ mod startup_warmup_tests {
         );
         core.place(
             OrderRequest {
-                strategy: "calm_agree_5m_maker".into(),
+                strategy: "late_drift_5m_maker".into(),
                 asset: "BTC".into(),
                 direction: "up".into(),
                 token_id: "tok-btc-up".into(),
@@ -2589,7 +2589,7 @@ mod startup_warmup_tests {
         );
         core.place(
             OrderRequest {
-                strategy: "calm_agree_5m_maker".into(),
+                strategy: "late_drift_5m_maker".into(),
                 asset: "DOGE".into(),
                 direction: "up".into(),
                 token_id: "tok-doge-up".into(),
@@ -2663,7 +2663,7 @@ mod startup_warmup_tests {
         // 1. Same-direction ETH UP (2nd active directional asset alongside BTC UP):
         // should be discounted by ~0.7559x (20 -> 15.11 shares), ignoring pair_*, spread_arb, and expired rounds.
         let mut eth_up = OrderRequest {
-            strategy: "calm_agree_5m_maker".into(),
+            strategy: "late_drift_5m_maker".into(),
             asset: "ETH".into(),
             direction: "up".into(),
             token_id: "tok-eth-up".into(),
@@ -2678,7 +2678,7 @@ mod startup_warmup_tests {
         };
         assert!(core.apply_tiered_quant_sizing(
             &mut eth_up,
-            "calm_agree_5m_maker",
+            "late_drift_5m_maker",
             100,
             true,
             now_ms
@@ -2691,7 +2691,7 @@ mod startup_warmup_tests {
 
         // 2. Opposite-direction ETH DOWN while BTC UP is open: zero cross-asset discount.
         let mut eth_dn = OrderRequest {
-            strategy: "calm_agree_5m_maker".into(),
+            strategy: "late_drift_5m_maker".into(),
             asset: "ETH".into(),
             direction: "down".into(),
             token_id: "tok-eth-dn".into(),
@@ -2706,7 +2706,7 @@ mod startup_warmup_tests {
         };
         assert!(core.apply_tiered_quant_sizing(
             &mut eth_dn,
-            "calm_agree_5m_maker",
+            "late_drift_5m_maker",
             100,
             true,
             now_ms

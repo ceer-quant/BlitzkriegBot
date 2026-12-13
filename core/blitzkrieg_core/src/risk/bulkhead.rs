@@ -401,7 +401,7 @@ mod tests {
     #[test]
     fn classification_routes_strategies_into_three_orthogonal_bulkheads() {
         assert_eq!(
-            StrategyCategory::classify("calm_agree_5m_maker"),
+            StrategyCategory::classify("late_drift_5m_maker"),
             StrategyCategory::Directional
         );
         assert_eq!(
@@ -480,7 +480,7 @@ mod tests {
             check_bulkhead_admission(
                 &cfg,
                 "default",
-                "calm_agree_5m_maker",
+                "late_drift_5m_maker",
                 dec!(250),
                 dec!(0),
                 dec!(0),
