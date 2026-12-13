@@ -230,26 +230,26 @@ fn expiring_round_tokens_are_exempt_from_bid_depth_vacuum() {
 }
 
 #[test]
-fn managed_strategies_pool_reaches_19_without_duplicates() {
+fn managed_strategies_pool_reaches_17_without_duplicates() {
     let mut g = SpotPanicGuard::default();
     let managed = g.managed_strategies();
     assert_eq!(
         managed.len(),
-        19,
-        "managed_strategies should contain 19 canonical asset-agnostic strategies"
+        17,
+        "managed_strategies should contain 17 canonical asset-agnostic strategies"
     );
     let unique: HashSet<&str> = managed.iter().copied().collect();
     assert_eq!(
         unique.len(),
-        19,
+        17,
         "managed_strategies must not contain duplicates"
     );
     assert!(unique.contains("passive_market_maker"));
 
-    // Normal regime: 4 Calm + 1 Dislocation + 3 Orthogonal Alpha + 3 Pair = 11 (passive_market_maker
+    // Normal regime: 3 Calm + 3 Orthogonal Alpha + 3 Pair = 9 (passive_market_maker
     // stays in managed_strategies so auto-routing disables it during Phase 0 shadow)
-    assert_eq!(g.recommended_strategies().len(), 11);
-    assert_eq!(g.eligible_pool_for_regime().len(), 11);
+    assert_eq!(g.recommended_strategies().len(), 9);
+    assert_eq!(g.eligible_pool_for_regime().len(), 9);
     assert!(
         !g.eligible_pool_for_regime()
             .contains(&"passive_market_maker")
@@ -265,13 +265,13 @@ fn managed_strategies_pool_reaches_19_without_duplicates() {
         );
     }
 
-    // Elevated regime (> 2.5% 1h move without panic drop): 4 Elevated + 1 Dislocation + 3 Orthogonal Alpha + 3 Pair = 11
+    // Elevated regime (> 2.5% 1h move without panic drop): 4 Elevated + 3 Orthogonal Alpha + 3 Pair = 10
     let t0 = 1_700_000_000_000i64;
     g.on_spot("BTC", dec!(60000), t0);
     g.on_spot("BTC", dec!(61600), t0 + 120_000);
     assert_eq!(g.level(), SpotPanicLevel::Elevated);
-    assert_eq!(g.recommended_strategies().len(), 11);
-    assert_eq!(g.eligible_pool_for_regime().len(), 11);
+    assert_eq!(g.recommended_strategies().len(), 10);
+    assert_eq!(g.eligible_pool_for_regime().len(), 10);
     for s in g
         .recommended_strategies()
         .into_iter()
@@ -745,15 +745,14 @@ fn core_high_conviction_gate_enforces_90pct_win_prob_l2_depth_and_10s_cliff_slee
 fn smart_route_micro_vol_pool_activates_elevated_and_panic_makers_without_macro_crash() {
     let mut g = SpotPanicGuard::default();
     let t0 = 1_700_000_000_000i64;
-    // Calm 3m range (~5 bps): only calm makers + fv + pair in Normal pool.
+    // Calm 3m range (~5 bps): only calm makers + orthogonal alphas + pair in Normal pool.
     g.on_spot("BTC", dec!(60000), t0);
     g.on_spot("BTC", dec!(60030), t0 + 30_000);
     assert_eq!(g.level(), SpotPanicLevel::Normal);
     assert_eq!(g.micro_vol_tier(t0 + 30_000), MicroVolTier::Calm);
     let calm_pool = g.smart_route_target_pool(t0 + 30_000);
     assert!(calm_pool.contains(&"calm_agree_5m_maker"));
-    assert!(!calm_pool.contains(&"fv_dislocation_5m_maker"));
-    assert!(!calm_pool.contains(&"calm_drift_5m_maker"));
+    assert!(calm_pool.contains(&"reversion_fade_5m_maker"));
     assert!(!calm_pool.contains(&"elevated_dual_5m_maker"));
 
     // 22 bps 3m range (below macro 100 bps Elevated threshold): keeps Normal
@@ -908,11 +907,11 @@ fn smart_route_ev_quality_suppresses_wide_spread_short_reversal_and_weak_momentu
         .expect("severe 60s counter-trend crash < -15 bps must be rejected");
     assert!(err_mom.contains("smart_route_weak_momentum"));
 
-    // Long-gamma fv_dislocation (< 0.80) and pair_* remain exempt.
+    // Mid-round (< 0.80) makers and pair_* remain exempt.
     assert!(
         g.blocks_smart_route_ev_quality(
             "ETH",
-            "fv_dislocation_5m_maker",
+            "reversion_fade_5m_maker",
             true,
             dec!(0.45),
             Some(dec!(0.40)),
