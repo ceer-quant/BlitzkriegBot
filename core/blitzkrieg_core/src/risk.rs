@@ -27,13 +27,24 @@ pub fn is_close_intent(internal_key: &str) -> bool {
         // a re-keyed leg must not lose the close-intent status the original
         // exit key carried.
         || internal_key.starts_with("exit-escalated:")
+        // Smart Synthetic Hedge Exit ("用对冲来止损"): BUYing the opposite
+        // binary leg (either Taker `exit-hedge:` or resting 0%-fee profit-side
+        // Maker `exit-hedge-maker:`) to lock `$1.00` settlement reduces
+        // directional exposure to zero just like a closing SELL, so it keeps
+        // every close hatch.
+        || internal_key.starts_with("exit-hedge:")
+        || internal_key.starts_with("exit-hedge-maker:")
 }
 
 /// True when this request only REDUCES exposure. The kernel cannot see the
 /// book from here, so a SELL is only trusted as a close when its intent key
-/// says so; anything else stays subject to the entry freeze.
+/// says so; a synthetic hedge-exit BUY (`exit-hedge:` / `exit-hedge-maker:`)
+/// likewise locks a complete binary set and reduces directional exposure to zero.
 fn closes_exposure(req: &OrderRequest) -> bool {
-    req.side == Side::Sell && is_close_intent(&req.internal_key)
+    (req.side == Side::Sell && is_close_intent(&req.internal_key))
+        || (req.side == Side::Buy
+            && (req.internal_key.starts_with("exit-hedge:")
+                || req.internal_key.starts_with("exit-hedge-maker:")))
 }
 
 #[derive(Debug, Clone)]

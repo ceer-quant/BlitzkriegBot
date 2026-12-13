@@ -14,7 +14,10 @@ impl Core {
         // Read the LIVE risk config: a runtime update (risk_config_mut /
         // IPC) lands in the gate, not in the static CoreConfig.
         let req_is_hedge = crate::position::is_hedge_strategy(&req.strategy);
-        if req_is_hedge && !self.hedge_config.enabled {
+        if req_is_hedge
+            && req.strategy != crate::service::helpers::ARB_STRATEGY
+            && !self.hedge_config.enabled
+        {
             return Err("hedge cockpit disabled".to_string());
         }
         let cap = if req_is_hedge && self.hedge_config.budget_usd > Decimal::ZERO {

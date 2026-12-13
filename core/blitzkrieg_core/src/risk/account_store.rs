@@ -776,6 +776,7 @@ impl crate::service::Core {
         set_opt!(stop_min_time_left_sec);
         set_opt!(stop_max_spread);
         set_opt!(stop_require_spot_flip);
+        set_opt!(hedge_exit_enabled);
         self.config
             .positions
             .account_exit

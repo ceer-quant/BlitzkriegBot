@@ -118,6 +118,7 @@ impl RiskLimitsResult {
                 stop_min_time_left_sec: Some(exit.stop_min_time_left_sec),
                 stop_max_spread: Some(exit.stop_max_spread),
                 stop_require_spot_flip: Some(exit.stop_require_spot_flip),
+                hedge_exit_enabled: Some(exit.hedge_exit_enabled),
             },
             size_pct: None,
             max_positions: None,
@@ -229,6 +230,8 @@ pub struct RiskExitView {
     pub stop_max_spread: Option<Decimal>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stop_require_spot_flip: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hedge_exit_enabled: Option<bool>,
 }
 
 /// Params of `risk.setLimits` — the ONLY knobs an operator may change without a

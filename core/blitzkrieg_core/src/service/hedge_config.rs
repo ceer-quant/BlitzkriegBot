@@ -54,7 +54,9 @@ impl Default for HedgeConfig {
     fn default() -> Self {
         Self {
             version: 1,
-            enabled: true,
+            // Standalone hedge mode retired: directional strategies now use
+            // synthetic hedge-exit & profit-hedge Maker insurance instead.
+            enabled: false,
             budget_usd: Decimal::ZERO,
             max_positions: 0,
             max_positions_per_asset: 0,
@@ -70,7 +72,7 @@ impl Default for HedgeConfig {
                 .iter()
                 .map(|name| HedgeProfileConfig {
                     name: (*name).to_string(),
-                    enabled: true,
+                    enabled: false,
                     assets: "BTC,ETH,SOL,XRP".to_string(),
                 })
                 .collect(),
@@ -295,7 +297,8 @@ mod tests {
     #[test]
     fn default_hedge_config_has_three_standard_profiles_and_ev_floors() {
         let cfg = HedgeConfig::default();
-        assert!(cfg.enabled);
+        assert!(!cfg.enabled);
+        assert!(cfg.profiles.iter().all(|p| !p.enabled));
         assert_eq!(cfg.max_order_notional_usd, dec!(25));
         assert_eq!(cfg.min_leg_price, dec!(0.40));
         assert_eq!(cfg.force_hedge_leg_price, dec!(0.20));
@@ -401,6 +404,7 @@ mod tests {
             dry_seed_balance: dec!(1000),
             ..Default::default()
         });
+        core.hedge_config.enabled = true;
         let t0 = 1_700_000_000_000i64;
         core.engine_on_data(
             crate::engine::DataEvent::Book {
@@ -506,6 +510,7 @@ mod tests {
             },
             ..Default::default()
         });
+        core.hedge_config.enabled = true;
         let t0 = 1_700_000_000_000i64;
         let slot = t0 / 300_000;
         for tok in ["eth_up", "eth_down", "xrp_down"] {
@@ -635,6 +640,7 @@ mod tests {
             ..Default::default()
         };
         let mut core = Core::new(cfg.clone());
+        core.hedge_config.enabled = true;
         let engine = crate::engine::Engine::new(cfg.engine_config());
         core.enable_engine(engine);
 

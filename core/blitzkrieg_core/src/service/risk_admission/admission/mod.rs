@@ -370,7 +370,10 @@ impl Core {
                  simulated fill is booked and no position is opened",
             ));
         }
-        let is_hedge_taker_rescue = self.is_hedge_taker_rescue(&req);
+        let is_hedge_exit = req.side == Side::Buy
+            && (req.internal_key.starts_with("exit-hedge:")
+                || req.internal_key.starts_with("exit-hedge-maker:"));
+        let is_hedge_taker_rescue = self.is_hedge_taker_rescue(&req) || is_hedge_exit;
         // Scheduled venue maintenance-window guard: block new opening BUY
         // entries during PreDrain / InWindow / PostCooldown; exits (SELL /
         // close intents) and hedge taker rescues are never blocked.
@@ -681,10 +684,11 @@ impl Core {
             }
         }
 
-        // Entry gates apply to opening BUY orders only; exits (SELL) are never
-        // blocked by capacity, breaker or cooldowns.
+        // Entry gates apply to opening BUY orders only; exits (SELL) and
+        // synthetic hedge-exit BUYs (`exit-hedge:`) are never blocked by
+        // capacity, breaker, or cooldowns.
         let mut fv_prob_for_calib: Option<Decimal> = None;
-        if entry_gates && req.side == Side::Buy {
+        if entry_gates && req.side == Side::Buy && !is_hedge_exit {
             // A failing accounting audit blocks NEW entries for the affected
             // account (issue #189, multi-account audit fix). Exits (SELL) are
             // never blocked so a drifted ledger never traps a position.
@@ -793,7 +797,11 @@ impl Core {
             }
             let direction = parse_direction(&req.direction);
             let is_hedge_req = crate::position::is_hedge_strategy(&req.strategy);
-            if is_hedge_req && !is_hedge_taker_rescue && !self.hedge_config.enabled {
+            if is_hedge_req
+                && req.strategy != crate::service::helpers::ARB_STRATEGY
+                && !is_hedge_taker_rescue
+                && !self.hedge_config.enabled
+            {
                 return Err(CoreError::new(
                     CoreErrorCode::RiskRejected,
                     "hedge cockpit disabled",
@@ -832,7 +840,13 @@ impl Core {
                         };
                         self.books.get(opp_tok).and_then(|b| b.best_ask())
                     });
-                let require_ask_discount = self.spot_panic_guard.auto_route_enabled()
+                // True simultaneous dual-ask discount (`ask_up + ask_dn <= 0.995`)
+                // applies to Taker cross-book entries only; passive Maker pair
+                // quoting (`pair_*_5m_maker`) rests bids below the ask on normal
+                // `1.00-1.02` books and is already governed by `max_pair_cost`
+                // plus `blocks_fresh_entry` (TrendShock / breakout / book shock).
+                let require_ask_discount = req.mode == FillPolicy::Taker
+                    && self.spot_panic_guard.auto_route_enabled()
                     && self.hedge_config.regime_gate_enabled;
                 if let Some(reason) = self.hedge_regime_guard.blocks_fresh_pair_ev(
                     &req.asset,

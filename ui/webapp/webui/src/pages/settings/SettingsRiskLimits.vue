@@ -11,8 +11,8 @@
  */
 import { computed, onMounted, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
-import { ChevronRight, RefreshCw, RotateCcw, Save, ShieldCheck } from 'lucide-vue-next'
-import { type RiskBound, type RiskLimitsDoc } from '@/api/client'
+import { ChevronRight, RefreshCw, RotateCcw, Save, ShieldCheck, Shield } from 'lucide-vue-next'
+import { api, type RiskBound, type RiskLimitsDoc } from '@/api/client'
 import { finiteNumber } from '@/lib/format'
 import { usePanelStore } from '@/stores/panel'
 import { useRiskLimitsStore } from '@/stores/risk-limits'
@@ -230,6 +230,31 @@ function setMakerFirst(on: boolean): void {
 }
 const makerFirstSupported = computed(() => riskDoc.value?.exit.strategyExitMakerFirst !== undefined)
 
+const hedgeExitSupported = computed(() => riskDoc.value?.exit.hedgeExitEnabled !== undefined)
+const hedgeExitEnabled = computed(() => riskDoc.value?.exit.hedgeExitEnabled === true)
+const hedgeExitBusy = ref(false)
+
+async function toggleHedgeExit(): Promise<void> {
+  if (!hedgeExitSupported.value || hedgeExitBusy.value || riskSaving.value || riskBusy.value) return
+  const next = !hedgeExitEnabled.value
+  hedgeExitBusy.value = true
+  riskErr.value = null
+  try {
+    const res = await api.riskSetExit({
+      accountId: effectiveAccountId.value,
+      hedgeExitEnabled: next,
+      reason: 'webui 顶部按钮：用对冲来止损',
+    })
+    if (res.error) throw new Error(res.error)
+    editBufs.value['hedgeExitEnabled'] = String(next)
+    await loadRisk()
+  } catch (e) {
+    riskErr.value = e instanceof Error ? e.message : String(e)
+  } finally {
+    hedgeExitBusy.value = false
+  }
+}
+
 function buildExitPatch(): Record<string, string | number | boolean> | string {
   const e = riskDoc.value?.exit
   if (!e) return '读不到退出纪律当前值'
@@ -279,6 +304,38 @@ onMounted(() => void loadRisk())
     </AlertBanner>
 
     <template v-else>
+      <!-- 顶部快捷开关：用对冲来止损（智能合成对冲离场） -->
+      <div
+        class="mt-3 flex flex-wrap items-center justify-between gap-2.5 rounded-lg border px-3 py-2.5 transition-colors"
+        :class="hedgeExitEnabled
+          ? 'border-up/40 bg-up/10'
+          : 'border-line bg-panel-2/40'"
+        data-hedge-exit-bar
+      >
+        <div class="min-w-0 flex-1">
+          <div class="flex items-center gap-2">
+            <Shield class="size-3.5 shrink-0" :class="hedgeExitEnabled ? 'text-up' : 'text-faint-fg'" />
+            <span class="text-[12.5px] font-semibold text-fg">用对冲来止损</span>
+            <Badge :variant="hedgeExitEnabled ? 'up' : 'default'" dot>
+              {{ hedgeExitSupported ? (hedgeExitEnabled ? '已开启' : '未开启') : '内核不支持' }}
+            </Badge>
+          </div>
+          <p class="mt-0.5 text-[11px] leading-snug text-muted-fg">
+            盈利单自动预挂 0% 手续费对手腿 Maker 保险单锁定目标止盈；止损或移动止盈触发时，实时对比直接卖出与买对手腿锁 $1 结算，暴跌买盘空心或净回收更高时自动买对手腿对冲逃生。
+          </p>
+        </div>
+        <Button
+          :variant="hedgeExitEnabled ? 'up' : 'outline'"
+          size="sm"
+          :disabled="!hedgeExitSupported || hedgeExitBusy || riskSaving || riskBusy"
+          data-hedge-exit-toggle
+          @click="toggleHedgeExit"
+        >
+          <Shield class="size-3.5" />
+          {{ hedgeExitBusy ? '切换中…' : (hedgeExitEnabled ? '用对冲来止损：已开' : '用对冲来止损') }}
+        </Button>
+      </div>
+
       <!-- 1. 每单下多少（2 项） -->
       <div class="mt-3" data-risk-group="sizing">
         <div class="label-micro">每单下多少</div>

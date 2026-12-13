@@ -145,6 +145,7 @@ fn core_with_pair_overrides(entry_maker: Option<bool>, overrides: &[(&str, &str)
     // 600-share pair orders; inherit global notional cap instead of the $25
     // default hedge cockpit floor.
     let mut hc = c.hedge_config().clone();
+    hc.enabled = true;
     hc.max_order_notional_usd = Decimal::ZERO;
     c.set_hedge_config(hc)
         .expect("fixture inherits global max_order_notional");

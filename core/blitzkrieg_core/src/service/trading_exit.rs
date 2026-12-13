@@ -456,6 +456,12 @@ impl Core {
             current.stop_require_spot_flip,
             patch.stop_require_spot_flip,
         );
+        plan_bool(
+            &mut changes,
+            "hedgeExitEnabled",
+            current.hedge_exit_enabled,
+            patch.hedge_exit_enabled,
+        );
         if reset_defaults {
             changes.retain(|c| c.from != c.to);
             if changes.is_empty() {

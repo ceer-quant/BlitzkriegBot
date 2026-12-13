@@ -18,6 +18,7 @@ const INLINE_KEYS = new Set<keyof RiskExitView>([
   'forceExitSec',
   'trailingEnabled',
   'strategyExitMakerFirst',
+  'hedgeExitEnabled',
 ])
 
 const groupedFields = computed(() =>

@@ -947,6 +947,8 @@ pub(crate) fn builtin_registry() -> blitzkrieg_core::market::registry::MarketPlu
     reg.register(Box::new(polymarket_extension::PolymarketPlugin::new()));
     #[cfg(feature = "chainlink")]
     reg.register(Box::new(chainlink_extension::ChainlinkPlugin::new()));
+    #[cfg(feature = "binance_spot")]
+    reg.register(Box::new(binance_spot_extension::BinanceSpotPlugin::new()));
     #[cfg(feature = "kalshi")]
     reg.register(Box::new(kalshi_extension::KalshiPlugin::new()));
     #[cfg(feature = "predictfun")]
@@ -954,6 +956,8 @@ pub(crate) fn builtin_registry() -> blitzkrieg_core::market::registry::MarketPlu
     #[cfg(feature = "polysimulator")]
     reg.register(Box::new(polysimulator_extension::PolySimulatorPlugin::new()));
     #[cfg(not(feature = "polymarket"))]
+    #[cfg(not(feature = "chainlink"))]
+    #[cfg(not(feature = "binance_spot"))]
     #[cfg(not(feature = "kalshi"))]
     #[cfg(not(feature = "predictfun"))]
     #[cfg(not(feature = "polysimulator"))]

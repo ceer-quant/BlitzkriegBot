@@ -2547,6 +2547,7 @@ mod startup_warmup_tests {
             ..Default::default()
         });
         core.set_balance(dec!(500));
+        core.hedge_config.enabled = true;
         core.spot_panic_guard.set_auto_route(true);
         let now_ms = 1_700_000_200_000_i64;
         let active_slot = (now_ms / 300_000) * 300;
