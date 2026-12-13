@@ -948,6 +948,7 @@ fn passive_maker_buy_below_ask_passes_adverse_slippage_guard_while_overpay_is_re
         ..Default::default()
     });
     c.spot_panic_guard = crate::spot_panic::SpotPanicGuard::disabled();
+    c.hedge_config.enabled = true;
     c.set_balance(dec!(1000));
     let t = 1_700_000_000_000i64;
 
@@ -1013,6 +1014,7 @@ fn pair_collector_legs_bypass_same_direction_round_cap_and_do_not_consume_direct
         ..Default::default()
     });
     c.spot_panic_guard = crate::spot_panic::SpotPanicGuard::disabled();
+    c.hedge_config.enabled = true;
     c.set_balance(dec!(1000));
     let t = 1_700_000_000_000i64;
     let slot = 1_700_000_000i64;
@@ -1107,6 +1109,7 @@ fn pair_strategy_bypasses_toxic_flow_ask_surge_while_directional_is_blocked() {
         ..Default::default()
     });
     c.spot_panic_guard = crate::spot_panic::SpotPanicGuard::disabled();
+    c.hedge_config.enabled = true;
     c.set_balance(dec!(1000));
     let t = 1_700_000_000_000i64;
 
@@ -1157,6 +1160,7 @@ fn pair_strategy_single_leg_maker_is_exempt_from_stale_maker_entry_sweep() {
         ..Default::default()
     });
     c.spot_panic_guard = crate::spot_panic::SpotPanicGuard::disabled();
+    c.hedge_config.enabled = true;
     c.set_balance(dec!(1000));
     let t0 = 1_700_000_000_000i64;
 
@@ -1247,6 +1251,7 @@ fn pair_strategy_completion_allows_one_dollar_or_above_for_stop_loss_hedge() {
         ..Default::default()
     });
     c.spot_panic_guard = crate::spot_panic::SpotPanicGuard::disabled();
+    c.hedge_config.enabled = true;
     c.set_balance(dec!(1000));
     let t = 1_700_000_000_000i64;
 

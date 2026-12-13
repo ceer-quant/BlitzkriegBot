@@ -797,7 +797,11 @@ impl Core {
             }
             let direction = parse_direction(&req.direction);
             let is_hedge_req = crate::position::is_hedge_strategy(&req.strategy);
-            if is_hedge_req && !is_hedge_taker_rescue && !self.hedge_config.enabled {
+            if is_hedge_req
+                && req.strategy != crate::service::helpers::ARB_STRATEGY
+                && !is_hedge_taker_rescue
+                && !self.hedge_config.enabled
+            {
                 return Err(CoreError::new(
                     CoreErrorCode::RiskRejected,
                     "hedge cockpit disabled",

@@ -1062,6 +1062,7 @@ fn pair_order(
 fn a_merge_intent_collects_one_dollar_per_pair_and_the_audit_stays_true() {
     let dir = scratch("merge-pair");
     let mut c = settling_core(&dir, dec!(10));
+    c.hedge_config.enabled = true;
     c.book_snapshot("tok-up", vec![], vec![(dec!(0.48), dec!(100))], 1);
     let (_id, status) = c
         .place(
@@ -1151,6 +1152,7 @@ fn a_merge_intent_collects_one_dollar_per_pair_and_the_audit_stays_true() {
 fn a_merge_intent_without_a_pair_collects_nothing() {
     let dir = scratch("merge-one-sided");
     let mut c = settling_core(&dir, dec!(10));
+    c.hedge_config.enabled = true;
     c.book_snapshot("tok-up", vec![], vec![(dec!(0.48), dec!(100))], 1);
     let (_id, status) = c
         .place(
@@ -1191,6 +1193,7 @@ fn a_merge_intent_without_a_pair_collects_nothing() {
 fn a_failed_merge_receipt_never_credits_cash() {
     let dir = scratch("merge-failed");
     let mut c = settling_core(&dir, dec!(10));
+    c.hedge_config.enabled = true;
     c.book_snapshot("tok-up", vec![], vec![(dec!(0.48), dec!(100))], 1);
     let (_id, status) = c
         .place(
@@ -1313,6 +1316,7 @@ fn a_merge_result_for_an_unknown_claim_credits_nothing() {
 fn a_merge_claim_survives_a_restart_and_credits_once() {
     let dir = scratch("merge-restart");
     let mut c = settling_core(&dir, dec!(10));
+    c.hedge_config.enabled = true;
     c.book_snapshot("tok-up", vec![], vec![(dec!(0.48), dec!(100))], 1);
     let (_id, status) = c
         .place(

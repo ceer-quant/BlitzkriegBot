@@ -122,6 +122,7 @@ fn core_with_atomic_dip(virtual_cap: Option<Decimal>, assets: &[&str]) -> Core {
     .unwrap();
     assert!(eng.set_strategy_enabled("pair_dip", true));
     c.enable_engine(eng);
+    c.hedge_config.enabled = true;
     c
 }
 
