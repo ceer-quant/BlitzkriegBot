@@ -951,3 +951,121 @@ fn high_frequency_spot_stream_buckets_cleanly_without_freezing_rings() {
         "expected ~15 bps 180s realized range under 20Hz stream, got {vol}"
     );
 }
+
+#[test]
+fn market_pattern_recognition_classifies_all_microstructures_and_enforces_dwell() {
+    let base_slot_ms = 1_700_000_100_000i64; // exact 300s boundary
+
+    // 1. Trending: clean monotonic 4-coin rally (high ER >= 0.55 + 4/4 consensus)
+    //    -> suppresses `reversion_fade_5m_maker` while keeping trend/calm/pair strategies.
+    let mut g_trend = SpotPanicGuard::default();
+    for step in 0..=10 {
+        let ts = base_slot_ms + step * 5_000;
+        let k = Decimal::from(step);
+        g_trend.on_spot("BTC", dec!(60000) + k * dec!(12), ts);
+        g_trend.on_spot("ETH", dec!(3000) + k * dec!(0.6), ts);
+        g_trend.on_spot("SOL", dec!(150) + k * dec!(0.03), ts);
+        g_trend.on_spot("XRP", dec!(2.0) + k * dec!(0.0004), ts);
+    }
+    let t_trend = base_slot_ms + 50_000;
+    g_trend.tick(t_trend);
+    assert_eq!(g_trend.market_pattern(), MarketPattern::Trending);
+    assert!(g_trend.take_pattern_changed());
+    let trend_pool = g_trend.smart_route_target_pool(t_trend);
+    assert!(!trend_pool.contains(&"reversion_fade_5m_maker"));
+    assert!(trend_pool.contains(&"calm_agree_5m_maker"));
+    assert!(trend_pool.contains(&"btc_lead_lag_5m_taker"));
+    assert!(trend_pool.contains(&"pair_tight_5m_maker"));
+
+    // 2. Defensive preemption: ChopWhipsaw (>=2 round-open flips + low ER < 0.30)
+    //    preempts Trending immediately even inside the 30s dwell window!
+    let chop_prices = [
+        dec!(60000),
+        dec!(60040),
+        dec!(59960),
+        dec!(60040),
+        dec!(59960),
+        dec!(60000),
+    ];
+    let mut t_chop = t_trend + 5_000;
+    for px in chop_prices {
+        t_chop += 2_000;
+        g_trend.on_spot("BTC", px, t_chop);
+    }
+    g_trend.tick(t_chop);
+    assert_eq!(g_trend.market_pattern(), MarketPattern::ChopWhipsaw);
+    let chop_pool = g_trend.smart_route_target_pool(t_chop);
+    assert!(chop_pool.contains(&"reversion_fade_5m_maker"));
+    assert!(chop_pool.contains(&"obi_pressure_5m_maker"));
+    assert!(chop_pool.contains(&"pair_tight_5m_maker"));
+    assert!(!chop_pool.contains(&"calm_agree_5m_maker"));
+    assert!(!chop_pool.contains(&"btc_lead_lag_5m_taker"));
+
+    // 3. Divergence: BTC surges +20 bps while ETH/SOL/XRP drop -15 bps
+    //    -> disables `calm_agree_5m_maker`, keeps `beta_diverge_5m_maker`.
+    let mut g_div = SpotPanicGuard::default();
+    let t_div0 = base_slot_ms;
+    for step in 0..=6 {
+        let ts = t_div0 + step * 5_000;
+        let k = Decimal::from(step);
+        g_div.on_spot("BTC", dec!(60000) + k * dec!(20), ts);
+        g_div.on_spot("ETH", dec!(3000) - k * dec!(0.8), ts);
+        g_div.on_spot("SOL", dec!(150) + k * dec!(0.05), ts);
+        g_div.on_spot("XRP", dec!(2.0) - k * dec!(0.0006), ts);
+    }
+    let t_div = t_div0 + 30_000;
+    g_div.tick(t_div);
+    assert_eq!(g_div.market_pattern(), MarketPattern::Divergence);
+    let div_pool = g_div.smart_route_target_pool(t_div);
+    assert!(!div_pool.contains(&"calm_agree_5m_maker"));
+    assert!(div_pool.contains(&"beta_diverge_5m_maker"));
+    assert!(div_pool.contains(&"btc_lead_lag_5m_taker"));
+
+    // 4. VolSqueeze: 180s range >= 15 bps followed by tight 45s coil <= 2 bps.
+    let mut g_sq = SpotPanicGuard::default();
+    let t_sq0 = base_slot_ms;
+    g_sq.on_spot("BTC", dec!(60000), t_sq0);
+    g_sq.on_spot("BTC", dec!(60100), t_sq0 + 20_000);
+    g_sq.on_spot("BTC", dec!(60050), t_sq0 + 80_000);
+    for step in 0..=8 {
+        let ts = t_sq0 + 100_000 + step * 5_000;
+        let px = if step % 2 == 0 {
+            dec!(60050)
+        } else {
+            dec!(60055)
+        };
+        g_sq.on_spot("BTC", px, ts);
+    }
+    let t_sq = t_sq0 + 140_000;
+    g_sq.tick(t_sq);
+    assert_eq!(g_sq.market_pattern(), MarketPattern::VolSqueeze);
+    let sq_pool = g_sq.smart_route_target_pool(t_sq);
+    assert!(sq_pool.contains(&"vol_squeeze_5m_maker"));
+    assert!(sq_pool.contains(&"obi_pressure_5m_maker"));
+    assert!(sq_pool.contains(&"depth_vacuum_5m_taker"));
+    assert!(!sq_pool.contains(&"calm_agree_5m_maker"));
+
+    // 5. ThinBookStress: 2 drained tokens (< 4 global Panic threshold)
+    //    -> routes `depth_vacuum_5m_taker`, `obi_pressure_5m_maker`, `pair_*`.
+    let mut g_thin = SpotPanicGuard::default();
+    g_thin.on_spot("BTC", dec!(60000), base_slot_ms);
+    for tok in ["tok-a", "tok-b"] {
+        g_thin.on_book_bids(tok, &[(dec!(0.50), dec!(300))], base_slot_ms);
+    }
+    let t_thin = base_slot_ms + 25_000;
+    g_thin.on_spot("BTC", dec!(60000), t_thin);
+    for tok in ["tok-a", "tok-b"] {
+        g_thin.on_book_bids(tok, &[(dec!(0.50), dec!(300))], t_thin);
+        g_thin.on_book_bids(tok, &[(dec!(0.48), dec!(20))], t_thin + 500);
+    }
+    g_thin.tick(t_thin + 600);
+    assert_eq!(g_thin.level(), SpotPanicLevel::Normal);
+    assert_eq!(g_thin.market_pattern(), MarketPattern::ThinBookStress);
+    let snap = g_thin.market_pattern_snapshot(t_thin + 600);
+    assert_eq!(snap.pattern, "thin_book_stress");
+    assert_eq!(snap.metrics.drained_tokens, 2);
+    let thin_pool = g_thin.smart_route_target_pool(t_thin + 600);
+    assert!(thin_pool.contains(&"depth_vacuum_5m_taker"));
+    assert!(thin_pool.contains(&"pair_tight_5m_maker"));
+    assert!(!thin_pool.contains(&"calm_agree_5m_maker"));
+}

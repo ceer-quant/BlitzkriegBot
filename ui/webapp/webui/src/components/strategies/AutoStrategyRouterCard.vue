@@ -9,7 +9,7 @@
  *   与系统资金风控，平仓与止损始终放行。
  */
 import { computed, onMounted, ref, watch } from 'vue'
-import { Activity, ShieldAlert, Sparkles, Zap } from 'lucide-vue-next'
+import { Activity, Compass, ShieldAlert, Sparkles, Zap } from 'lucide-vue-next'
 import { api } from '@/api/client'
 import type { StrategyAutoRouteStatusDoc } from '@/api/strategy'
 import { usePanelStore } from '@/stores/panel'
@@ -61,6 +61,11 @@ async function toggleAutoRoute(next: boolean): Promise<void> {
         ...status.value,
         enabled: res.enabled,
         regime: res.regime,
+        marketPattern: res.marketPattern,
+        patternConfidence: res.patternConfidence,
+        patternReason: res.patternReason,
+        patternHoldRemainingSecs: res.patternHoldRemainingSecs,
+        patternMetrics: res.patternMetrics,
         confidenceIndex: res.confidenceIndex,
         reason: res.reason,
         cooldownRemainingSecs: res.cooldownRemainingSecs,
@@ -143,6 +148,47 @@ const confidencePct = computed(() => {
   return Math.max(0, Math.min(100, Math.round(v)))
 })
 
+const patternMeta = computed(() => {
+  if (!status.value?.marketPattern) return null
+  const p = status.value.marketPattern
+  const map: Record<string, { label: string; badge: 'up' | 'down' | 'gold' | 'outline' }> = {
+    trending: { label: '单边趋势 · Trending', badge: 'up' },
+    chop_whipsaw: { label: '震荡洗盘 · Chop', badge: 'down' },
+    vol_squeeze: { label: '波动挤压 · Squeeze', badge: 'gold' },
+    divergence: { label: '跨币分化 · Divergence', badge: 'gold' },
+    thin_book_stress: { label: '盘口失衡 · ThinBook', badge: 'down' },
+    balanced: { label: '温和均衡 · Balanced', badge: 'outline' },
+  }
+  const info = map[p] ?? { label: p, badge: 'outline' as const }
+  const confRaw = Number(status.value.patternConfidence)
+  const confPct = Number.isFinite(confRaw) ? Math.max(0, Math.min(100, Math.round(confRaw))) : null
+  return {
+    ...info,
+    confPct,
+    holdSecs: Math.max(0, Math.round(Number(status.value.patternHoldRemainingSecs ?? 0))),
+    reason: status.value.patternReason ?? '',
+  }
+})
+
+const patternMetricChips = computed(() => {
+  const m = status.value?.patternMetrics
+  if (!m) return []
+  const num = (v: unknown, digits = 2) => {
+    const n = Number(v)
+    return Number.isFinite(n) ? n.toFixed(digits) : '—'
+  }
+  const flips = Number.isFinite(Number(m.whipsawFlips)) ? Math.round(Number(m.whipsawFlips)) : 0
+  const aligned = Number.isFinite(Number(m.consensusAligned)) ? Math.round(Number(m.consensusAligned)) : 0
+  const tracked = Number.isFinite(Number(m.consensusTracked)) ? Math.round(Number(m.consensusTracked)) : 0
+  return [
+    { k: '效率 ER', v: num(m.efficiencyRatio, 2) },
+    { k: '穿越 Flips', v: `${flips}次` },
+    { k: '压缩比', v: num(m.volCompression, 2) },
+    { k: '离散', v: `${num(m.crossAssetDispersionBps, 1)} bps` },
+    { k: '共识', v: `${aligned}/${tracked}` },
+  ]
+})
+
 const recommendedStrategies = computed(() =>
   (status.value?.recommendedStrategies ?? []).filter((name) => isOrdinaryStrategy(name)),
 )
@@ -182,6 +228,9 @@ watch(
           <Sparkles class="size-4 shrink-0 text-primary" />
           <span class="text-[14px] font-semibold tracking-tight">自动选择合适策略进行交易</span>
           <Badge :variant="regimeMeta.badge" :dot="Boolean(status)">{{ regimeMeta.label }}</Badge>
+          <Badge v-if="patternMeta" :variant="patternMeta.badge" :title="patternMeta.reason">
+            {{ patternMeta.label }}
+          </Badge>
           <Badge v-if="status?.shadowEnabled" variant="outline">影子引擎 2.0 运行中</Badge>
           <Badge v-if="status?.shadowFrozenByPanic" variant="down">恐慌期进化已冻结</Badge>
         </div>
@@ -242,6 +291,29 @@ watch(
               触发依据：{{ status.reason }}
             </div>
           </div>
+        </div>
+        <div
+          v-if="patternMeta && patternMetricChips.length"
+          class="mt-2.5 flex flex-wrap items-center gap-x-3 gap-y-1 rounded border border-line/70 bg-panel/50 px-2.5 py-1.5 text-[11px]"
+        >
+          <span class="inline-flex items-center gap-1 font-medium text-fg">
+            <Compass class="size-3 shrink-0 text-primary" />
+            形态指标
+            <span v-if="patternMeta.confPct !== null" class="num text-muted-fg">
+              ({{ patternMeta.confPct }}%)
+            </span>
+          </span>
+          <span
+            v-for="chip in patternMetricChips"
+            :key="chip.k"
+            class="num text-muted-fg"
+          >
+            {{ chip.k }}
+            <span class="ml-0.5 font-mono text-fg">{{ chip.v }}</span>
+          </span>
+          <span v-if="patternMeta.holdSecs > 0" class="num text-faint-fg">
+            滞回 {{ patternMeta.holdSecs }}s
+          </span>
         </div>
         <div v-if="recommendedStrategies.length" class="mt-2.5 flex flex-wrap items-center gap-1.5">
           <span class="text-[11px] text-faint-fg">当前行情适配策略：</span>
