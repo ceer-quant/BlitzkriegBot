@@ -213,11 +213,10 @@ impl Default for SpotPanicConfig {
     fn default() -> Self {
         let mut exempt_strategies = HashSet::new();
         for s in [
-            // 4 canonical Panic makers (asset-agnostic)
+            // 3 canonical Panic makers (asset-agnostic)
             "panic_crush_5m_maker",
             "panic_dual_5m_maker",
             "panic_mom_5m_maker",
-            "panic_swarm_5m_maker",
             // 3 canonical directionless pair-discount merge collectors
             "pair_tight_5m_maker",
             "pair_mid_5m_maker",
@@ -706,11 +705,10 @@ impl SpotPanicGuard {
                 "pair_passive_5m_maker",
             ],
             SpotPanicLevel::Panic => vec![
-                // 4 canonical Panic makers
+                // 3 canonical Panic makers
                 "panic_crush_5m_maker",
                 "panic_dual_5m_maker",
                 "panic_mom_5m_maker",
-                "panic_swarm_5m_maker",
                 // 3 canonical Pair-Discount merge collectors
                 "pair_tight_5m_maker",
                 "pair_mid_5m_maker",
@@ -734,11 +732,10 @@ impl SpotPanicGuard {
             "elevated_mom_5m_maker",
             "elevated_agree_5m_maker",
             "elevated_snr_5m_maker",
-            // 4 canonical Panic makers
+            // 3 canonical Panic makers
             "panic_crush_5m_maker",
             "panic_dual_5m_maker",
             "panic_mom_5m_maker",
-            "panic_swarm_5m_maker",
             // 1 long-gamma fast-vs-TWAP dislocation maker
             "fv_dislocation_5m_maker",
             // 1 deep-water passive market maker
@@ -919,8 +916,8 @@ impl SpotPanicGuard {
     /// directional selection: keeps high-frequency positive-EV directional makers
     /// (`calm_agree`, `calm_dual`, `calm_snr`) active in `Normal` while excluding
     /// negative-EV `calm_drift` and `fv_dislocation` from `Normal`/`Elevated`,
-    /// and gating `panic_*` makers (including `panic_swarm`) strictly to `Panic`
-    /// macro or micro-vol stress tiers.
+    /// and gating `panic_*` makers strictly to `Panic` macro or micro-vol stress
+    /// tiers.
     pub fn smart_route_target_pool(&self, now_ms: i64) -> Vec<&'static str> {
         let mut pool = self.eligible_pool_for_regime();
         match self.level() {
@@ -931,7 +928,6 @@ impl SpotPanicGuard {
                         "panic_crush_5m_maker",
                         "panic_dual_5m_maker",
                         "panic_mom_5m_maker",
-                        "panic_swarm_5m_maker",
                     ] {
                         if !pool.contains(&s) {
                             pool.push(s);

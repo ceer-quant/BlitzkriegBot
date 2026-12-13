@@ -920,7 +920,7 @@ mod auto_route_tests {
                 "elevated_mom_5m_maker",
                 "pair_tight_5m_maker",
                 "panic_dual_5m_maker",
-                "panic_swarm_5m_maker",
+                "panic_crush_5m_maker",
                 "twap_sniper",
                 "cross_venue_arb",
             ] {
@@ -931,7 +931,7 @@ mod auto_route_tests {
             engine.set_strategy_enabled("twap_sniper", true);
             engine.set_strategy_enabled("cross_venue_arb", true);
             engine.set_strategy_enabled("panic_dual_5m_maker", true);
-            engine.set_strategy_enabled("panic_swarm_5m_maker", true);
+            engine.set_strategy_enabled("panic_crush_5m_maker", true);
         }
 
         let t0 = 1_700_000_000_000i64;
@@ -946,7 +946,7 @@ mod auto_route_tests {
         assert!(en1.contains(&"pair_tight_5m_maker".to_string()));
         assert!(!en1.contains(&"elevated_mom_5m_maker".to_string()));
         assert!(!en1.contains(&"panic_dual_5m_maker".to_string()));
-        assert!(!en1.contains(&"panic_swarm_5m_maker".to_string()));
+        assert!(!en1.contains(&"panic_crush_5m_maker".to_string()));
         assert!(!en1.contains(&"twap_sniper".to_string()));
         assert!(en1.contains(&"cross_venue_arb".to_string()));
 
@@ -960,7 +960,7 @@ mod auto_route_tests {
         assert!(!en2.contains(&"calm_snr_5m_maker".to_string()));
         assert!(!en2.contains(&"twap_sniper".to_string()));
         assert!(en2.contains(&"panic_dual_5m_maker".to_string()));
-        assert!(en2.contains(&"panic_swarm_5m_maker".to_string()));
+        assert!(en2.contains(&"panic_crush_5m_maker".to_string()));
         assert!(en2.contains(&"pair_tight_5m_maker".to_string()));
         assert!(en2.contains(&"cross_venue_arb".to_string()));
 
@@ -984,7 +984,7 @@ mod auto_route_tests {
         assert!(en3.contains(&"calm_snr_5m_maker".to_string()));
         assert!(en3.contains(&"pair_tight_5m_maker".to_string()));
         assert!(!en3.contains(&"panic_dual_5m_maker".to_string()));
-        assert!(!en3.contains(&"panic_swarm_5m_maker".to_string()));
+        assert!(!en3.contains(&"panic_crush_5m_maker".to_string()));
         assert!(!en3.contains(&"twap_sniper".to_string()));
         assert!(en3.contains(&"cross_venue_arb".to_string()));
 

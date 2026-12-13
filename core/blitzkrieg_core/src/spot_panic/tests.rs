@@ -235,13 +235,13 @@ fn managed_strategies_pool_reaches_16_without_duplicates() {
     let managed = g.managed_strategies();
     assert_eq!(
         managed.len(),
-        17,
-        "managed_strategies should contain 17 canonical asset-agnostic strategies"
+        16,
+        "managed_strategies should contain 16 canonical asset-agnostic strategies"
     );
     let unique: HashSet<&str> = managed.iter().copied().collect();
     assert_eq!(
         unique.len(),
-        17,
+        16,
         "managed_strategies must not contain duplicates"
     );
     assert!(unique.contains("passive_market_maker"));
@@ -283,12 +283,12 @@ fn managed_strategies_pool_reaches_16_without_duplicates() {
         );
     }
 
-    // Panic regime (> 2% 1m crash): 4 Panic + 3 Pair-Discount = 7 (all exempt)
+    // Panic regime (> 2% 1m crash): 3 Panic + 3 Pair-Discount = 6 (all exempt)
     g.on_spot("BTC", dec!(58000), t0 + 121_000);
     assert_eq!(g.level(), SpotPanicLevel::Panic);
-    assert_eq!(g.recommended_strategies().len(), 7);
-    assert_eq!(g.eligible_pool_for_regime().len(), 7);
-    assert_eq!(g.exempt_strategies_sorted().len(), 7);
+    assert_eq!(g.recommended_strategies().len(), 6);
+    assert_eq!(g.eligible_pool_for_regime().len(), 6);
+    assert_eq!(g.exempt_strategies_sorted().len(), 6);
     for s in g
         .recommended_strategies()
         .into_iter()
@@ -752,23 +752,21 @@ fn smart_route_micro_vol_pool_activates_elevated_and_panic_makers_without_macro_
     assert_eq!(g.micro_vol_tier(t0 + 30_000), MicroVolTier::Calm);
     let calm_pool = g.smart_route_target_pool(t0 + 30_000);
     assert!(calm_pool.contains(&"calm_agree_5m_maker"));
-    assert!(!calm_pool.contains(&"panic_swarm_5m_maker"));
     assert!(!calm_pool.contains(&"fv_dislocation_5m_maker"));
     assert!(!calm_pool.contains(&"calm_drift_5m_maker"));
     assert!(!calm_pool.contains(&"elevated_dual_5m_maker"));
 
     // 22 bps 3m range (below macro 100 bps Elevated threshold): keeps Normal
-    // high-conviction calm pool without injecting noisy elevated_* or panic_swarm.
+    // high-conviction calm pool without injecting noisy elevated_* makers.
     g.on_spot("BTC", dec!(60132), t0 + 60_000);
     assert_eq!(g.level(), SpotPanicLevel::Normal);
     assert_eq!(g.micro_vol_tier(t0 + 60_000), MicroVolTier::Elevated);
     let elev_pool = g.smart_route_target_pool(t0 + 60_000);
     assert!(elev_pool.contains(&"calm_dual_5m_maker"));
-    assert!(!elev_pool.contains(&"panic_swarm_5m_maker"));
     assert!(!elev_pool.contains(&"elevated_dual_5m_maker"));
 
     // 32 bps 3m range (>= 28 bps Panic micro-vol, still below macro 200 bps Panic crash):
-    // activates panic_crush / panic_dual / panic_mom / panic_swarm without halting calm books!
+    // activates panic_crush / panic_dual / panic_mom without halting calm books!
     g.on_spot("BTC", dec!(60192), t0 + 90_000);
     assert_eq!(g.level(), SpotPanicLevel::Normal);
     assert_eq!(g.micro_vol_tier(t0 + 90_000), MicroVolTier::Panic);
@@ -776,7 +774,6 @@ fn smart_route_micro_vol_pool_activates_elevated_and_panic_makers_without_macro_
     assert!(panic_pool.contains(&"panic_crush_5m_maker"));
     assert!(panic_pool.contains(&"panic_dual_5m_maker"));
     assert!(panic_pool.contains(&"panic_mom_5m_maker"));
-    assert!(panic_pool.contains(&"panic_swarm_5m_maker"));
 }
 
 #[test]
