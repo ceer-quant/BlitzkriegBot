@@ -112,6 +112,7 @@ impl Core {
         // parameter registry, so installing an engine never leaves the overlay
         // unwired.
         self.rewire_hot_params(now_ms());
+        self.apply_slow_mm_config_to_engine(false);
     }
 
     pub fn has_engine(&self) -> bool {

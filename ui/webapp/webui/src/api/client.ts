@@ -64,7 +64,7 @@ import { executionPolicyApi, type PolicyConditionField, type PolicyOpWire, type 
 import { blueprintApi, type BlueprintCompileDoc, type BlueprintSaveBody, type BlueprintSaveDoc, type BlueprintLoadDoc, type BlueprintLoadSourceDoc, type BlueprintSaveSourceBody, type BlueprintSaveSourceDoc, type BlueprintSchemaDoc } from './blueprint.ts'
 import { smartMoneyApi, type RadarCandidateDoc, type RadarScanDoc, type SmartMoneyAnalyzeDoc, type StrategyArchetype, type WalletFingerprintDoc } from './smart-money.ts'
 import { strategyMinerApi, type MinerChampionRow, type MinerGenealogyDoc, type MinerStoneRow, type MinerCycleDoc, type StrategyMinerStatusDoc, type StrategyMinerRunBody, type StrategyMinerActionDoc, type ToolPluginHealthDoc, type ToolPluginRowDoc, type ToolPluginsDoc } from './strategy-miner.ts'
-import { slowMmApi, type SlowMmPreset, type SlowMmPullReason, type SlowMmConfigDoc, type SlowMmMarketRowDoc, type SlowMmStatusDoc, type SlowMmConfigPatchBody } from './slow-mm.ts'
+import { slowMmApi, type SlowMmPreset, type SlowMmPullReason, type SlowMmConfigDoc, type SlowMmLivePositionDoc, type SlowMmLiveOrderDoc, type SlowMmLiveSummaryDoc, type SlowMmMarketRowDoc, type SlowMmStatusDoc, type SlowMmConfigPatchBody } from './slow-mm.ts'
 import { ApiError, ping, login, logout, getToken, setToken, clearToken, hasToken, LOGIN_AT_KEY, loginAt, request } from './core.ts'
 
 export type {
@@ -108,7 +108,8 @@ export type {
   MinerChampionRow, MinerGenealogyDoc, MinerStoneRow, MinerCycleDoc,
   StrategyMinerStatusDoc, StrategyMinerRunBody, StrategyMinerActionDoc,
   ToolPluginHealthDoc, ToolPluginRowDoc, ToolPluginsDoc,
-  SlowMmPreset, SlowMmPullReason, SlowMmConfigDoc, SlowMmMarketRowDoc,
+  SlowMmPreset, SlowMmPullReason, SlowMmConfigDoc, SlowMmLivePositionDoc,
+  SlowMmLiveOrderDoc, SlowMmLiveSummaryDoc, SlowMmMarketRowDoc,
   SlowMmStatusDoc, SlowMmConfigPatchBody,
 }
 
