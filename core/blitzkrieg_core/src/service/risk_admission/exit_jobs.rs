@@ -793,7 +793,7 @@ impl Core {
         // Pass 1: cancel stale, disabled, paired, or no-longer-profitable
         // `exit-hedge-maker:` orders so reserved cash is freed immediately.
         let open_snapshot: Vec<OpenPosition> = self.positions.open_positions().to_vec();
-        let stale_maker_ids: Vec<String> = self
+        let stale_makers: Vec<(String, Option<String>)> = self
             .ome
             .live_orders()
             .into_iter()
@@ -806,7 +806,7 @@ impl Core {
             .filter_map(|o| {
                 let exit_cfg = self.exit_config_for(&o.account_id);
                 if !exit_cfg.hedge_exit_enabled {
-                    return Some(o.order_id.clone());
+                    return Some((o.order_id.clone(), None));
                 }
                 let held = open_snapshot.iter().find(|p| {
                     p.account_id == o.account_id
@@ -816,10 +816,10 @@ impl Core {
                             == Some(o.token_id.as_str())
                 });
                 let Some(pos) = held else {
-                    return Some(o.order_id.clone());
+                    return Some((o.order_id.clone(), None));
                 };
                 if pos.expires_at_ms > 0 && pos.expires_at_ms <= now_ms {
-                    return Some(o.order_id.clone());
+                    return Some((o.order_id.clone(), Some(pos.id.clone())));
                 }
                 let already_paired = open_snapshot.iter().any(|other| {
                     other.account_id == pos.account_id
@@ -828,7 +828,7 @@ impl Core {
                         && (other.token_id == o.token_id || other.direction != pos.direction)
                 });
                 if already_paired {
-                    return Some(o.order_id.clone());
+                    return Some((o.order_id.clone(), Some(pos.id.clone())));
                 }
                 let exiting = self
                     .ome
@@ -846,7 +846,7 @@ impl Core {
                                 && b.internal_key.starts_with("exit-hedge:")
                         });
                 if exiting {
-                    return Some(o.order_id.clone());
+                    return Some((o.order_id.clone(), Some(pos.id.clone())));
                 }
                 let held_mark = self
                     .books
@@ -855,12 +855,12 @@ impl Core {
                     .filter(|px| *px > Decimal::ZERO)
                     .unwrap_or_else(|| pos.mark_or_zero());
                 if pos.entry_price <= Decimal::ZERO || held_mark <= pos.entry_price {
-                    return Some(o.order_id.clone());
+                    return Some((o.order_id.clone(), Some(pos.id.clone())));
                 }
                 None
             })
             .collect();
-        for id in stale_maker_ids {
+        for (id, pos_id) in stale_makers {
             if let Err(e) = self.cancel(&id, now_ms) {
                 tracing::debug!(
                     target: "exit",
@@ -868,6 +868,8 @@ impl Core {
                     error = %e.message,
                     "failed to cancel stale exit-hedge-maker order"
                 );
+            } else if let Some(pid) = pos_id {
+                self.hedge_exit_maker_cooldown_ms.insert(pid, now_ms);
             }
         }
 
@@ -877,6 +879,13 @@ impl Core {
         for pos in open_snapshot {
             let exit_cfg = self.exit_config_for(&pos.account_id);
             if !exit_cfg.hedge_exit_enabled {
+                continue;
+            }
+            if self
+                .hedge_exit_maker_cooldown_ms
+                .get(&pos.id)
+                .is_some_and(|&last| now_ms.saturating_sub(last) < REPRICE_DEBOUNCE_MS)
+            {
                 continue;
             }
             let holds_to_settlement = self
@@ -1004,16 +1013,20 @@ impl Core {
                 if cancelling {
                     continue;
                 }
-                let size_changed = cur_sz != pos.shares;
+                // Tolerate < 1 share truncation delta (integer-share venues)
+                // so a truncated resting maker never triggers a 15ms cancel loop.
+                let size_changed = (cur_sz - pos.shares).abs() >= Decimal::ONE;
                 let price_moved = (cur_px - target_px).abs() >= min_reprice_delta;
-                if !size_changed
-                    && (!price_moved || now_ms.saturating_sub(submitted_at) < REPRICE_DEBOUNCE_MS)
+                if (!size_changed && !price_moved)
+                    || now_ms.saturating_sub(submitted_at) < REPRICE_DEBOUNCE_MS
                 {
                     continue;
                 }
                 if self.cancel(&oid, now_ms).is_err() {
                     continue;
                 }
+                self.hedge_exit_maker_cooldown_ms
+                    .insert(pos.id.clone(), now_ms);
                 if self.ome.get(&oid).is_some_and(|o| !o.status.is_terminal()) {
                     continue;
                 }
@@ -1056,6 +1069,8 @@ impl Core {
             };
             match self.place(req, -1, now_ms) {
                 Ok((oid, status)) => {
+                    self.hedge_exit_maker_cooldown_ms
+                        .insert(pos.id.clone(), now_ms);
                     tracing::info!(
                         target: "exit",
                         order = %oid,
@@ -1661,6 +1676,40 @@ mod hedge_exit_tests {
                 .iter()
                 .all(|t| t.exit_reason == ExitReason::Merge),
             "both merged legs must carry ExitReason::Merge so UI collapses them into one PAIR row"
+        );
+    }
+
+    #[test]
+    fn profit_hedge_maker_throttles_rapid_flicker_cancel_replace_loop() {
+        let mut core = make_dry_core_with_balance(dec!(100), true);
+        core.config.positions.exit.take_profit_pct = dec!(50);
+        let _pos_id = seed_open_up_position(&mut core, dec!(20));
+        core.book_snapshot(
+            "tok_dn",
+            vec![(dec!(0.34), dec!(50))],
+            vec![(dec!(0.36), dec!(50))],
+            10_000,
+        );
+        for i in 0..20 {
+            let ts = 10_000 + i * 15;
+            let bid = if i % 2 == 0 { dec!(0.52) } else { dec!(0.50) };
+            core.book_snapshot(
+                "tok_up",
+                vec![(bid, dec!(50))],
+                vec![(bid + dec!(0.01), dec!(50))],
+                ts,
+            );
+            core.sync_hedge_exit_makers(ts);
+        }
+        let total_orders = core
+            .ome
+            .all()
+            .into_iter()
+            .filter(|o| o.internal_key.starts_with("exit-hedge-maker:"))
+            .count();
+        assert_eq!(
+            total_orders, 1,
+            "rapid 15ms flicker must not churn exit-hedge-maker orders inside 2s cooldown"
         );
     }
 }

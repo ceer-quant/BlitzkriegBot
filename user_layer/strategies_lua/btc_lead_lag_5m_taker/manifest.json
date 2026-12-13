@@ -1,0 +1,86 @@
+{
+  "name": "btc_lead_lag_5m_taker",
+  "version": "0.1.0",
+  "api": "1.0",
+  "entry": "strategy.lua",
+  "sha256": "79f0766f49003e58c3e4562d121ecec10822b01461a25d63bccadd2b42e697d8",
+  "author": "BlitzkriegBot",
+  "description": "Cross-Asset BTC-to-Alt Lead-Lag Spillover 5m Taker: enters lagging ETH/SOL/XRP 0.35-0.65 books when BTC 10s impulse >= 12 bps with aligned 3s burst >= 4 bps while altcoin spot lags by >= 6 bps and its book has moved <= 4c.",
+  "holds_to_settlement": true,
+  "entry_maker": false,
+  "gate_exemptions": {
+    "timing": true,
+    "momentum": true,
+    "timing_min_time_left_sec": 40
+  },
+  "tunables": {
+    "assets": {
+      "type": "string",
+      "default": "ETH,SOL,XRP"
+    },
+    "direction": {
+      "type": "string",
+      "default": "BOTH"
+    },
+    "min_px": {
+      "type": "decimal",
+      "default": "0.35",
+      "min": "0.20",
+      "max": "0.50"
+    },
+    "max_px": {
+      "type": "decimal",
+      "default": "0.65",
+      "min": "0.50",
+      "max": "0.80"
+    },
+    "min_time_left": {
+      "type": "int",
+      "default": "40",
+      "min": "20",
+      "max": "120"
+    },
+    "max_time_left": {
+      "type": "int",
+      "default": "240",
+      "min": "120",
+      "max": "275"
+    },
+    "min_btc_r10_bps": {
+      "type": "decimal",
+      "default": "12.0",
+      "min": "6.0",
+      "max": "30.0"
+    },
+    "min_btc_r3_bps": {
+      "type": "decimal",
+      "default": "4.0",
+      "min": "1.5",
+      "max": "15.0"
+    },
+    "min_lag_gap_bps": {
+      "type": "decimal",
+      "default": "6.0",
+      "min": "3.0",
+      "max": "20.0"
+    },
+    "max_alt_catchup_ratio": {
+      "type": "decimal",
+      "default": "0.55",
+      "min": "0.20",
+      "max": "0.80"
+    },
+    "max_book_drift": {
+      "type": "decimal",
+      "default": "0.04",
+      "min": "0.02",
+      "max": "0.10"
+    },
+    "max_spread": {
+      "type": "decimal",
+      "default": "0.02",
+      "min": "0.01",
+      "max": "0.05"
+    }
+  }
+}

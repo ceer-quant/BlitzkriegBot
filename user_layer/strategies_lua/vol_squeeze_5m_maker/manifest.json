@@ -1,0 +1,74 @@
+{
+  "name": "vol_squeeze_5m_maker",
+  "version": "0.1.0",
+  "api": "1.0",
+  "entry": "strategy.lua",
+  "sha256": "2b82c02dfb48087f9b63f895b1b1a47caca200526994a9225832c5ad236a693e",
+  "author": "BlitzkriegBot",
+  "description": "Volatility Compression-to-Expansion Squeeze Breakout 5m: enters 0.48-0.74 when prior 40s spot range coils <= 7 bps and latest 5s breaks out >= 5 bps past the coil band with tight spread and non-hostile L2 OBI.",
+  "holds_to_settlement": true,
+  "entry_maker": false,
+  "gate_exemptions": {
+    "timing": true,
+    "momentum": true,
+    "timing_min_time_left_sec": 60
+  },
+  "tunables": {
+    "assets": {
+      "type": "string",
+      "default": "BTC,ETH,SOL,XRP"
+    },
+    "direction": {
+      "type": "string",
+      "default": "BOTH"
+    },
+    "min_px": {
+      "type": "decimal",
+      "default": "0.48",
+      "min": "0.35",
+      "max": "0.65"
+    },
+    "max_px": {
+      "type": "decimal",
+      "default": "0.74",
+      "min": "0.60",
+      "max": "0.85"
+    },
+    "min_time_left": {
+      "type": "int",
+      "default": "60",
+      "min": "30",
+      "max": "150"
+    },
+    "max_time_left": {
+      "type": "int",
+      "default": "250",
+      "min": "120",
+      "max": "280"
+    },
+    "max_coil_range_bps": {
+      "type": "decimal",
+      "default": "7.0",
+      "min": "3.0",
+      "max": "15.0"
+    },
+    "min_breakout_bps": {
+      "type": "decimal",
+      "default": "5.0",
+      "min": "2.5",
+      "max": "15.0"
+    },
+    "min_obi": {
+      "type": "decimal",
+      "default": "-0.20",
+      "min": "-0.60",
+      "max": "0.40"
+    },
+    "max_spread": {
+      "type": "decimal",
+      "default": "0.02",
+      "min": "0.01",
+      "max": "0.05"
+    }
+  }
+}

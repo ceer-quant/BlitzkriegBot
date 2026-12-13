@@ -1136,12 +1136,25 @@ impl Core {
                             && windows_overlap(o.round_slot, 0, o_dur_ms)
                     })
                     .count();
-                let total_same_dir = open_same_dir + resting_same_dir;
+                let mut closed_loss_keys: HashSet<(&str, &str)> = HashSet::new();
+                for c in self.positions.closed_positions() {
+                    if c.account_id == req.account_id
+                        && c.direction == direction
+                        && !is_pair_collector(&c.strategy)
+                        && c.net_pnl_usd < Decimal::ZERO
+                        && ((c.exited_at_ms >= req_start_ms && c.exited_at_ms < req_end_ms)
+                            || (c.entered_at_ms >= req_start_ms && c.entered_at_ms < req_end_ms))
+                    {
+                        closed_loss_keys.insert((c.condition_id.as_str(), c.strategy.as_str()));
+                    }
+                }
+                let closed_same_dir_losses = closed_loss_keys.len();
+                let total_same_dir = open_same_dir + resting_same_dir + closed_same_dir_losses;
                 if total_same_dir >= same_dir_cap {
                     return Err(CoreError::new(
                         CoreErrorCode::RiskRejected,
                         format!(
-                            "same_direction_round_cap: account `{}` already has {total_same_dir}/{same_dir_cap} live {} positions/orders overlapping round {target_slot} — refusing correlated stack (strategy {})",
+                            "same_direction_round_cap: account `{}` already has {total_same_dir}/{same_dir_cap} live/stopped {} positions/orders overlapping round {target_slot} — refusing correlated stack (strategy {})",
                             req.account_id,
                             direction.as_str(),
                             req.strategy

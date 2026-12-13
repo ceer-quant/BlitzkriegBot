@@ -658,13 +658,16 @@ impl Core {
                             return false;
                         }
                         if let Some(&(samples, pf, pnl, _)) = baseline_by_strategy.get(*strat) {
+                            let severe_bleed_demote = samples >= 6
+                                && pnl <= rust_decimal_macros::dec!(-20)
+                                && pf < rust_decimal_macros::dec!(0.50);
                             let hard_demote = samples >= 12
                                 && pnl < rust_decimal::Decimal::ZERO
                                 && pf < rust_decimal_macros::dec!(0.85);
                             let soft_demote = samples >= 20
                                 && pnl < rust_decimal::Decimal::ZERO
                                 && pf < rust_decimal_macros::dec!(0.95);
-                            !(hard_demote || soft_demote)
+                            !(severe_bleed_demote || hard_demote || soft_demote)
                         } else {
                             true
                         }
@@ -1034,6 +1037,10 @@ mod auto_route_tests {
                 "reversion_fade_5m_maker",
                 "obi_pressure_5m_maker",
                 "twap_disloc_5m_taker",
+                "btc_lead_lag_5m_taker",
+                "vol_squeeze_5m_maker",
+                "beta_diverge_5m_maker",
+                "depth_vacuum_5m_taker",
                 "pair_tight_5m_maker",
                 "passive_market_maker",
                 "unmanaged_custom_lab",
@@ -1052,6 +1059,10 @@ mod auto_route_tests {
         assert!(!preview_normal.contains(&"unmanaged_custom_lab".to_string()));
         assert!(preview_normal.contains(&"calm_agree_5m_maker".to_string()));
         assert!(preview_normal.contains(&"reversion_fade_5m_maker".to_string()));
+        assert!(preview_normal.contains(&"btc_lead_lag_5m_taker".to_string()));
+        assert!(preview_normal.contains(&"vol_squeeze_5m_maker".to_string()));
+        assert!(preview_normal.contains(&"beta_diverge_5m_maker".to_string()));
+        assert!(preview_normal.contains(&"depth_vacuum_5m_taker".to_string()));
 
         // Elevated regime (+1.2% 1m surge): preview must still match applied targets.
         core.spot_panic_guard.on_spot("BTC", dec!(60000), t0);
@@ -1184,5 +1195,72 @@ mod auto_route_tests {
         let exits_stop = core.positions.check_exits(&|_| Some(b_stop), ts_stop);
         assert_eq!(exits_stop.len(), 1);
         assert_eq!(exits_stop[0].reason, ExitReason::StopLoss);
+    }
+
+    #[test]
+    fn auto_route_demotes_severe_bleeding_strategy_before_twelve_samples() {
+        use rust_decimal::Decimal;
+        let cfg = CoreConfig {
+            dry_seed_balance: dec!(1000),
+            engine_enabled: true,
+            ..Default::default()
+        };
+        let mut core = Core::new(cfg.clone());
+        cfg.install_engine(&mut core).expect("engine install");
+        {
+            let engine = core.engine.as_mut().expect("engine installed");
+            for name in ["calm_agree_5m_maker", "calm_snr_5m_maker"] {
+                engine
+                    .register_user_strategy(Box::new(DummyStrategy { name }), "test".to_string())
+                    .expect("register strategy");
+            }
+        }
+        let t0 = 1_700_000_000_000i64;
+        for i in 0..7i64 {
+            let pnl = if i < 2 { dec!(1) } else { dec!(-6) };
+            core.positions
+                .push_closed_for_test(crate::position::ClosedPosition {
+                    id: format!("hft-bleed-{i}"),
+                    strategy: "calm_snr_5m_maker".to_string(),
+                    asset: "XRP".to_string(),
+                    direction: crate::model::SignalDirection::Up,
+                    token_id: format!("tok-{i}"),
+                    condition_id: format!("cond-{i}"),
+                    entry_price: dec!(0.86),
+                    exit_price: if pnl > Decimal::ZERO {
+                        dec!(0.96)
+                    } else {
+                        dec!(0.26)
+                    },
+                    shares: dec!(10),
+                    cost_usd: dec!(8.6),
+                    was_maker_entry: true,
+                    was_maker_exit: false,
+                    entry_fee_pct: Decimal::ZERO,
+                    exit_fee_pct: Decimal::ZERO,
+                    maker_rebate_usd: Decimal::ZERO,
+                    pnl_usd: pnl,
+                    pnl_pct: Decimal::ZERO,
+                    net_pnl_usd: pnl,
+                    net_pnl_pct: Decimal::ZERO,
+                    high_pnl_pct: Decimal::ZERO,
+                    low_pnl_pct: Decimal::ZERO,
+                    hold_time_sec: 20,
+                    exit_reason: crate::model::ExitReason::StopLoss,
+                    entered_at_ms: t0 - 60_000 + i * 1_000,
+                    exited_at_ms: t0 - 30_000 + i * 1_000,
+                    entry_role: crate::model::OrderRole::Maker,
+                    exit_role: crate::model::OrderRole::Taker,
+                    dust_shares: Decimal::ZERO,
+                    account_id: crate::model::default_account_id(),
+                    venue: "polymarket".to_string(),
+                    source: "venue".to_string(),
+                    original_fallback_price: None,
+                    price_source: String::new(),
+                });
+        }
+        let targets = core.preview_auto_route_targets(t0);
+        assert!(targets.contains(&"calm_agree_5m_maker".to_string()));
+        assert!(!targets.contains(&"calm_snr_5m_maker".to_string()));
     }
 }
