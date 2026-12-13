@@ -401,3 +401,58 @@ function bk_evaluate()
 
     return out
 end
+
+-- THESIS DEATH DECLARATION
+--   entry thesis : deep-water dual-sided passive market making with complement inventory skew and sub-second toxic-flow pull, recycling matched UP+DOWN pairs via merge
+--   death cond 1 : unhedged excess inventory reaches max_net_inventory during an active toxic-flow shock with severe adverse orderbook imbalance (obi <= -0.70)
+--   enforcement  : matched pairs remain locked for $1.00 merge; unhedged adverse selection exits when >= 45s remain, else rides to 0%-fee settlement
+
+function bk_thesis_death(h)
+    if type(h) ~= "table" or type(h.token_id) ~= "string" or type(h.condition_id) ~= "string" then
+        return false
+    end
+    local round = bk.round()
+    if round == nil or type(round.time_left_sec) ~= "number" or round.time_left_sec < 45 then
+        return false
+    end
+    local now_ms = (bk.now_ms and bk.now_ms()) or tonumber(round.now_ms) or 0
+    if now_ms <= 0 then return false end
+
+    local markets = bk.markets() or {}
+    local asset, counterpart = nil, nil
+    for _, m in ipairs(markets) do
+        if m.condition_id == h.condition_id then
+            asset = m.asset
+            if m.up_token == h.token_id then
+                counterpart = m.down_token
+            elseif m.down_token == h.token_id then
+                counterpart = m.up_token
+            end
+            break
+        end
+    end
+    if asset == nil or counterpart == nil then return false end
+
+    local held = holdings_by_token()
+    local my_held = held[h.token_id] or 0
+    local other_held = held[counterpart] or 0
+    if my_held <= 0 or other_held >= my_held then
+        return false
+    end
+
+    local params = bk.params() or {}
+    local max_net_inv = num_param(params, "max_net_inventory", 30.0)
+    if (my_held - other_held) < max_net_inv then
+        return false
+    end
+
+    local toxic_active = (toxic_until[asset] ~= nil and now_ms < toxic_until[asset])
+    if not toxic_active then
+        return false
+    end
+
+    local book = bk.book(h.token_id)
+    if book == nil or book.fresh ~= true then return false end
+    local obi = tonumber(book.obi)
+    return obi ~= nil and obi <= -0.70
+end
