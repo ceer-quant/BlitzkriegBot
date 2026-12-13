@@ -644,7 +644,10 @@ impl Core {
             .iter()
             .find(|p| p.id == job.position_id && p.account_id == job.account_id)?
             .clone();
-        if pos.condition_id.is_empty() {
+        if pos.condition_id.is_empty()
+            || crate::position::is_hedge_strategy(&pos.strategy)
+            || pos.strategy.starts_with("pair_")
+        {
             return None;
         }
         let partner_token = self.resolve_partner_token_for_position(&pos)?;

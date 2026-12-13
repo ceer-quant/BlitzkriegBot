@@ -800,6 +800,7 @@ impl Core {
             if is_hedge_req
                 && req.strategy != crate::service::helpers::ARB_STRATEGY
                 && !is_hedge_taker_rescue
+                && !crate::risk::is_close_intent(&req.internal_key)
                 && !self.hedge_config.enabled
             {
                 return Err(CoreError::new(

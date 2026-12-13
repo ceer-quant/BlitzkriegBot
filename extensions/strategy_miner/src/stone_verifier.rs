@@ -437,11 +437,11 @@ pub fn deflated_sharpe_probability(
     let sr_0 = if total_trials <= 1 {
         0.0
     } else {
-        const EULER_GAMMA: f64 = 0.577_215_664_901_532_9;
         let m = total_trials as f64;
         let z1 = normal_inv_cdf(1.0 - 1.0 / m);
         let z2 = normal_inv_cdf(1.0 - 1.0 / (m * std::f64::consts::E));
-        let e_max_z = (1.0 - EULER_GAMMA) * z1 + EULER_GAMMA * z2;
+        let e_max_z =
+            (1.0 - std::f64::consts::EULER_GAMMA) * z1 + std::f64::consts::EULER_GAMMA * z2;
         trial_sr_std * e_max_z.max(0.0)
     };
     let numer_var = (1.0 - skew * sr + ((kurt - 1.0) / 4.0) * sr * sr).max(0.05);
