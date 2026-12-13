@@ -102,7 +102,7 @@ fn real_lua_strategies_compile_load_and_respect_l2_ev_and_bulkhead_end_to_end() 
     // Directional budget is 30% of $500 = $150; an oversized $180 notional order
     // (300 shares @ $0.60) MUST be blocked by the physical bulkhead.
     let oversized_dir = OrderRequest {
-        strategy: "calm_agree_5m_maker".into(),
+        strategy: "late_drift_5m_maker".into(),
         asset: "BTC".into(),
         direction: "up".into(),
         token_id: "tok-prod-up".into(),

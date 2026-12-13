@@ -360,7 +360,7 @@ mod tests {
             evaluate_high_conviction(
                 &cfg,
                 &HighConvictionInput {
-                    strategy: "calm_agree_5m_maker",
+                    strategy: "late_drift_5m_maker",
                     l2_bid_depth_usd: dec!(80),
                     spot_move_5s_bps: dec!(10),
                     predicted_win_prob: Some(dec!(0.93)),
@@ -375,7 +375,7 @@ mod tests {
             evaluate_high_conviction(
                 &cfg,
                 &HighConvictionInput {
-                    strategy: "calm_agree_5m_maker",
+                    strategy: "late_drift_5m_maker",
                     l2_bid_depth_usd: dec!(80),
                     spot_move_5s_bps: dec!(10),
                     predicted_win_prob: Some(dec!(0.88)),
@@ -391,7 +391,7 @@ mod tests {
             evaluate_high_conviction(
                 &cfg,
                 &HighConvictionInput {
-                    strategy: "calm_agree_5m_maker",
+                    strategy: "late_drift_5m_maker",
                     l2_bid_depth_usd: dec!(12),
                     spot_move_5s_bps: dec!(10),
                     predicted_win_prob: Some(dec!(0.95)),
@@ -407,7 +407,7 @@ mod tests {
             evaluate_high_conviction(
                 &cfg,
                 &HighConvictionInput {
-                    strategy: "calm_agree_5m_maker",
+                    strategy: "late_drift_5m_maker",
                     l2_bid_depth_usd: dec!(80),
                     spot_move_5s_bps: dec!(40),
                     predicted_win_prob: Some(dec!(0.95)),

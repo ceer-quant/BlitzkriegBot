@@ -1,4 +1,8 @@
--- calm_agree_5m_maker — Normal / Calm 5m Maker (Multi-Asset Consensus): enters 0.85-0.96 during 20-105s left when vol60 <= 30.0 and agree5 >= 4 and sr60 >= 1.0.
+-- late_drift_5m_maker — Low-Vol Steady-Drift Late-Mid 5m Maker.
+-- Orthogonal late-mid stability alpha: replaces negative-odds 0.90+ tail chasing
+-- with disciplined 0.62-0.82 entries in the 45-135s window when 120s underlying
+-- spot drift is steady (>= 8 bps), 30s realized range is calm (<= 14 bps), and
+-- 10s spot is non-reversing (>= -1 bps), with tight spread and non-hostile OBI.
 
 -- BEGIN common/decimal.lua
 -- common/decimal.lua — the ONE exact-decimal helper block for every Lua
@@ -164,141 +168,162 @@ end
 
 -- END common/decimal.lua
 
--- Pure 0%-fee Maker-Entry + Hold-to-Settlement strategy:
--- thesis-death is explicitly opted out so binary contracts settle at $1.00/$0.00
--- without paying taker exit fees or getting whipsawed by mid-round noise.
-function bk_thesis_death(_pos, _ctx)
-    return false
-end
+-- THESIS DEATH DECLARATION
+--   entry thesis : steady 120s directional drift (>= 8 bps) with calm 30s range (<= 14 bps) in 45-135s window
+--   death cond 1 : late drift reverses abruptly (10s spot <= -6 bps and 5s spot <= -2.5 bps against held leg)
+--   enforcement  : exits when steady drift breaks with >= 30s remaining; final 30s rides to 0%-fee settlement
 
-local round_hi = {}
-local round_lo = {}
-local spot_hist = {}
-local open_spot = {}
-local round_traded = false
 local slot_seen = nil
+local traded_cond = {}
+local spot_hist = {}
 
 local function num_param(params, key, fallback)
-    local v = params and tonumber(params[key]) or nil
-    return v ~= nil and v or fallback
+    local raw = params[key]
+    if raw == nil then return fallback end
+    local v = tonumber(raw)
+    if v == nil then return fallback end
+    return v
 end
 
-local function int_param(params, key, fallback)
-    local v = params and tonumber(params[key]) or nil
-    return v ~= nil and math.floor(v) or fallback
+local function int_param_num(params, key, fallback)
+    return math.floor(num_param(params, key, fallback) + 0.5)
 end
 
 local function str_param(params, key, fallback)
-    local v = params and params[key] or nil
-    if type(v) == "string" and v ~= "" then return v end
-    return fallback
+    local raw = params[key]
+    if raw == nil or raw == "" then return fallback end
+    return tostring(raw)
 end
 
-local function asset_allowed(asset, assets_csv)
-    if assets_csv == nil or assets_csv == "" or assets_csv == "*" or assets_csv == "ALL" then
-        return true
-    end
-    local target = string.upper(tostring(asset or ""))
-    for token in string.gmatch(string.upper(assets_csv), "[^,%s;]+") do
-        if token == target then return true end
+local function asset_allowed(asset, csv)
+    if asset == nil then return false end
+    local target = string.upper(tostring(asset))
+    for part in string.gmatch(csv, "[^,]+") do
+        local clean = string.upper(string.match(part, "^%s*(.-)%s*$"))
+        if clean == target or clean == "ALL" then return true end
     end
     return false
 end
 
-local function dir_allowed(is_up, direction)
-    local d = string.upper(tostring(direction or "BOTH"))
-    if d == "UP" then return is_up == true end
-    if d == "DOWN" or d == "DN" then return is_up == false end
+local function dir_allowed(is_up, dir)
+    local d = string.upper(dir)
+    if d == "BOTH" or d == "ALL" then return true end
+    if d == "UP" then return is_up end
+    if d == "DOWN" then return not is_up end
     return true
 end
 
-local function fmt_px(p)
-    local clamped = math.max(0.01, math.min(0.99, p))
-    return string.format("%.2f", math.floor(clamped * 100 + 0.5) / 100)
+local function fmt_px(v)
+    local c = math.floor(v * 100.0 + 0.5) / 100.0
+    if c < 0.01 then c = 0.01 end
+    if c > 0.99 then c = 0.99 end
+    return string.format("%.2f", c)
+end
+
+local function read_spot_num(sym)
+    local s = bk.spot(sym)
+    if s == nil then return nil end
+    local v = tonumber(s)
+    if v == nil or v <= 0 then return nil end
+    return v
 end
 
 local function record_spot(asset, now_ms)
-    if asset == nil or bk.spot == nil or now_ms <= 0 then return nil end
-    local sp = tonumber(bk.spot(asset))
-    if sp == nil or sp <= 0 then return nil end
-    if open_spot[asset] == nil then open_spot[asset] = sp end
-    local h = spot_hist[asset]
-    if h == nil then h = {}; spot_hist[asset] = h end
-    local last = h[#h]
-    if last == nil or (now_ms - last.t) >= 1000 then
-        h[#h + 1] = { t = now_ms, p = sp }
-        while #h > 1 and (now_ms - h[1].t) > 190000 do
-            table.remove(h, 1)
+    local raw = read_spot_num(asset .. ":RAW") or read_spot_num(asset)
+    if raw ~= nil then
+        local h = spot_hist[asset]
+        if h == nil then
+            h = {}
+            spot_hist[asset] = h
+        end
+        local n = #h
+        if n == 0 or (now_ms - h[n].t) >= 1000 then
+            h[n + 1] = { t = now_ms, p = raw }
+            if #h > 140 then table.remove(h, 1) end
+        else
+            h[n].p = raw
         end
     end
-    return sp
+    return raw
 end
 
-local function spot_ret_bps(asset, cur_sp, now_ms, win_ms)
+local function get_spot_ret_bps(asset, win_ms, now_ms)
     local h = spot_hist[asset]
-    if h == nil or #h < 2 or cur_sp == nil or cur_sp <= 0 then return 0 end
-    local ref = h[1].p
-    for i = #h, 1, -1 do
-        if (now_ms - h[i].t) >= win_ms then
+    if h == nil or #h < 3 then return nil end
+    local last = h[#h]
+    if now_ms - last.t > 15000 or last.p <= 0 then return nil end
+    local cutoff = now_ms - win_ms
+    local ref = nil
+    for i = 1, #h do
+        if h[i].t >= cutoff then
             ref = h[i].p
             break
         end
     end
-    if ref == nil or ref <= 0 then return 0 end
-    return (cur_sp - ref) / ref * 10000
+    if ref == nil or ref <= 0 then return nil end
+    return ((last.p - ref) / ref) * 10000.0
 end
 
-local function spot_open_ret_bps(asset, cur_sp)
-    local os_p = open_spot[asset]
-    if os_p == nil or os_p <= 0 or cur_sp == nil or cur_sp <= 0 then return 0 end
-    return (cur_sp - os_p) / os_p * 10000
-end
-
-local function spot_vol_bps(asset, now_ms, win_ms)
+local function get_range_bps(asset, win_ms, now_ms)
     local h = spot_hist[asset]
-    if h == nil or #h < 3 then return 0 end
-    local lo, hi = nil, nil
-    for i = #h, 1, -1 do
-        if (now_ms - h[i].t) <= win_ms then
-            local p = h[i].p
-            if lo == nil or p < lo then lo = p end
-            if hi == nil or p > hi then hi = p end
-        else
-            break
+    if h == nil or #h < 4 then return nil end
+    local last = h[#h]
+    if now_ms - last.t > 15000 or last.p <= 0 then return nil end
+    local cutoff = now_ms - win_ms
+    local lo, hi, cnt = nil, nil, 0
+    for i = 1, #h do
+        local pt = h[i]
+        if pt.t >= cutoff and pt.p > 0 then
+            cnt = cnt + 1
+            if lo == nil or pt.p < lo then lo = pt.p end
+            if hi == nil or pt.p > hi then hi = pt.p end
         end
     end
-    if lo == nil or hi == nil or lo <= 0 then return 0 end
-    return (hi - lo) / lo * 10000
+    if cnt < 4 or lo == nil or hi == nil or lo <= 0 then return nil end
+    return ((hi - lo) / lo) * 10000.0
 end
 
-local function record_round_px(token, mid)
-    if token == nil or mid == nil or mid <= 0 then return end
-    if round_hi[token] == nil or mid > round_hi[token] then round_hi[token] = mid end
-    if round_lo[token] == nil or mid < round_lo[token] then round_lo[token] = mid end
+local function top_n_depth(ladder, n)
+    if ladder == nil then return 0.0 end
+    local sum = 0.0
+    local lim = #ladder
+    if lim > n then lim = n end
+    for i = 1, lim do
+        local row = ladder[i]
+        if row ~= nil then
+            local sz = tonumber(row.size)
+            if sz ~= nil and sz > 0 then sum = sum + sz end
+        end
+    end
+    return sum
 end
 
-local function held_any()
-    local hs = bk.holdings and bk.holdings() or {}
-    if type(hs) ~= "table" then return false end
-    return #hs > 0
+local function top3_obi(book)
+    local bd = top_n_depth(book.bid_ladder, 3)
+    local ad = top_n_depth(book.ask_ladder, 3)
+    local tot = bd + ad
+    if tot <= 0 then return 0.0 end
+    return (bd - ad) / tot
+end
+
+local function held_condition(cond_id)
+    local hs = bk.holdings()
+    if hs == nil then return false end
+    for _, h in ipairs(hs) do
+        if h.condition_id == cond_id then return true end
+    end
+    return false
 end
 
 function bk_on_round(round)
-    if round ~= nil and round.slot ~= nil and round.slot ~= slot_seen then
-        round_hi = {}
-        round_lo = {}
-        open_spot = {}
-        round_traded = false
+    if round == nil or round.slot == nil then return end
+    if slot_seen ~= round.slot then
+        traded_cond = {}
         slot_seen = round.slot
     end
 end
 
-function bk_on_book(update)
-    if update == nil or update.symbol == nil or update.mid == nil then return end
-    local m = tonumber(update.mid)
-    if m ~= nil and m > 0 then
-        record_round_px(update.symbol, m)
-    end
+function bk_on_book(_update)
 end
 
 function bk_evaluate()
@@ -306,90 +331,71 @@ function bk_evaluate()
     local round = bk.round()
     if round == nil or round.slot == nil or round.time_left_sec == nil then return out end
     if slot_seen ~= round.slot then
-        round_hi = {}
-        round_lo = {}
-        open_spot = {}
-        round_traded = false
+        traded_cond = {}
         slot_seen = round.slot
     end
     local now_ms = (bk.now_ms and bk.now_ms()) or tonumber(round.now_ms) or 0
     if now_ms <= 0 then return out end
 
     local params = bk.params() or {}
-    local min_px = num_param(params, "min_px", 0.85)
-    local max_px = num_param(params, "max_px", 0.96)
-    local min_tl = int_param(params, "min_time_left", 20)
-    local max_tl = int_param(params, "max_time_left", 105)
-    local max_spread = num_param(params, "max_spread", 0.03)
+    local min_px = num_param(params, "min_px", 0.62)
+    local max_px = num_param(params, "max_px", 0.82)
+    local min_tl = int_param_num(params, "min_time_left", 45)
+    local max_tl = int_param_num(params, "max_time_left", 135)
+    local min_drift = num_param(params, "min_drift_120s_bps", 8.0)
+    local max_range30 = num_param(params, "max_range_30s_bps", 14.0)
+    local min_ret10 = num_param(params, "min_ret_10s_bps", -1.0)
+    local min_obi = num_param(params, "min_obi", -0.15)
+    local max_spread = num_param(params, "max_spread", 0.02)
     local assets_csv = str_param(params, "assets", "BTC,ETH,SOL,XRP")
     local direction = str_param(params, "direction", "BOTH")
 
     local markets = bk.markets()
-    local spot_now = {}
+    if markets == nil then return out end
     for _, m in ipairs(markets) do
-        spot_now[m.asset] = record_spot(m.asset, now_ms)
-        local ub = m.up_token and bk.book(m.up_token) or nil
-        local db = m.down_token and bk.book(m.down_token) or nil
-        if ub and ub.fresh and tonumber(ub.mid) then record_round_px(m.up_token, tonumber(ub.mid)) end
-        if db and db.fresh and tonumber(db.mid) then record_round_px(m.down_token, tonumber(db.mid)) end
+        if m.asset ~= nil then
+            record_spot(string.upper(tostring(m.asset)), now_ms)
+        end
     end
 
-    if round_traded or held_any() then return out end
-    if round.time_left_sec < min_tl or round.time_left_sec > max_tl then return out end
-
-    local up_ag5, dn_ag5 = 0, 0
-    for _, a in ipairs({"BTC", "ETH", "SOL", "XRP"}) do
-        local r = spot_open_ret_bps(a, spot_now[a])
-        if r >= 5.0 then up_ag5 = up_ag5 + 1 end
-        if r <= -5.0 then dn_ag5 = dn_ag5 + 1 end
-    end
-
-    local best_cand = nil
     for _, market in ipairs(markets) do
-        local asset = market.asset
-        if asset_allowed(asset, assets_csv) then
-            local sp = spot_now[asset]
-            local cond = market.condition_id
-            local m_tl = (market.expires_at_ms ~= nil and market.expires_at_ms > 0) and ((market.expires_at_ms - now_ms) / 1000) or round.time_left_sec
-            if cond ~= nil and sp ~= nil and m_tl >= min_tl and m_tl <= max_tl then
-                local legs = {
-                    { token = market.up_token, is_up = true },
-                    { token = market.down_token, is_up = false },
-                }
-                for i = 1, #legs do
-                    local tok = legs[i].token
-                    local is_up = legs[i].is_up
-                    if tok ~= nil and dir_allowed(is_up, direction) then
-                        local book = bk.book(tok)
-                        if book ~= nil and book.fresh == true then
-                            local bid = tonumber(book.best_bid)
-                            local ask = tonumber(book.best_ask)
-                            local mid = tonumber(book.mid)
-                            local eff_max_px = (m_tl > 45 and max_px > 0.94) and 0.94 or max_px
-                            if bid ~= nil and ask ~= nil and mid ~= nil and bid >= min_px and bid <= eff_max_px and bid >= 0.02 and bid < ask then
-                                local spread = ask - bid
-                                if spread >= 0 and spread <= max_spread then
-                                    local dir_sign = is_up and 1 or -1
-                                    local s_open = spot_open_ret_bps(asset, sp) * dir_sign
-                                    local sr60 = spot_ret_bps(asset, sp, now_ms, 60000) * dir_sign
-                                    local vol60 = spot_vol_bps(asset, now_ms, 180000)
-                                    local btc_open = spot_open_ret_bps("BTC", spot_now["BTC"]) * dir_sign
-                                    local eth_open = spot_open_ret_bps("ETH", spot_now["ETH"]) * dir_sign
-                                    local btc_sr60 = spot_ret_bps("BTC", spot_now["BTC"], now_ms, 60000) * dir_sign
-                                    local eth_sr60 = spot_ret_bps("ETH", spot_now["ETH"], now_ms, 60000) * dir_sign
-                                    local drop_round = (round_hi[tok] ~= nil) and (round_hi[tok] - mid) or 0
-                                    local rebound_round = (round_lo[tok] ~= nil) and (mid - round_lo[tok]) or 0
-                                    local snr = s_open / math.max(vol60, 5.0)
-                                    local agree5 = is_up and up_ag5 or dn_ag5
-                                    local signal_ok = false
-                                    -- === STRATEGY SPECIFIC SIGNAL ===
-                                    if vol60 <= 30.0 and agree5 >= 4 and sr60 >= 1.0 then signal_ok = true end
-                                    -- === END SIGNAL ===
-                                    if signal_ok then
-                                        local score = (1.0 - bid) * 100.0 + s_open * 0.5 + sr60
-                                        if best_cand == nil or score > best_cand.score then
-                                            best_cand = { token = tok, price = fmt_px(bid), score = score }
-                                        end
+        local asset = market.asset and string.upper(tostring(market.asset)) or nil
+        local cid = market.condition_id
+        if asset_allowed(asset, assets_csv) and cid ~= nil and not traded_cond[cid] and not held_condition(cid) then
+            local m_tl = (market.expires_at_ms ~= nil and market.expires_at_ms > 0)
+                and ((market.expires_at_ms - now_ms) / 1000)
+                or round.time_left_sec
+            if m_tl >= min_tl and m_tl <= max_tl then
+                local r120 = get_spot_ret_bps(asset, 120000, now_ms)
+                local r10 = get_spot_ret_bps(asset, 10000, now_ms)
+                local range30 = get_range_bps(asset, 30000, now_ms)
+                if r120 ~= nil and r10 ~= nil and range30 ~= nil
+                    and math.abs(r120) >= min_drift
+                    and range30 <= max_range30
+                then
+                    local is_up = r120 > 0
+                    local dir_sign = is_up and 1.0 or -1.0
+                    if dir_allowed(is_up, direction) and (r10 * dir_sign) >= min_ret10 then
+                        local tok = is_up and market.up_token or market.down_token
+                        if tok ~= nil then
+                            local b = bk.book(tok)
+                            if b ~= nil and b.fresh == true then
+                                local bb = tonumber(b.best_bid)
+                                local ba = tonumber(b.best_ask)
+                                if bb ~= nil and ba ~= nil and bb > 0 and ba > bb then
+                                    local spread = ba - bb
+                                    local obi = top3_obi(b)
+                                    if spread <= max_spread
+                                        and ba >= min_px
+                                        and ba <= max_px
+                                        and obi >= min_obi
+                                    then
+                                        traded_cond[cid] = true
+                                        out.entries[#out.entries + 1] = {
+                                            token = tok,
+                                            price = fmt_px(ba),
+                                            reason = "late-drift-5m-maker",
+                                        }
                                     end
                                 end
                             end
@@ -400,13 +406,35 @@ function bk_evaluate()
         end
     end
 
-    if best_cand ~= nil then
-        round_traded = true
-        out.entries[1] = {
-            token = best_cand.token,
-            price = best_cand.price,
-            reason = "calm-agree-5m-maker",
-        }
-    end
     return out
+end
+
+function bk_thesis_death(h)
+    if type(h) ~= "table" or type(h.token_id) ~= "string" or type(h.condition_id) ~= "string" then
+        return false
+    end
+    local round = bk.round()
+    if round == nil or type(round.time_left_sec) ~= "number" or round.time_left_sec < 30 then
+        return false
+    end
+    local now_ms = (bk.now_ms and bk.now_ms()) or tonumber(round.now_ms) or 0
+    if now_ms <= 0 then return false end
+
+    local markets = bk.markets() or {}
+    local asset, dir_sign = nil, nil
+    for _, m in ipairs(markets) do
+        if m.condition_id == h.condition_id then
+            asset = m.asset and string.upper(tostring(m.asset)) or nil
+            if m.up_token == h.token_id then dir_sign = 1.0
+            elseif m.down_token == h.token_id then dir_sign = -1.0 end
+            break
+        end
+    end
+    if asset == nil or dir_sign == nil then return false end
+
+    local r10 = get_spot_ret_bps(asset, 10000, now_ms)
+    local r5 = get_spot_ret_bps(asset, 5000, now_ms)
+    if r10 == nil or r5 == nil then return false end
+
+    return (r10 * dir_sign) <= -6.0 and (r5 * dir_sign) <= -2.5
 end

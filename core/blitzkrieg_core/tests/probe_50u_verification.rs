@@ -104,7 +104,7 @@ fn probe_50u_1000_trades_passes_mdd_under_5pct_sharpe_over_2_and_zero_orphan_wip
         let ts = base_ts + (i as i64) * 120_000; // 2m spacing across 1,000 trades (clears 60s exit cooldown)
         let regime = i / 250; // 0=Bull, 1=Chop, 2=Bear, 3=High-Vol
         let strategy = match i % 3 {
-            0 => "calm_agree_5m_maker",
+            0 => "late_drift_5m_maker",
             1 => "passive_market_maker",
             _ => "pair_passive_5m_maker",
         };

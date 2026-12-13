@@ -912,7 +912,7 @@ fn spot_panic_unsure_and_per_asset_shock_block_opening_buys_in_admission() {
     c.spot_panic_guard.on_spot("SOL", dec!(145.5), t0 + 5_000);
     c.book_snapshot("tok-sol", vec![], vec![(dec!(0.85), dec!(500))], t0 + 5_000);
     let mut req_sol = fault_order_on("tok-sol", "SOL", "up", dec!(0.85), dec!(5), "sol");
-    req_sol.strategy = "calm_agree_5m_maker".into();
+    req_sol.strategy = "late_drift_5m_maker".into();
     let err_sol = c.place(req_sol, 0, t0 + 5_000).unwrap_err();
     assert!(
         err_sol.message.contains("asset_spot_spike_halt"),
@@ -928,7 +928,7 @@ fn spot_panic_unsure_and_per_asset_shock_block_opening_buys_in_admission() {
         t0 + 70_000,
     );
     let mut req_btc = fault_order_on("tok-btc", "BTC", "up", dec!(0.85), dec!(5), "btc");
-    req_btc.strategy = "calm_agree_5m_maker".into();
+    req_btc.strategy = "late_drift_5m_maker".into();
     let err_unsure = c.place(req_btc, 0, t0 + 70_000).unwrap_err();
     assert!(
         err_unsure.message.contains("spot_regime_unsure"),
@@ -1057,7 +1057,7 @@ fn pair_collector_legs_bypass_same_direction_round_cap_and_do_not_consume_direct
     // Resting pair collector legs must NOT starve a directional strategy's cap.
     c.book_snapshot("tok-xrp-up", vec![], vec![(dec!(0.60), dec!(500))], t);
     let mut dir1 = fault_order_on("tok-xrp-up", "XRP", "up", dec!(0.60), dec!(5), "dir-1");
-    dir1.strategy = "calm_agree_5m_maker".into();
+    dir1.strategy = "late_drift_5m_maker".into();
     dir1.round_slot = slot;
     c.place(dir1, 0, t)
         .expect("directional strategy should still have its own round slots");
@@ -1128,7 +1128,7 @@ fn pair_strategy_bypasses_toxic_flow_ask_surge_while_directional_is_blocked() {
     // Directional strategy must still be refused by toxic_flow_ask_surge.
     let mut dir_req = fault_order_on("tok-toxic", "BTC", "up", dec!(0.47), dec!(10), "dir-toxic");
     dir_req.mode = FillPolicy::Maker;
-    dir_req.strategy = "calm_agree_5m_maker".into();
+    dir_req.strategy = "late_drift_5m_maker".into();
     let err = c
         .place(dir_req, -1, t + 100)
         .expect_err("directional buy must be blocked on 15x ask depth surge");
@@ -1202,7 +1202,7 @@ fn pair_strategy_single_leg_maker_is_exempt_from_stale_maker_entry_sweep() {
     );
     dir_req.condition_id = "cond-dir".into();
     dir_req.mode = FillPolicy::Maker;
-    dir_req.strategy = "calm_agree_5m_maker".into();
+    dir_req.strategy = "late_drift_5m_maker".into();
     let (dir_id, _) = c.place(dir_req, -1, t0).expect("directional leg rests");
 
     // Advance past stale TTL AND rally best_bid by +0.05 (> max_drift 0.03).
@@ -1334,13 +1334,13 @@ fn raw_spot_quote_fade_cancels_resting_maker_buy_ahead_of_toxic_flow() {
     );
     let mut up_req = fault_order_on("tok-qf-up", "BTC", "up", dec!(0.85), dec!(10), "qf-up");
     up_req.mode = FillPolicy::Maker;
-    up_req.strategy = "calm_agree_5m_maker".into();
+    up_req.strategy = "late_drift_5m_maker".into();
     let (up_id, st_up) = c.place(up_req, -1, t0).expect("up maker rests");
     assert_eq!(st_up, OrderStatus::Live);
 
     let mut dn_req = fault_order_on("tok-qf-dn", "BTC", "down", dec!(0.14), dec!(10), "qf-dn");
     dn_req.mode = FillPolicy::Maker;
-    dn_req.strategy = "calm_dual_5m_maker".into();
+    dn_req.strategy = "trend_pullback_5m_maker".into();
     let (dn_id, st_dn) = c.place(dn_req, -1, t0).expect("down maker rests");
     assert_eq!(st_dn, OrderStatus::Live);
 
@@ -1443,7 +1443,7 @@ fn fair_value_veto_and_toxic_pause_block_negative_ev_entries() {
     c.book_snapshot("tok-fv-up", vec![], vec![(dec!(0.85), dec!(100))], t_now);
     let mut bad_up = fault_order_on("tok-fv-up", "BTC", "up", dec!(0.85), dec!(5), "fv-bad");
     bad_up.round_slot = slot;
-    bad_up.strategy = "calm_agree_5m_maker".into();
+    bad_up.strategy = "late_drift_5m_maker".into();
     let err = c.place(bad_up, 0, t_now).unwrap_err();
     assert!(
         err.message.contains("fair_value_negative_ev"),
@@ -1452,11 +1452,11 @@ fn fair_value_veto_and_toxic_pause_block_negative_ev_entries() {
 
     // Toxic-fill pause blocks strategy immediately until expiry.
     c.toxic_paused_until_ms
-        .insert("calm_dual_5m_maker".into(), t_now + 60_000);
+        .insert("trend_pullback_5m_maker".into(), t_now + 60_000);
     c.book_snapshot("tok-fv-dn", vec![], vec![(dec!(0.85), dec!(100))], t_now);
     let mut paused = fault_order_on("tok-fv-dn", "BTC", "down", dec!(0.85), dec!(5), "tox-p");
     paused.round_slot = slot;
-    paused.strategy = "calm_dual_5m_maker".into();
+    paused.strategy = "trend_pullback_5m_maker".into();
     let err_tox = c.place(paused, 0, t_now).unwrap_err();
     assert!(
         err_tox.message.contains("toxic_fill_rate_pause"),
@@ -1527,12 +1527,12 @@ fn tiered_quant_sizing_uses_total_equity_allows_kelly_upside_and_respects_probat
     );
 
     // 3. Admitted Probation strategy applies 0.25x throttle and is NOT clobbered back to min_shares=10.
-    c.lifecycle_registry.admit("calm_agree_5m_maker");
+    c.lifecycle_registry.admit("late_drift_5m_maker");
     let mut prob_req = fault_order_on("tok-prob", "BTC", "up", dec!(0.55), dec!(10), "prob-sz");
     prob_req.mode = FillPolicy::Maker;
-    prob_req.strategy = "calm_agree_5m_maker".into();
+    prob_req.strategy = "late_drift_5m_maker".into();
     prob_req.round_slot = slot;
-    assert!(c.apply_tiered_quant_sizing(&mut prob_req, "calm_agree_5m_maker", 100, true, t_now));
+    assert!(c.apply_tiered_quant_sizing(&mut prob_req, "late_drift_5m_maker", 100, true, t_now));
     assert!(
         prob_req.size < dec!(10),
         "probation throttle must downsize below default min_shares=10, got {}",
@@ -1610,7 +1610,7 @@ fn smart_route_taker_upgrade_and_condition_dedup_respect_spread_and_tail_cap() {
     );
     let mut req = fault_order_on("tok-tight", "BTC", "up", dec!(0.88), dec!(10), "sr-upg-1");
     req.mode = FillPolicy::Maker;
-    req.strategy = "calm_dual_5m_maker".into();
+    req.strategy = "trend_pullback_5m_maker".into();
     c.apply_smart_route_execution_upgrade(&mut req, 90);
     assert_eq!(req.mode, FillPolicy::Taker);
     assert_eq!(req.price, dec!(0.90));
@@ -1625,7 +1625,7 @@ fn smart_route_taker_upgrade_and_condition_dedup_respect_spread_and_tail_cap() {
     );
     let mut early_req = fault_order_on("tok-cap", "BTC", "up", dec!(0.92), dec!(10), "sr-upg-2");
     early_req.mode = FillPolicy::Maker;
-    early_req.strategy = "calm_dual_5m_maker".into();
+    early_req.strategy = "trend_pullback_5m_maker".into();
     c.apply_smart_route_execution_upgrade(&mut early_req, 90);
     assert_eq!(early_req.mode, FillPolicy::Maker);
     assert_eq!(early_req.price, dec!(0.92));
@@ -1644,7 +1644,7 @@ fn smart_route_taker_upgrade_and_condition_dedup_respect_spread_and_tail_cap() {
     );
     let mut wide_req = fault_order_on("tok-wide", "BTC", "up", dec!(0.86), dec!(10), "sr-upg-3");
     wide_req.mode = FillPolicy::Maker;
-    wide_req.strategy = "calm_agree_5m_maker".into();
+    wide_req.strategy = "late_drift_5m_maker".into();
     c.apply_smart_route_execution_upgrade(&mut wide_req, 90);
     assert_eq!(wide_req.mode, FillPolicy::Maker);
 
@@ -1685,7 +1685,7 @@ fn smart_route_upgrade_gates_on_l2_depth_impact_and_adverse_obi() {
     );
     let mut thin_req = fault_order_on("tok-thin", "BTC", "up", dec!(0.88), dec!(10), "sr-l2-1");
     thin_req.mode = FillPolicy::Maker;
-    thin_req.strategy = "calm_dual_5m_maker".into();
+    thin_req.strategy = "trend_pullback_5m_maker".into();
     c.apply_smart_route_execution_upgrade(&mut thin_req, 90);
     assert_eq!(thin_req.mode, FillPolicy::Maker);
 
@@ -1699,7 +1699,7 @@ fn smart_route_upgrade_gates_on_l2_depth_impact_and_adverse_obi() {
     );
     let mut impact_req = fault_order_on("tok-impact", "BTC", "up", dec!(0.89), dec!(10), "sr-l2-2");
     impact_req.mode = FillPolicy::Maker;
-    impact_req.strategy = "calm_dual_5m_maker".into();
+    impact_req.strategy = "trend_pullback_5m_maker".into();
     c.apply_smart_route_execution_upgrade(&mut impact_req, 90);
     assert_eq!(impact_req.mode, FillPolicy::Maker);
 
@@ -1713,7 +1713,7 @@ fn smart_route_upgrade_gates_on_l2_depth_impact_and_adverse_obi() {
     );
     let mut walk_req = fault_order_on("tok-ok-walk", "BTC", "up", dec!(0.88), dec!(10), "sr-l2-3");
     walk_req.mode = FillPolicy::Maker;
-    walk_req.strategy = "calm_dual_5m_maker".into();
+    walk_req.strategy = "trend_pullback_5m_maker".into();
     c.apply_smart_route_execution_upgrade(&mut walk_req, 90);
     assert_eq!(walk_req.mode, FillPolicy::Taker);
     assert_eq!(walk_req.price, dec!(0.90));
@@ -1728,7 +1728,7 @@ fn smart_route_upgrade_gates_on_l2_depth_impact_and_adverse_obi() {
     );
     let mut wall_req = fault_order_on("tok-obi-wall", "BTC", "up", dec!(0.88), dec!(10), "sr-l2-4");
     wall_req.mode = FillPolicy::Maker;
-    wall_req.strategy = "calm_dual_5m_maker".into();
+    wall_req.strategy = "trend_pullback_5m_maker".into();
     c.apply_smart_route_execution_upgrade(&mut wall_req, 90);
     assert_eq!(wall_req.mode, FillPolicy::Maker);
 }
@@ -1815,7 +1815,7 @@ fn l2_depth_walk_impact_penalizes_ev_admission_and_obi_throttles_kelly_sizing() 
         fault_order_on("tok-l2-ev-dn", "BTC", "down", top_px, dec!(10), "l2-ev-bad");
     sweep_bad.mode = FillPolicy::Taker;
     sweep_bad.round_slot = slot;
-    sweep_bad.strategy = "calm_agree_5m_maker".into();
+    sweep_bad.strategy = "late_drift_5m_maker".into();
     let err = c.place(sweep_bad, 0, t_now).unwrap_err();
     assert!(
         err.message.contains("fair_value_negative_ev"),
@@ -1895,7 +1895,7 @@ fn strict_ev_admission_small_bankroll_floor_and_account_isolated_bulkhead() {
         fault_order_on("tok-strict-ev", "BTC", "up", dec!(0.85), dec!(5), "k-negev");
     neg_ev_req.mode = FillPolicy::Maker;
     neg_ev_req.round_slot = slot;
-    neg_ev_req.strategy = "calm_agree_5m_maker".into();
+    neg_ev_req.strategy = "late_drift_5m_maker".into();
     let err = c.place(neg_ev_req, -1, t_now).unwrap_err();
     assert!(
         err.message.contains("fair_value_negative_ev"),
@@ -1914,7 +1914,7 @@ fn strict_ev_admission_small_bankroll_floor_and_account_isolated_bulkhead() {
         fault_order_on("tok-strict-ev", "BTC", "up", dec!(0.45), dec!(5), "k-stale");
     stale_req.mode = FillPolicy::Maker;
     stale_req.round_slot = slot;
-    stale_req.strategy = "calm_agree_5m_maker".into();
+    stale_req.strategy = "late_drift_5m_maker".into();
     let err_stale = c.place(stale_req, -1, stale_now).unwrap_err();
     assert!(
         err_stale.message.contains("fair_value_unavailable"),
@@ -1952,7 +1952,7 @@ fn strict_ev_admission_small_bankroll_floor_and_account_isolated_bulkhead() {
         let net = dec!(3.0) + Decimal::from(i % 3) * dec!(0.1);
         trades_b.push_back(crate::trade::TradeRecord {
             id: format!("t-b-{i}"),
-            strategy: "calm_agree_5m_maker".into(),
+            strategy: "late_drift_5m_maker".into(),
             asset: "BTC".into(),
             direction: "up".into(),
             token_id: "tok".into(),
@@ -1985,7 +1985,7 @@ fn strict_ev_admission_small_bankroll_floor_and_account_isolated_bulkhead() {
         });
     }
     c.recent_verified_trades
-        .insert("calm_agree_5m_maker".into(), trades_b);
+        .insert("late_drift_5m_maker".into(), trades_b);
     let w_a = c.dynamic_bulkhead_weights_for_account(&acct_a);
     let w_b = c.dynamic_bulkhead_weights_for_account(&acct_b);
     let dir_a = w_a

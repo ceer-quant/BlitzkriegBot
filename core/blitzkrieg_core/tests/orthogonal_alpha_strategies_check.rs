@@ -2,7 +2,7 @@
 //! - `btc_lead_lag_5m_taker`: cross-asset BTC-to-altcoin lead-lag spillover
 //! - `vol_squeeze_5m_maker`: volatility compression-to-expansion breakout
 //! - `beta_diverge_5m_maker`: cross-asset idiosyncratic relative-strength divergence
-//! - `depth_vacuum_5m_taker`: asymmetric L2 ask-liquidity vacuum sweep
+//! - `thin_bid_rebound_5m_maker`: bid-wall defended discounted rebound under thin-book stress
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -391,13 +391,13 @@ fn beta_diverge_fires_on_idiosyncratic_move_and_stays_silent_on_correlated_baske
 }
 
 #[test]
-fn depth_vacuum_fires_on_ask_wall_collapse_and_triggers_thesis_death_on_refill_reversal() {
-    let mut a = load_adapter("depth_vacuum_5m_taker");
+fn thin_bid_rebound_fires_on_bid_support_dip_and_honors_thesis_death() {
+    let mut a = load_adapter("thin_bid_rebound_5m_maker");
     let exp = BASE_MS + 300_000;
     let markets = vec![make_market("ETH", exp)];
     a.on_round(SLOT, 200, BASE_MS + 100_000);
 
-    // Seed 3 ticks with heavy 400-share ask wall and balanced 250-share bid support.
+    // Seed 3 ticks with flat spot and balanced book (OBI = 0 < 0.30).
     for sec in 0..=2 {
         let ts = BASE_MS + 100_000 + sec * 1_000;
         a.on_spot("ETH:RAW", dec!(3000), ts);
@@ -406,10 +406,10 @@ fn depth_vacuum_fires_on_ask_wall_collapse_and_triggers_thesis_death_on_refill_r
             "tok-eth-up".to_string(),
             make_book(
                 "tok-eth-up",
-                dec!(0.54),
-                dec!(0.55),
-                dec!(250),
-                dec!(400),
+                dec!(0.44),
+                dec!(0.45),
+                dec!(200),
+                dec!(200),
                 ts,
             ),
         );
@@ -417,10 +417,10 @@ fn depth_vacuum_fires_on_ask_wall_collapse_and_triggers_thesis_death_on_refill_r
             "tok-eth-down".to_string(),
             make_book(
                 "tok-eth-down",
-                dec!(0.44),
-                dec!(0.45),
-                dec!(250),
-                dec!(400),
+                dec!(0.54),
+                dec!(0.55),
+                dec!(200),
+                dec!(200),
                 ts,
             ),
         );
@@ -429,84 +429,61 @@ fn depth_vacuum_fires_on_ask_wall_collapse_and_triggers_thesis_death_on_refill_r
         let cands = a.find_candidates(&StrategyCtx::new(&markets, SLOT, 200 - sec, ts, &fresh));
         assert!(
             cands.is_empty(),
-            "intact ask wall must not fire at sec {sec}"
+            "flat spot & balanced OBI must not fire at sec {sec}"
         );
     }
 
-    // Ask wall evaporates 400 -> 80 (20% remaining <= 35%), bid holds 240, 5s spot +3 bps!
-    let ts_vac = BASE_MS + 104_000;
-    a.on_spot("ETH:RAW", dec!(3000.9), ts_vac); // +3 bps
-    let mut books_vac = HashMap::new();
-    books_vac.insert(
+    // Discounted 0.45 leg with strong bid wall (240 >= 120), light ask (80 <= 160, OBI = 0.50 >= 0.30),
+    // and +3.0 bps 5s spot rebound.
+    let ts_reb = BASE_MS + 104_000;
+    a.on_spot("ETH:RAW", dec!(3000.9), ts_reb);
+    let mut books_reb = HashMap::new();
+    books_reb.insert(
         "tok-eth-up".to_string(),
         make_book(
             "tok-eth-up",
-            dec!(0.54),
-            dec!(0.55),
+            dec!(0.44),
+            dec!(0.45),
             dec!(240),
             dec!(80),
-            ts_vac,
+            ts_reb,
         ),
     );
-    books_vac.insert(
+    books_reb.insert(
         "tok-eth-down".to_string(),
         make_book(
             "tok-eth-down",
-            dec!(0.44),
-            dec!(0.45),
-            dec!(250),
-            dec!(400),
-            ts_vac,
+            dec!(0.54),
+            dec!(0.55),
+            dec!(200),
+            dec!(200),
+            ts_reb,
         ),
     );
-    feed_books(&mut a, &books_vac, ts_vac);
-    let fresh_vac = |t: &str| books_vac.get(t).cloned();
-    let cands = a.find_candidates(&StrategyCtx::new(&markets, SLOT, 196, ts_vac, &fresh_vac));
+    feed_books(&mut a, &books_reb, ts_reb);
+    let fresh_reb = |t: &str| books_reb.get(t).cloned();
+    let cands = a.find_candidates(&StrategyCtx::new(&markets, SLOT, 196, ts_reb, &fresh_reb));
     assert_eq!(
         cands.len(),
         1,
-        "ask-depth collapse must fire ETH UP: {cands:?}"
+        "bid-supported thin-ask rebound must fire ETH UP: {cands:?}"
     );
     assert_eq!(cands[0].token_id, "tok-eth-up");
 
-    // Thesis death: ask wall refills to 600 (>= 2.5x bid 150) while 5s spot drops -6 bps.
+    // Thesis death: 10s spot <= -8 bps and 5s spot <= -5 bps.
     let held = vec![HeldPosition {
-        strategy: "depth_vacuum_5m_taker".into(),
+        strategy: "thin_bid_rebound_5m_maker".into(),
         account_id: default_account_id().to_string(),
         condition_id: "cond-eth".into(),
         token_id: "tok-eth-up".into(),
         direction: "up".into(),
         shares: "10".into(),
-        entry_price: "0.55".into(),
+        entry_price: "0.45".into(),
         round_slot: SLOT,
     }];
-    let ts_rev = ts_vac + 3_000;
-    a.on_spot("ETH:RAW", dec!(2998.0), ts_rev);
-    let mut books_rev = HashMap::new();
-    books_rev.insert(
-        "tok-eth-up".to_string(),
-        make_book(
-            "tok-eth-up",
-            dec!(0.52),
-            dec!(0.53),
-            dec!(150),
-            dec!(600),
-            ts_rev,
-        ),
-    );
-    books_rev.insert(
-        "tok-eth-down".to_string(),
-        make_book(
-            "tok-eth-down",
-            dec!(0.46),
-            dec!(0.47),
-            dec!(250),
-            dec!(250),
-            ts_rev,
-        ),
-    );
-    feed_books(&mut a, &books_rev, ts_rev);
-    let fresh_rev = |t: &str| books_rev.get(t).cloned();
+    let ts_rev = ts_reb + 3_000;
+    a.on_spot("ETH:RAW", dec!(2997.0), ts_rev);
+    let fresh_rev = |t: &str| books_reb.get(t).cloned();
     let _ = a.find_candidates(
         &StrategyCtx::new(&markets, SLOT, 193, ts_rev, &fresh_rev).with_positions(&held),
     );
@@ -515,6 +492,269 @@ fn depth_vacuum_fires_on_ask_wall_collapse_and_triggers_thesis_death_on_refill_r
         exits
             .iter()
             .any(|e| e.reason == "thesis_death_exit" && e.token_id == "tok-eth-up"),
-        "ask refill + spot reversal must trigger thesis_death_exit: {exits:?}"
+        "spot selloff must trigger thesis_death_exit: {exits:?}"
+    );
+}
+#[test]
+fn trend_pullback_fires_on_confirmed_trend_dip_and_honors_thesis_death() {
+    let mut a = load_adapter("trend_pullback_5m_maker");
+    let exp = BASE_MS + 300_000;
+    let markets = vec![make_market("BTC", exp)];
+    a.on_round(SLOT, 220, BASE_MS + 80_000);
+
+    let mut peak_books = HashMap::new();
+    peak_books.insert(
+        "tok-btc-up".to_string(),
+        make_book(
+            "tok-btc-up",
+            dec!(0.72),
+            dec!(0.73),
+            dec!(300),
+            dec!(300),
+            BASE_MS + 80_000,
+        ),
+    );
+    peak_books.insert(
+        "tok-btc-down".to_string(),
+        make_book(
+            "tok-btc-down",
+            dec!(0.27),
+            dec!(0.28),
+            dec!(300),
+            dec!(300),
+            BASE_MS + 80_000,
+        ),
+    );
+    for step in 0..8 {
+        let ts = BASE_MS + 80_000 + step * 5_000;
+        let px = dec!(60000) + Decimal::from(step) * dec!(15);
+        a.on_spot("BTC:RAW", px, ts);
+        feed_books(&mut a, &peak_books, ts);
+        let fresh = |t: &str| peak_books.get(t).cloned();
+        let cands = a.find_candidates(&StrategyCtx::new(
+            &markets,
+            SLOT,
+            220 - step * 5,
+            ts,
+            &fresh,
+        ));
+        assert!(
+            cands.is_empty(),
+            "must wait for >= 3c pullback from peak bid at step {step}"
+        );
+    }
+
+    let ts_dip = BASE_MS + 120_000;
+    a.on_spot("BTC:RAW", dec!(60105), ts_dip);
+    let mut dip_books = HashMap::new();
+    dip_books.insert(
+        "tok-btc-up".to_string(),
+        make_book(
+            "tok-btc-up",
+            dec!(0.68),
+            dec!(0.69),
+            dec!(300),
+            dec!(300),
+            ts_dip,
+        ),
+    );
+    dip_books.insert(
+        "tok-btc-down".to_string(),
+        make_book(
+            "tok-btc-down",
+            dec!(0.31),
+            dec!(0.32),
+            dec!(300),
+            dec!(300),
+            ts_dip,
+        ),
+    );
+    feed_books(&mut a, &dip_books, ts_dip);
+    let fresh_dip = |t: &str| dip_books.get(t).cloned();
+    let cands = a.find_candidates(&StrategyCtx::new(&markets, SLOT, 180, ts_dip, &fresh_dip));
+    assert_eq!(cands.len(), 1, "trend pullback must fire BTC UP: {cands:?}");
+    assert_eq!(cands[0].token_id, "tok-btc-up");
+
+    let held = vec![HeldPosition {
+        strategy: "trend_pullback_5m_maker".into(),
+        account_id: default_account_id().to_string(),
+        condition_id: "cond-btc".into(),
+        token_id: "tok-btc-up".into(),
+        direction: "up".into(),
+        shares: "10".into(),
+        entry_price: "0.69".into(),
+        round_slot: SLOT,
+    }];
+    let ts_rev = ts_dip + 4_000;
+    a.on_spot("BTC:RAW", dec!(60040), ts_rev);
+    let _ = a.find_candidates(
+        &StrategyCtx::new(&markets, SLOT, 176, ts_rev, &fresh_dip).with_positions(&held),
+    );
+    let exits = a.take_exit_intents();
+    assert!(
+        exits
+            .iter()
+            .any(|e| e.reason == "thesis_death_exit" && e.token_id == "tok-btc-up"),
+        "trend break must trigger thesis_death_exit: {exits:?}"
+    );
+}
+
+#[test]
+fn range_snap_fires_on_chop_snapback_and_honors_thesis_death_on_breakout() {
+    let mut a = load_adapter("range_snap_5m_maker");
+    let exp = BASE_MS + 300_000;
+    let markets = vec![make_market("SOL", exp)];
+    a.on_round(SLOT, 200, BASE_MS + 100_000);
+
+    let mut books = HashMap::new();
+    books.insert(
+        "tok-sol-up".to_string(),
+        make_book(
+            "tok-sol-up",
+            dec!(0.40),
+            dec!(0.41),
+            dec!(300),
+            dec!(300),
+            BASE_MS + 100_000,
+        ),
+    );
+    books.insert(
+        "tok-sol-down".to_string(),
+        make_book(
+            "tok-sol-down",
+            dec!(0.58),
+            dec!(0.59),
+            dec!(300),
+            dec!(300),
+            BASE_MS + 100_000,
+        ),
+    );
+
+    let path = [dec!(150.00), dec!(150.06), dec!(149.92), dec!(149.94)];
+    for (i, px) in path.iter().enumerate() {
+        let ts = BASE_MS + 100_000 + (i as i64) * 4_000;
+        a.on_spot("SOL:RAW", *px, ts);
+        feed_books(&mut a, &books, ts);
+        let fresh = |t: &str| books.get(t).cloned();
+        let _ = a.find_candidates(&StrategyCtx::new(
+            &markets,
+            SLOT,
+            200 - (i as i64) * 4,
+            ts,
+            &fresh,
+        ));
+    }
+
+    let ts_snap = BASE_MS + 116_000;
+    a.on_spot("SOL:RAW", dec!(150.01), ts_snap);
+    feed_books(&mut a, &books, ts_snap);
+    let fresh = |t: &str| books.get(t).cloned();
+    let cands = a.find_candidates(&StrategyCtx::new(&markets, SLOT, 184, ts_snap, &fresh));
+    assert_eq!(cands.len(), 1, "range snapback must fire SOL UP: {cands:?}");
+    assert_eq!(cands[0].token_id, "tok-sol-up");
+
+    let held = vec![HeldPosition {
+        strategy: "range_snap_5m_maker".into(),
+        account_id: default_account_id().to_string(),
+        condition_id: "cond-sol".into(),
+        token_id: "tok-sol-up".into(),
+        direction: "up".into(),
+        shares: "10".into(),
+        entry_price: "0.41".into(),
+        round_slot: SLOT,
+    }];
+    let ts_brk = ts_snap + 4_000;
+    a.on_spot("SOL:RAW", dec!(149.75), ts_brk);
+    let _ = a.find_candidates(
+        &StrategyCtx::new(&markets, SLOT, 184, ts_brk, &fresh).with_positions(&held),
+    );
+    let exits = a.take_exit_intents();
+    assert!(
+        exits
+            .iter()
+            .any(|e| e.reason == "thesis_death_exit" && e.token_id == "tok-sol-up"),
+        "range breakout must trigger thesis_death_exit: {exits:?}"
+    );
+}
+
+#[test]
+fn late_drift_fires_on_calm_steady_drift_in_window_and_honors_thesis_death() {
+    let mut a = load_adapter("late_drift_5m_maker");
+    let exp = BASE_MS + 300_000;
+    let markets = vec![make_market("ETH", exp)];
+    a.on_round(SLOT, 200, BASE_MS + 100_000);
+
+    let mut books = HashMap::new();
+    books.insert(
+        "tok-eth-up".to_string(),
+        make_book(
+            "tok-eth-up",
+            dec!(0.71),
+            dec!(0.72),
+            dec!(300),
+            dec!(300),
+            BASE_MS + 100_000,
+        ),
+    );
+    books.insert(
+        "tok-eth-down".to_string(),
+        make_book(
+            "tok-eth-down",
+            dec!(0.28),
+            dec!(0.29),
+            dec!(300),
+            dec!(300),
+            BASE_MS + 100_000,
+        ),
+    );
+
+    let mut fired_tokens = Vec::new();
+    for step in 0..=10 {
+        let ts = BASE_MS + 100_000 + step * 10_000;
+        let px = dec!(3000) + Decimal::from(step) * dec!(0.30);
+        a.on_spot("ETH:RAW", px, ts);
+        feed_books(&mut a, &books, ts);
+        let fresh = |t: &str| books.get(t).cloned();
+        let tl = 200 - step * 10;
+        let cands = a.find_candidates(&StrategyCtx::new(&markets, SLOT, tl, ts, &fresh));
+        if tl > 135 {
+            assert!(
+                cands.is_empty(),
+                "must not fire before 135s late-mid window (tl={tl})"
+            );
+        } else {
+            for c in cands {
+                fired_tokens.push(c.token_id);
+            }
+        }
+    }
+    assert_eq!(
+        fired_tokens,
+        vec!["tok-eth-up".to_string()],
+        "expected exactly one late_drift ETH UP entry inside 45..135s window"
+    );
+
+    let held = vec![HeldPosition {
+        strategy: "late_drift_5m_maker".into(),
+        account_id: default_account_id().to_string(),
+        condition_id: "cond-eth".into(),
+        token_id: "tok-eth-up".into(),
+        direction: "up".into(),
+        shares: "10".into(),
+        entry_price: "0.72".into(),
+        round_slot: SLOT,
+    }];
+    let ts_rev = BASE_MS + 205_000;
+    a.on_spot("ETH:RAW", dec!(3000.2), ts_rev);
+    let fresh = |t: &str| books.get(t).cloned();
+    let _ = a.find_candidates(
+        &StrategyCtx::new(&markets, SLOT, 95, ts_rev, &fresh).with_positions(&held),
+    );
+    let exits = a.take_exit_intents();
+    assert!(
+        exits
+            .iter()
+            .any(|e| e.reason == "thesis_death_exit" && e.token_id == "tok-eth-up"),
+        "abrupt reversal must trigger thesis_death_exit: {exits:?}"
     );
 }
