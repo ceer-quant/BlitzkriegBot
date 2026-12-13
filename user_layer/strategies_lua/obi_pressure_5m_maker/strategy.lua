@@ -168,7 +168,10 @@ end
 
 -- END common/decimal.lua
 
-BK_THESIS_DEATH_ENABLE = false
+-- THESIS DEATH DECLARATION
+--   entry thesis : top-3 L2 bid wall dominates target leg (OBI >= +0.85) with opposite ask-wall dominance (opp OBI <= -0.70) and non-adverse 5s spot
+--   death cond 1 : top-3 L2 imbalance decisively flips against the held leg (obi <= -0.50 and opp_obi >= +0.50) while 5s spot confirms adverse move (<= -5 bps)
+--   enforcement  : exits when thesis flips with >= 30s remaining; final 30s rides to 0%-fee settlement
 
 local slot_seen = nil
 local traded_cond = {}
@@ -396,4 +399,45 @@ function bk_evaluate()
     end
 
     return out
+end
+
+function bk_thesis_death(h)
+    if type(h) ~= "table" or type(h.token_id) ~= "string" or type(h.condition_id) ~= "string" then
+        return false
+    end
+    local round = bk.round()
+    if round == nil or type(round.time_left_sec) ~= "number" or round.time_left_sec < 30 then
+        return false
+    end
+    local now_ms = (bk.now_ms and bk.now_ms()) or tonumber(round.now_ms) or 0
+    if now_ms <= 0 then return false end
+
+    local markets = bk.markets() or {}
+    local asset, opp_tok, dir_sign = nil, nil, nil
+    for _, m in ipairs(markets) do
+        if m.condition_id == h.condition_id then
+            asset = m.asset
+            if m.up_token == h.token_id then
+                opp_tok = m.down_token
+                dir_sign = 1.0
+            elseif m.down_token == h.token_id then
+                opp_tok = m.up_token
+                dir_sign = -1.0
+            end
+            break
+        end
+    end
+    if asset == nil or opp_tok == nil or dir_sign == nil then return false end
+
+    local b = bk.book(h.token_id)
+    local ob = bk.book(opp_tok)
+    if b == nil or b.fresh ~= true or ob == nil or ob.fresh ~= true then return false end
+    local obi, _ = top3_obi(b)
+    local opp_obi, _ = top3_obi(ob)
+    if obi == nil or opp_obi == nil then return false end
+
+    local r5 = get_spot_ret_bps(asset, 5000, now_ms)
+    if r5 == nil then return false end
+
+    return obi <= -0.50 and opp_obi >= 0.50 and (r5 * dir_sign) <= -5.0
 end
