@@ -216,6 +216,14 @@ outline: [2, 3]
 | `hedge.config.set` | 整份 `HedgeConfig` | 返回生效后的 `HedgeConfig`；**写方法**（ReadOnly 拒绝）：validate → 落盘 → **成功后才替换内存并 apply 到引擎**；反序列化失败 `-32700`，校验/落盘失败 → 应用错误 |
 | `hedge.status` | `{}` | `HedgeStatusView`：`{config, openPositionsCount, usedNotionalUsd, restingBuyNotionalUsd, effectiveBudgetUsd, unpairedLegs[{accountId,strategy,asset,conditionId,direction,shares,entryPrice,currentPrice?,nearForceHedge}]}`；只读 |
 
+#### 2.5.8 慢速做市影子系统：slow_mm.*
+
+| method | params | result |
+|:---|:---|:---|
+| `slow_mm.status` | `{}` | `SlowMmStatusView`：慢速做市影子系统当前配置、虚拟盘口挂单/成交、模拟盈亏与 RTT 指标；只读 |
+| `slow_mm.config.set` | `SlowMmConfigPatch`（部分字段热更新） | 返回更新后的 `SlowMmStatusView`；反序列化失败返回 `-32700` |
+| `slow_mm.reset` | `{}` | 重置影子做市状态与统计计数器，返回重置后的 `SlowMmStatusView` |
+
 ### 2.10 账户簿运行时管理 + 显示指针（2026-10-26 补册）
 
 账户配置面在 §2.2.1（E28 三读一换）之外的全部写路径 + 钱包流水读面：

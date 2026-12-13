@@ -1257,4 +1257,101 @@ fn window_and_grid_filter_drops_old_events_and_foreign_round_durations() {
         filtered.next_event().is_none(),
         "pure 900s round must be filtered out"
     );
+    let st = filtered.stats();
+    assert_eq!(st.events, 1, "filtered stats must count delivered events");
+    assert_eq!(st.spot_events, 0, "dropped spot event must not be counted");
+
+    // End-to-end through EventBacktester::run(): must not panic on
+    // assert_eq!(delivered, stats.events) when events are filtered out.
+    let e2e_events = vec![
+        TimedEvent {
+            at_ms: 1_000,
+            event: DataEvent::Spot {
+                asset: "BTC".to_string(),
+                price: dec!(90000),
+                now_ms: 1_000,
+                trade_time: Some(1_000),
+            },
+        },
+        TimedEvent {
+            at_ms: 5_000,
+            event: DataEvent::RoundMarkets {
+                markets: vec![make_mkt("BTC", 300), make_mkt("ETH", 900)],
+                now_ms: 5_000,
+            },
+        },
+        TimedEvent {
+            at_ms: 6_000,
+            event: DataEvent::RoundMarkets {
+                markets: vec![make_mkt("SOL", 900)],
+                now_ms: 6_000,
+            },
+        },
+    ];
+    let mut cfg = base_core(None);
+    cfg.default_round_duration_sec = 300;
+    cfg.round_duration_sec = 300;
+    let report = EventBacktester::new(
+        BacktestConfig {
+            core: cfg,
+            tick_ms: 50,
+            tail_ms: 0,
+            hot_params: Vec::new(),
+            progress: None,
+            auto_route: false,
+            mode: String::new(),
+        },
+        Box::new(WindowAndGridFilterSource::new(
+            Box::new(VecSource::new(e2e_events)),
+            Some(4_000),
+            Some(300),
+        )),
+    )
+    .run()
+    .expect("filtered replay must complete without stats mismatch panic");
+    assert_eq!(report.source_stats.events, 1);
+    assert_eq!(report.source_stats.spot_events, 0);
+}
+
+#[test]
+fn trade_stats_drawdown_uses_initial_equity_and_decouples_usd_from_pct() {
+    let line = |pnl: Decimal| TradeLine {
+        id: "t".into(),
+        asset: "BTC".into(),
+        direction: "up".into(),
+        reason: "settlement".into(),
+        strategy: "s".into(),
+        token_id: "tok".into(),
+        condition_id: "cond".into(),
+        entry_price: dec!(0.50),
+        net_pnl_usd: pnl,
+        net_pnl_pct: Decimal::ZERO,
+        regime: "range".into(),
+    };
+
+    // Case 1: $1000 seed, first trade -$100 -> 10% drawdown (was 0%).
+    let s1 = TradeStats::of_trades_with_equity(&[line(dec!(-100))], Decimal::ZERO, dec!(1000));
+    assert_eq!(s1.max_drawdown_usd, dec!(100));
+    assert_eq!(s1.max_drawdown_pct, dec!(10));
+
+    // Case 2: $1000 seed, +$100 then -$50 -> $50 / $1100 = 4.5454...% (was 50%).
+    let s2 = TradeStats::of_trades_with_equity(
+        &[line(dec!(100)), line(dec!(-50))],
+        Decimal::ZERO,
+        dec!(1000),
+    );
+    assert_eq!(s2.max_drawdown_usd, dec!(50));
+    let expected_pct = (dec!(50) / dec!(1100)) * dec!(100);
+    assert_eq!(s2.max_drawdown_pct, expected_pct);
+
+    // Case 3: max USD drawdown and max % drawdown occur at different points.
+    // Start $100 -> -$20 (DD $20, 20%) -> +$1020 (equity $1100, peak $1100)
+    // -> -$50 (DD $50 > $20, 4.545% < 20%). Must keep max_dd=$50 AND max_dd_pct=20%.
+    let s3 = TradeStats::of_trades_with_equity(
+        &[line(dec!(-20)), line(dec!(1020)), line(dec!(-50))],
+        Decimal::ZERO,
+        dec!(100),
+    );
+    assert_eq!(s3.max_drawdown_usd, dec!(50));
+    assert_eq!(s3.max_drawdown_pct, dec!(20));
 }
