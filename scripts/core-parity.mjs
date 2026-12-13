@@ -44,13 +44,17 @@ const WORKDIR = mkdtempSync(join(tmpdir(), 'blitzkrieg-parity-'));
 const gate = createChecks();
 const { check } = gate;
 
+// Active grid duration queried from the running kernel (`round_duration.get`),
+// so `liveSlot` stays aligned with the core's compiled default (300s / 5m) and
+// never silently drifts into a past epoch when the default grid changes.
+let roundSec = 300;
+
 function order(mode, tokenId, price, size, key, asset = 'BTC', extra = {}) {
-  // roundSlot must describe a LIVE round: the position engine derives
-  // expires_at_ms = (slot+1)*roundSec*1000, so the old fixed `1` was an expiry
-  // in the deep past and any core tick between place and assertion force-exited
-  // the position (the CI-only "positions.list []" failure). Derive the slot the
-  // same way the backtest gate does.
-  const liveSlot = Math.floor((Date.now() + 900_000) / 1000 / 900);
+  // roundSlot must describe a LIVE round: the position engine and expiry sweep
+  // derive expires_at_ms = (slot+1)*roundSec*1000, so a slot computed on a
+  // mismatched grid (e.g. legacy 900s against a 300s core) lands in the past
+  // and force-closes resting orders and open positions on the first tick.
+  const liveSlot = Math.floor((Date.now() + roundSec * 1000) / 1000 / roundSec);
   // conditionId must be UNIQUE PER FIXTURE ORDER (#237). The durable intent
   // ledger keys an entry intent on (account, strategy, condition_id, round_slot,
   // direction) and deliberately excludes `internal_key`, so one shared
@@ -134,6 +138,10 @@ try {
   // statement that ties every assertion below to a commit (#172).
   console.log(`  core ${ready.build ?? '(no build field)'} commit=${ready.commit ?? '?'} dirty=${ready.dirty ?? '?'}`);
   check('serving core names its commit', typeof ready.commit === 'string' && ready.commit.length > 0, JSON.stringify(ready));
+
+  const rd = await c.request('round_duration.get', {});
+  check('round_duration.get reports positive effectiveSec', Number.isInteger(rd.effectiveSec) && rd.effectiveSec > 0, JSON.stringify(rd));
+  roundSec = rd.effectiveSec;
 
   const fee04 = await quoteFee(0.4);
   const fee05 = await quoteFee(0.5);
@@ -307,6 +315,9 @@ const pc = makeCore(POS_SOCK);
 
 try {
   await pc.start();
+  const posRd = await pc.request('round_duration.get', {});
+  check('position core round_duration.get reports positive effectiveSec', Number.isInteger(posRd.effectiveSec) && posRd.effectiveSec > 0, JSON.stringify(posRd));
+  roundSec = posRd.effectiveSec;
   // 8. A BUY fill opens a position that a profitable book closes on tick.
   //    The FOK entry needs depth: mirror an ask at the entry price first.
   await rpc.bookSnapshot(pc, 'pos1', [], [[0.40, 100]]);
