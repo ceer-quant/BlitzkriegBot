@@ -1,10 +1,10 @@
 {
   "version": 2,
-  "name": "depth_vacuum_5m_taker",
-  "id": "depth_vacuum_5m_taker",
-  "description": "Asymmetric L2 Ask-Liquidity Vacuum 5m Taker: enters 0.42-0.76 when top-3 ask depth collapses >= 65% within 10s while bid depth holds firm and 5s spot confirms.",
+  "name": "thin_bid_rebound_5m_maker",
+  "id": "thin_bid_rebound_5m_maker",
+  "description": "ThinBookStress Bid-Wall Discount Rebound 5m: enters 0.34-0.52 discounted leg backed by bid-wall support (OBI >= 0.30) and 5s spot rebound >= 2.5 bps.",
   "meta": {
-    "description": "Asymmetric L2 Ask-Liquidity Vacuum 5m Taker: enters 0.42-0.76 when top-3 ask depth collapses >= 65% within 10s while bid depth holds firm and 5s spot confirms.",
+    "description": "ThinBookStress Bid-Wall Discount Rebound 5m: enters 0.34-0.52 discounted leg backed by bid-wall support (OBI >= 0.30) and 5s spot rebound >= 2.5 bps.",
     "holds_to_settlement": true,
     "entry_maker": false,
     "once_per_round": false,
@@ -14,22 +14,22 @@
     {
       "id": "c_tl_min",
       "type": "condition",
-      "params": { "field": "tick.time_left_sec", "op": ">=", "value": 35 }
+      "params": { "field": "tick.time_left_sec", "op": ">=", "value": 55 }
     },
     {
       "id": "c_tl_max",
       "type": "condition",
-      "params": { "field": "tick.time_left_sec", "op": "<=", "value": 230 }
+      "params": { "field": "tick.time_left_sec", "op": "<=", "value": 240 }
     },
     {
       "id": "c_px_min",
       "type": "condition",
-      "params": { "field": "tick.price", "op": ">=", "value": 0.42 }
+      "params": { "field": "tick.price", "op": ">=", "value": 0.34 }
     },
     {
       "id": "c_px_max",
       "type": "condition",
-      "params": { "field": "tick.price", "op": "<=", "value": 0.76 }
+      "params": { "field": "tick.price", "op": "<=", "value": 0.52 }
     },
     { "id": "gate_and", "type": "logic_and", "params": {} },
     { "id": "act_buy", "type": "action_buy", "params": { "budget_ratio": 0.05 } }

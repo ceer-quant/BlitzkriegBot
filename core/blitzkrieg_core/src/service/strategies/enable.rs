@@ -1042,7 +1042,7 @@ mod auto_route_tests {
                 "btc_lead_lag_5m_taker",
                 "vol_squeeze_5m_maker",
                 "beta_diverge_5m_maker",
-                "depth_vacuum_5m_taker",
+                "thin_bid_rebound_5m_maker",
                 "pair_tight_5m_maker",
                 "passive_market_maker",
                 "unmanaged_custom_lab",
@@ -1066,7 +1066,7 @@ mod auto_route_tests {
         assert!(preview_normal.contains(&"btc_lead_lag_5m_taker".to_string()));
         assert!(preview_normal.contains(&"vol_squeeze_5m_maker".to_string()));
         assert!(preview_normal.contains(&"beta_diverge_5m_maker".to_string()));
-        assert!(preview_normal.contains(&"depth_vacuum_5m_taker".to_string()));
+        assert!(preview_normal.contains(&"thin_bid_rebound_5m_maker".to_string()));
 
         // Elevated regime (+1.2% 1m surge): preview must still match applied targets.
         core.spot_panic_guard.on_spot("BTC", dec!(60000), t0);

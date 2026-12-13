@@ -359,13 +359,13 @@ function bk_evaluate()
     if now_ms <= 0 then return out end
 
     local params = bk.params() or {}
-    local min_px = num_param(params, "min_px", 0.58)
+    local min_px = num_param(params, "min_px", 0.50)
     local max_px = num_param(params, "max_px", 0.78)
     local min_tl = int_param_num(params, "min_time_left", 75)
     local max_tl = int_param_num(params, "max_time_left", 240)
-    local min_er = num_param(params, "min_er_60s", 0.58)
-    local min_trend = num_param(params, "min_trend_bps", 10.0)
-    local min_pb = num_param(params, "min_pullback", 0.03)
+    local min_er = num_param(params, "min_er_60s", 0.45)
+    local min_trend = num_param(params, "min_trend_bps", 6.0)
+    local min_pb = num_param(params, "min_pullback", 0.02)
     local min_obi = num_param(params, "min_obi", -0.20)
     local max_spread = num_param(params, "max_spread", 0.02)
     local assets_csv = str_param(params, "assets", "BTC,ETH,SOL,XRP")

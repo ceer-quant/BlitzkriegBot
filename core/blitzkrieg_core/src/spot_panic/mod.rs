@@ -683,7 +683,7 @@ impl SpotPanicGuard {
     /// - 10 orthogonal pattern-specific alpha strategies (`trend_pullback_5m_maker`,
     ///   `range_snap_5m_maker`, `late_drift_5m_maker`, `reversion_fade_5m_maker`,
     ///   `obi_pressure_5m_maker`, `twap_disloc_5m_taker`, `btc_lead_lag_5m_taker`,
-    ///   `vol_squeeze_5m_maker`, `beta_diverge_5m_maker`, `depth_vacuum_5m_taker`)
+    ///   `vol_squeeze_5m_maker`, `beta_diverge_5m_maker`, `thin_bid_rebound_5m_maker`)
     /// - 3 canonical directionless pair-discount merge collectors (`pair_*_5m_maker`)
     pub fn eligible_pool_for_regime(&self) -> Vec<&'static str> {
         match self.level() {
@@ -698,7 +698,7 @@ impl SpotPanicGuard {
                 "btc_lead_lag_5m_taker",
                 "vol_squeeze_5m_maker",
                 "beta_diverge_5m_maker",
-                "depth_vacuum_5m_taker",
+                "thin_bid_rebound_5m_maker",
                 // 3 canonical Pair-Discount merge collectors
                 "pair_tight_5m_maker",
                 "pair_mid_5m_maker",
@@ -720,7 +720,7 @@ impl SpotPanicGuard {
                 "btc_lead_lag_5m_taker",
                 "vol_squeeze_5m_maker",
                 "beta_diverge_5m_maker",
-                "depth_vacuum_5m_taker",
+                "thin_bid_rebound_5m_maker",
                 // 3 canonical Pair-Discount merge collectors
                 "pair_tight_5m_maker",
                 "pair_mid_5m_maker",
@@ -763,7 +763,7 @@ impl SpotPanicGuard {
             "btc_lead_lag_5m_taker",
             "vol_squeeze_5m_maker",
             "beta_diverge_5m_maker",
-            "depth_vacuum_5m_taker",
+            "thin_bid_rebound_5m_maker",
             // 1 deep-water passive market maker
             "passive_market_maker",
             // 3 canonical Pair-Discount merge collectors

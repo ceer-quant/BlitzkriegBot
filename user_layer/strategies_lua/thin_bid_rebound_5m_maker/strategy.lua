@@ -1,9 +1,8 @@
--- depth_vacuum_5m_taker — Asymmetric L2 Ask-Liquidity Vacuum 5m Taker.
--- Orthogonal L2 flow-derivative alpha: tracks each token's rolling 10s peak top-3
--- ask depth. Fires in the 0.42-0.76 probability transition zone when the ask wall
--- suddenly evaporates (cur_ask_depth <= 35% of 10s peak >= 250 shares) while bid
--- support remains intact (>= 150 shares), spread is tight (<= 0.02), and 5s spot
--- confirms direction (>= +1.5 bps).
+-- thin_bid_rebound_5m_maker — ThinBookStress Bid-Wall Discount Rebound 5m.
+-- Orthogonal to depth_vacuum_5m_taker (which sweeps ask-wall collapses at 0.45-0.78):
+-- buys over-discounted 0.34-0.52 legs during thin-book stress when overhead ask
+-- liquidity is light (<= 160 shares), defensive bid wall holds (>= 120 shares,
+-- top-3 OBI >= 0.30), and 5s underlying spot rebounds >= 2.5 bps.
 
 -- BEGIN common/decimal.lua
 -- common/decimal.lua — the ONE exact-decimal helper block for every Lua
@@ -170,14 +169,13 @@ end
 -- END common/decimal.lua
 
 -- THESIS DEATH DECLARATION
---   entry thesis : top-3 ask wall collapses >= 65% in 10s while bid depth holds firm and 5s spot confirms direction
---   death cond 1 : ask wall aggressively refills (>= 2.5x bid depth) while 5s spot turns adverse (<= -4 bps)
---   enforcement  : exits when ask-vacuum breakout fails with >= 25s remaining; final 25s rides to 0%-fee settlement
+--   entry thesis : discounted thin-ask leg defended by bid wall (OBI >= 0.30) with >= 2.5 bps 5s rebound
+--   death cond 1 : bid support breaks on spot selloff (10s spot <= -8 bps and 5s spot <= -5 bps)
+--   enforcement  : exits when rebound thesis fails with >= 30s remaining; final 30s rides to settlement
 
 local slot_seen = nil
 local traded_cond = {}
 local spot_hist = {}
-local ask_hist = {}
 
 local function num_param(params, key, fallback)
     local raw = params[key]
@@ -202,9 +200,7 @@ local function asset_allowed(asset, csv)
     local target = string.upper(tostring(asset))
     for part in string.gmatch(csv, "[^,]+") do
         local clean = string.upper(string.match(part, "^%s*(.-)%s*$"))
-        if clean == target or clean == "ALL" then
-            return true
-        end
+        if clean == target or clean == "ALL" then return true end
     end
     return false
 end
@@ -243,7 +239,7 @@ local function record_spot(asset, now_ms)
         local n = #h
         if n == 0 or (now_ms - h[n].t) >= 1000 then
             h[n + 1] = { t = now_ms, p = raw }
-            if #h > 32 then table.remove(h, 1) end
+            if #h > 64 then table.remove(h, 1) end
         else
             h[n].p = raw
         end
@@ -277,42 +273,18 @@ local function top_n_depth(ladder, n)
         local row = ladder[i]
         if row ~= nil then
             local sz = tonumber(row.size)
-            if sz ~= nil and sz > 0 then
-                sum = sum + sz
-            end
+            if sz ~= nil and sz > 0 then sum = sum + sz end
         end
     end
     return sum
 end
 
-local function record_ask_depth(tok, ask_d, now_ms)
-    local h = ask_hist[tok]
-    if h == nil then
-        h = {}
-        ask_hist[tok] = h
-    end
-    local n = #h
-    if n == 0 or (now_ms - h[n].t) >= 500 then
-        h[n + 1] = { t = now_ms, d = ask_d }
-        if #h > 30 then table.remove(h, 1) end
-    else
-        if ask_d > h[n].d then
-            h[n].d = ask_d
-        end
-    end
-end
-
-local function get_peak_ask_depth(tok, win_ms, now_ms)
-    local h = ask_hist[tok]
-    if h == nil or #h < 2 then return 0.0 end
-    local cutoff = now_ms - win_ms
-    local peak = 0.0
-    for i = 1, #h do
-        if h[i].t >= cutoff and h[i].d > peak then
-            peak = h[i].d
-        end
-    end
-    return peak
+local function book_metrics(book)
+    local bd = top_n_depth(book.bid_ladder, 3)
+    local ad = top_n_depth(book.ask_ladder, 3)
+    local tot = bd + ad
+    local obi = (tot > 0) and ((bd - ad) / tot) or 0.0
+    return obi, bd, ad
 end
 
 local function held_condition(cond_id)
@@ -328,7 +300,6 @@ function bk_on_round(round)
     if round == nil or round.slot == nil then return end
     if slot_seen ~= round.slot then
         traded_cond = {}
-        ask_hist = {}
         slot_seen = round.slot
     end
 end
@@ -342,21 +313,20 @@ function bk_evaluate()
     if round == nil or round.slot == nil or round.time_left_sec == nil then return out end
     if slot_seen ~= round.slot then
         traded_cond = {}
-        ask_hist = {}
         slot_seen = round.slot
     end
     local now_ms = (bk.now_ms and bk.now_ms()) or tonumber(round.now_ms) or 0
     if now_ms <= 0 then return out end
 
     local params = bk.params() or {}
-    local min_px = num_param(params, "min_px", 0.42)
-    local max_px = num_param(params, "max_px", 0.76)
-    local min_tl = int_param_num(params, "min_time_left", 35)
-    local max_tl = int_param_num(params, "max_time_left", 230)
-    local min_peak_ask = num_param(params, "min_peak_ask_depth", 250.0)
-    local max_remain_ratio = num_param(params, "max_ask_remain_ratio", 0.35)
-    local min_bid_depth = num_param(params, "min_bid_depth", 150.0)
-    local min_r5 = num_param(params, "min_r5_bps", 1.5)
+    local min_px = num_param(params, "min_px", 0.34)
+    local max_px = num_param(params, "max_px", 0.52)
+    local min_tl = int_param_num(params, "min_time_left", 55)
+    local max_tl = int_param_num(params, "max_time_left", 240)
+    local min_bid = num_param(params, "min_bid_depth", 120.0)
+    local max_ask = num_param(params, "max_ask_depth", 160.0)
+    local min_obi = num_param(params, "min_obi", 0.30)
+    local min_reb = num_param(params, "min_rebound_5s_bps", 2.5)
     local max_spread = num_param(params, "max_spread", 0.02)
     local assets_csv = str_param(params, "assets", "BTC,ETH,SOL,XRP")
     local direction = str_param(params, "direction", "BOTH")
@@ -366,15 +336,6 @@ function bk_evaluate()
     for _, m in ipairs(markets) do
         if m.asset ~= nil then
             record_spot(string.upper(tostring(m.asset)), now_ms)
-        end
-        for _, tok in ipairs({ m.up_token, m.down_token }) do
-            if tok ~= nil then
-                local b = bk.book(tok)
-                if b ~= nil and b.fresh == true then
-                    local ad = top_n_depth(b.ask_ladder, 3)
-                    record_ask_depth(tok, ad, now_ms)
-                end
-            end
         end
     end
 
@@ -387,53 +348,35 @@ function bk_evaluate()
                 or round.time_left_sec
             if m_tl >= min_tl and m_tl <= max_tl then
                 local r5 = get_spot_ret_bps(asset, 5000, now_ms)
-                if r5 ~= nil then
-                    local legs = {
-                        { token = market.up_token, is_up = true },
-                        { token = market.down_token, is_up = false },
-                    }
-                    local best = nil
-                    for i = 1, #legs do
-                        local tok = legs[i].token
-                        local is_up = legs[i].is_up
-                        if tok ~= nil and dir_allowed(is_up, direction) then
+                if r5 ~= nil and math.abs(r5) >= min_reb then
+                    local is_up = r5 > 0
+                    if dir_allowed(is_up, direction) then
+                        local tok = is_up and market.up_token or market.down_token
+                        if tok ~= nil then
                             local b = bk.book(tok)
                             if b ~= nil and b.fresh == true then
                                 local bb = tonumber(b.best_bid)
                                 local ba = tonumber(b.best_ask)
-                                if bb ~= nil and ba ~= nil and bb > 0 and ba > bb
-                                    and ba >= min_px and ba <= max_px
-                                then
+                                if bb ~= nil and ba ~= nil and bb > 0 and ba > bb then
                                     local spread = ba - bb
-                                    local cur_bid_d = top_n_depth(b.bid_ladder, 3)
-                                    local cur_ask_d = top_n_depth(b.ask_ladder, 3)
-                                    local peak_ask_d = get_peak_ask_depth(tok, 10000, now_ms)
-                                    local dir_sign = is_up and 1.0 or -1.0
+                                    local obi, bd, ad = book_metrics(b)
                                     if spread <= max_spread
-                                        and peak_ask_d >= min_peak_ask
-                                        and cur_ask_d > 0
-                                        and cur_ask_d <= peak_ask_d * max_remain_ratio
-                                        and cur_bid_d >= min_bid_depth
-                                        and cur_bid_d >= cur_ask_d * 0.70
-                                        and (r5 * dir_sign) >= min_r5
+                                        and ba >= min_px
+                                        and ba <= max_px
+                                        and bd >= min_bid
+                                        and ad <= max_ask
+                                        and obi >= min_obi
                                     then
-                                        local drop_frac = (peak_ask_d - cur_ask_d) / peak_ask_d
-                                        local score = drop_frac * 100.0 + (r5 * dir_sign)
-                                        if best == nil or score > best.score then
-                                            best = { token = tok, price = fmt_px(ba), score = score }
-                                        end
+                                        traded_cond[cid] = true
+                                        out.entries[#out.entries + 1] = {
+                                            token = tok,
+                                            price = fmt_px(ba),
+                                            reason = "thin-bid-rebound-5m-maker",
+                                        }
                                     end
                                 end
                             end
                         end
-                    end
-                    if best ~= nil then
-                        traded_cond[cid] = true
-                        out.entries[#out.entries + 1] = {
-                            token = best.token,
-                            price = best.price,
-                            reason = "depth-vacuum-5m-taker",
-                        }
                     end
                 end
             end
@@ -448,7 +391,7 @@ function bk_thesis_death(h)
         return false
     end
     local round = bk.round()
-    if round == nil or type(round.time_left_sec) ~= "number" or round.time_left_sec < 25 then
+    if round == nil or type(round.time_left_sec) ~= "number" or round.time_left_sec < 30 then
         return false
     end
     local now_ms = (bk.now_ms and bk.now_ms()) or tonumber(round.now_ms) or 0
@@ -459,22 +402,16 @@ function bk_thesis_death(h)
     for _, m in ipairs(markets) do
         if m.condition_id == h.condition_id then
             asset = m.asset and string.upper(tostring(m.asset)) or nil
-            if m.up_token == h.token_id then
-                dir_sign = 1.0
-            elseif m.down_token == h.token_id then
-                dir_sign = -1.0
-            end
+            if m.up_token == h.token_id then dir_sign = 1.0
+            elseif m.down_token == h.token_id then dir_sign = -1.0 end
             break
         end
     end
     if asset == nil or dir_sign == nil then return false end
 
-    local b = bk.book(h.token_id)
-    if b == nil or b.fresh ~= true then return false end
-    local cur_bid_d = top_n_depth(b.bid_ladder, 3)
-    local cur_ask_d = top_n_depth(b.ask_ladder, 3)
+    local r10 = get_spot_ret_bps(asset, 10000, now_ms)
     local r5 = get_spot_ret_bps(asset, 5000, now_ms)
-    if r5 == nil then return false end
+    if r10 == nil or r5 == nil then return false end
 
-    return cur_ask_d >= math.max(cur_bid_d, 1.0) * 2.5 and (r5 * dir_sign) <= -4.0
+    return (r10 * dir_sign) <= -8.0 and (r5 * dir_sign) <= -5.0
 end
