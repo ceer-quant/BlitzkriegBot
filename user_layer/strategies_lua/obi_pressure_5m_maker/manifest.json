@@ -1,0 +1,74 @@
+{
+  "name": "obi_pressure_5m_maker",
+  "version": "0.1.0",
+  "api": "1.0",
+  "entry": "strategy.lua",
+  "sha256": "293c0f12647e844a8596def8e2c52d6f20c4352e16c6daa484f48c00faeff9d2",
+  "author": "BlitzkriegBot",
+  "description": "L2 Orderbook Imbalance Microstructure 5m: enters 0.25-0.50 when top-3 bid wall dominates (OBI >= +0.85, opp OBI <= -0.70, bid depth >= 400) with tight spread.",
+  "holds_to_settlement": true,
+  "entry_maker": false,
+  "gate_exemptions": {
+    "timing": true,
+    "momentum": true,
+    "timing_min_time_left_sec": 45
+  },
+  "tunables": {
+    "assets": {
+      "type": "string",
+      "default": "BTC,ETH,SOL,XRP"
+    },
+    "direction": {
+      "type": "string",
+      "default": "BOTH"
+    },
+    "min_px": {
+      "type": "decimal",
+      "default": "0.25",
+      "min": "0.15",
+      "max": "0.45"
+    },
+    "max_px": {
+      "type": "decimal",
+      "default": "0.50",
+      "min": "0.35",
+      "max": "0.85"
+    },
+    "min_time_left": {
+      "type": "int",
+      "default": "45",
+      "min": "20",
+      "max": "150"
+    },
+    "max_time_left": {
+      "type": "int",
+      "default": "240",
+      "min": "90",
+      "max": "275"
+    },
+    "min_obi": {
+      "type": "decimal",
+      "default": "0.85",
+      "min": "0.50",
+      "max": "0.95"
+    },
+    "max_opp_obi": {
+      "type": "decimal",
+      "default": "-0.70",
+      "min": "-0.95",
+      "max": "-0.30"
+    },
+    "min_bid_depth": {
+      "type": "decimal",
+      "default": "400",
+      "min": "100",
+      "max": "2000"
+    },
+    "max_spread": {
+      "type": "decimal",
+      "default": "0.02",
+      "min": "0.01",
+      "max": "0.05"
+    }
+  }
+}

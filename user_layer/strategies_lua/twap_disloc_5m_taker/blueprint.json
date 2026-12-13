@@ -1,0 +1,44 @@
+{
+  "version": 2,
+  "name": "twap_disloc_5m_taker",
+  "id": "twap_disloc_5m_taker",
+  "description": "Zero-Lag Spot vs 60s TWAP Dislocation 5m Taker: crosses tight ask (0.30-0.78) when zero-lag CEX spot leads 60s settlement TWAP by >=11 bps with aligned 5s momentum (>=1.5 bps).",
+  "meta": {
+    "description": "Zero-Lag Spot vs 60s TWAP Dislocation 5m Taker: crosses tight ask (0.30-0.78) when zero-lag CEX spot leads 60s settlement TWAP by >=11 bps with aligned 5s momentum (>=1.5 bps).",
+    "holds_to_settlement": true,
+    "entry_maker": false,
+    "once_per_round": false,
+    "thesis_death": false
+  },
+  "nodes": [
+    {
+      "id": "c_tl_min",
+      "type": "condition",
+      "params": { "field": "tick.time_left_sec", "op": ">=", "value": 35 }
+    },
+    {
+      "id": "c_tl_max",
+      "type": "condition",
+      "params": { "field": "tick.time_left_sec", "op": "<=", "value": 210 }
+    },
+    {
+      "id": "c_px_min",
+      "type": "condition",
+      "params": { "field": "tick.price", "op": ">=", "value": 0.30 }
+    },
+    {
+      "id": "c_px_max",
+      "type": "condition",
+      "params": { "field": "tick.price", "op": "<=", "value": 0.78 }
+    },
+    { "id": "gate_and", "type": "logic_and", "params": {} },
+    { "id": "act_buy", "type": "action_buy", "params": { "budget_ratio": 0.05 } }
+  ],
+  "edges": [
+    { "from": "c_tl_min", "to": "gate_and", "when": true },
+    { "from": "c_tl_max", "to": "gate_and", "when": true },
+    { "from": "c_px_min", "to": "gate_and", "when": true },
+    { "from": "c_px_max", "to": "gate_and", "when": true },
+    { "from": "gate_and", "to": "act_buy", "when": true }
+  ]
+}

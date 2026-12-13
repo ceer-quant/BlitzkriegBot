@@ -1,0 +1,74 @@
+{
+  "name": "reversion_fade_5m_maker",
+  "version": "0.1.0",
+  "api": "1.0",
+  "entry": "strategy.lua",
+  "sha256": "09afefc2a718691bd95eabc02ecd43bde17e4ffb2b6147f871cfca111bd21f53",
+  "author": "BlitzkriegBot",
+  "description": "Overreaction Mean-Reversion Fade 5m Maker: buys oversold 0.22-0.52 convexity after a >=12c 30s book flush once zero-lag spot stabilizes (5s >= +2 bps, 15s >= -3 bps).",
+  "holds_to_settlement": true,
+  "entry_maker": false,
+  "gate_exemptions": {
+    "timing": true,
+    "momentum": true,
+    "timing_min_time_left_sec": 55
+  },
+  "tunables": {
+    "assets": {
+      "type": "string",
+      "default": "BTC,ETH,SOL,XRP"
+    },
+    "direction": {
+      "type": "string",
+      "default": "BOTH"
+    },
+    "min_px": {
+      "type": "decimal",
+      "default": "0.22",
+      "min": "0.10",
+      "max": "0.45"
+    },
+    "max_px": {
+      "type": "decimal",
+      "default": "0.52",
+      "min": "0.30",
+      "max": "0.65"
+    },
+    "min_time_left": {
+      "type": "int",
+      "default": "55",
+      "min": "25",
+      "max": "180"
+    },
+    "max_time_left": {
+      "type": "int",
+      "default": "235",
+      "min": "90",
+      "max": "275"
+    },
+    "min_drop": {
+      "type": "decimal",
+      "default": "0.12",
+      "min": "0.06",
+      "max": "0.30"
+    },
+    "min_r5_bps": {
+      "type": "decimal",
+      "default": "2.0",
+      "min": "0.0",
+      "max": "15.0"
+    },
+    "min_r15_bps": {
+      "type": "decimal",
+      "default": "-3.0",
+      "min": "-20.0",
+      "max": "10.0"
+    },
+    "max_spread": {
+      "type": "decimal",
+      "default": "0.02",
+      "min": "0.01",
+      "max": "0.06"
+    }
+  }
+}

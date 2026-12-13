@@ -163,6 +163,18 @@ interface PairCollapsibleRow {
   orderStatus?: string
   pairLegCount?: number
   pairBreakdown?: string
+  pairKind?: 'pair_merge' | 'hedge_exit'
+}
+
+function isPairOrHedgeStrategyName(strategy?: string): boolean {
+  const s = (strategy ?? '').toLowerCase()
+  return (
+    s.startsWith('pair_') ||
+    s.startsWith('hedge_') ||
+    s === 'single_leg_pair' ||
+    s === 'postonly_pair' ||
+    s === 'maker_pair'
+  )
 }
 
 function pairMergeKey(r: PairCollapsibleRow): string {
@@ -176,20 +188,28 @@ function pairMergeKey(r: PairCollapsibleRow): string {
 }
 
 /**
- * Auto-merge `merge` legs belonging to the same pair condition into a single
- * `PAIR` display row so operators immediately see the combined pair cost
- * (`UP + DOWN`), `$1.000` collateral redemption, total fees, and true net PnL
- * instead of artificial `$0.50`-split per-leg wins/losses.
+ * Auto-merge `merge` legs belonging to the same pair condition — as well as
+ * opposite-direction (`UP` + `DOWN`) hedge-exit legs closed on the same
+ * `(accountId, strategy, conditionId)` via `merge`, `settlement`, or
+ * `unverifiable_expiry` — into a single `PAIR` display row so operators
+ * immediately see the combined pair cost (`UP + DOWN`), `$1.000` collateral
+ * redemption, total fees, true order count, and true combined win rate instead
+ * of artificial per-leg wins/losses.
  *
- * Pure and non-mutating. Non-merge rows and lone single-row merges pass through
- * untouched; merged rows sit at the chronological position of their latest leg.
+ * Pure and non-mutating. Unpaired rows pass through untouched; merged rows sit
+ * at the chronological position of their latest leg.
  */
 export function collapsePairTrades<T extends PairCollapsibleRow>(rows: readonly T[]): T[] {
   const groups = new Map<string, { indices: number[]; legs: T[] }>()
   for (let i = 0; i < rows.length; i++) {
     const r = rows[i]
     if (r.orderStatus !== undefined) continue
-    if ((r.exitReason ?? '').toLowerCase() !== 'merge') continue
+    const reason = (r.exitReason ?? '').toLowerCase()
+    const isMerge = reason === 'merge'
+    const isSettledHedgeCandidate =
+      Boolean(r.conditionId) &&
+      (reason === 'settlement' || reason === 'unverifiable_expiry')
+    if (!isMerge && !isSettledHedgeCandidate) continue
     const key = pairMergeKey(r)
     const entry = groups.get(key)
     if (entry) {
@@ -205,6 +225,14 @@ export function collapsePairTrades<T extends PairCollapsibleRow>(rows: readonly 
 
   for (const { indices, legs } of groups.values()) {
     if (legs.length < 2) continue
+    const allMerge = legs.every((l) => (l.exitReason ?? '').toLowerCase() === 'merge')
+    const hasUp = legs.some((l) => (l.direction ?? '').toLowerCase() === 'up')
+    const hasDown = legs.some((l) => (l.direction ?? '').toLowerCase() === 'down')
+    // Non-merge settlement rows ONLY collapse when BOTH opposite legs (UP + DOWN)
+    // exist on the same (accountId, strategy, conditionId) — i.e., a genuine
+    // hedge-exit pair, never two same-side entries.
+    if (!allMerge && !(hasUp && hasDown)) continue
+
     const lastIdx = indices[indices.length - 1]
     for (let k = 0; k < indices.length - 1; k++) {
       skipIndices.add(indices[k])
@@ -248,6 +276,11 @@ export function collapsePairTrades<T extends PairCollapsibleRow>(rows: readonly 
       if (Number.isFinite(xt) && xt > maxExit) maxExit = xt
     }
 
+    const base = legs[legs.length - 1]
+    const pairKind: 'pair_merge' | 'hedge_exit' = isPairOrHedgeStrategyName(base.strategy)
+      ? 'pair_merge'
+      : 'hedge_exit'
+    const labelTag = pairKind === 'hedge_exit' ? '对冲合并' : '腿合并'
     const hasBothSides = upShares > 0 && downShares > 0
     const upVwap = upShares > 0 ? upCost / upShares : 0
     const downVwap = downShares > 0 ? downCost / downShares : 0
@@ -265,14 +298,14 @@ export function collapsePairTrades<T extends PairCollapsibleRow>(rows: readonly 
         ? Math.round((exitTime - entryTime) / 1000)
         : legs[legs.length - 1].holdTimeSec
     const breakdown = hasBothSides
-      ? `UP ${upVwap.toFixed(3)} × ${upShares.toFixed(1)} + DOWN ${downVwap.toFixed(3)} × ${downShares.toFixed(1)} = ${(upVwap + downVwap).toFixed(3)}（${legs.length}腿合并）`
-      : `${legs.length} 腿合并，合计成本 ${combinedEntryPrice.toFixed(3)}`
+      ? `UP ${upVwap.toFixed(3)} × ${upShares.toFixed(1)} + DOWN ${downVwap.toFixed(3)} × ${downShares.toFixed(1)} = ${(upVwap + downVwap).toFixed(3)}（${legs.length}${labelTag}）`
+      : `${legs.length} ${labelTag}，合计成本 ${combinedEntryPrice.toFixed(3)}`
 
-    const base = legs[legs.length - 1]
     collapsedByLastIndex.set(lastIdx, {
       ...base,
       id: legs[0].id,
       direction: 'pair',
+      exitReason: 'merge',
       entryPrice: Number(combinedEntryPrice.toFixed(6)),
       exitPrice: 1,
       shares: Number(pairedShares.toFixed(4)),
@@ -284,6 +317,7 @@ export function collapsePairTrades<T extends PairCollapsibleRow>(rows: readonly 
       holdTimeSec,
       pairLegCount: legs.length,
       pairBreakdown: breakdown,
+      pairKind,
     })
   }
 
@@ -291,6 +325,121 @@ export function collapsePairTrades<T extends PairCollapsibleRow>(rows: readonly 
   for (let i = 0; i < rows.length; i++) {
     if (skipIndices.has(i)) continue
     out.push(collapsedByLastIndex.get(i) ?? rows[i])
+  }
+  return out
+}
+
+interface PairCollapsiblePosition {
+  id: string
+  asset: string
+  direction: string
+  entryPrice: number
+  currentPrice: number
+  markObserved?: boolean
+  unrealizedPct: number
+  shares?: number
+  strategy?: string
+  remainingSec?: number
+  roundSlot?: number
+  roundDurationSec?: number
+  venue?: string
+  accountId?: string
+  conditionId?: string
+  pairLegCount?: number
+  pairBreakdown?: string
+  pairLegIds?: string[]
+}
+
+function positionPairKey(p: PairCollapsiblePosition): string | null {
+  const acct = p.accountId ?? ''
+  const strat = p.strategy ?? ''
+  if (p.conditionId) {
+    return `c:${acct}|${strat}|${p.conditionId}`
+  }
+  if (p.roundSlot && p.roundSlot > 0) {
+    return `r:${acct}|${strat}|${p.asset}|${p.roundSlot}`
+  }
+  return null
+}
+
+/**
+ * Collapse live open `UP` + `DOWN` legs belonging to the same hedged condition
+ * (`(accountId, strategy, conditionId)` or `(accountId, strategy, asset, roundSlot)`)
+ * into a single locked `PAIR` position row so hedge-exit pairs appear as one
+ * hedged position with combined cost (`UP + DOWN`) and `$1.000` locked value.
+ */
+export function collapsePairPositions<T extends PairCollapsiblePosition>(rows: readonly T[]): T[] {
+  const groups = new Map<string, { indices: number[]; legs: T[] }>()
+  for (let i = 0; i < rows.length; i++) {
+    const p = rows[i]
+    const key = positionPairKey(p)
+    if (!key) continue
+    const entry = groups.get(key)
+    if (entry) {
+      entry.indices.push(i)
+      entry.legs.push(p)
+    } else {
+      groups.set(key, { indices: [i], legs: [p] })
+    }
+  }
+
+  const collapsedByFirstIndex = new Map<number, T>()
+  const skipIndices = new Set<number>()
+
+  for (const { indices, legs } of groups.values()) {
+    if (legs.length < 2) continue
+    const hasUp = legs.some((l) => (l.direction ?? '').toLowerCase() === 'up')
+    const hasDown = legs.some((l) => (l.direction ?? '').toLowerCase() === 'down')
+    if (!hasUp || !hasDown) continue
+
+    const firstIdx = indices[0]
+    for (let k = 1; k < indices.length; k++) {
+      skipIndices.add(indices[k])
+    }
+
+    let upShares = 0
+    let upCost = 0
+    let downShares = 0
+    let downCost = 0
+    for (const leg of legs) {
+      const sh = Number(leg.shares) || 0
+      const px = Number(leg.entryPrice) || 0
+      const dir = (leg.direction ?? '').toLowerCase()
+      if (dir === 'up') {
+        upShares += sh
+        upCost += px * sh
+      } else if (dir === 'down') {
+        downShares += sh
+        downCost += px * sh
+      }
+    }
+
+    const upVwap = upShares > 0 ? upCost / upShares : 0
+    const downVwap = downShares > 0 ? downCost / downShares : 0
+    const combinedEntry = upVwap + downVwap
+    const pairedShares = Math.min(upShares, downShares)
+    const lockedPct = combinedEntry > 0 ? ((1 - combinedEntry) / combinedEntry) * 100 : 0
+    const breakdown = `UP ${upVwap.toFixed(3)} × ${upShares.toFixed(1)} + DOWN ${downVwap.toFixed(3)} × ${downShares.toFixed(1)} = ${combinedEntry.toFixed(3)}（对冲锁定）`
+    const base = legs[0]
+
+    collapsedByFirstIndex.set(firstIdx, {
+      ...base,
+      direction: 'pair',
+      entryPrice: Number(combinedEntry.toFixed(6)),
+      currentPrice: 1,
+      markObserved: true,
+      shares: Number(pairedShares.toFixed(4)),
+      unrealizedPct: Number(lockedPct.toFixed(4)),
+      pairLegCount: legs.length,
+      pairBreakdown: breakdown,
+      pairLegIds: legs.map((l) => l.id),
+    })
+  }
+
+  const out: T[] = []
+  for (let i = 0; i < rows.length; i++) {
+    if (skipIndices.has(i)) continue
+    out.push(collapsedByFirstIndex.get(i) ?? rows[i])
   }
   return out
 }

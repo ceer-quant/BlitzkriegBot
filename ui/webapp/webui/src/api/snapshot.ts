@@ -346,6 +346,14 @@ export interface Position {
    * unattributed and the panel shows it regardless of the active account.
    */
   accountId?: string
+  /** Market condition id (optional; used to group paired hedge-exit legs). */
+  conditionId?: string
+  /** Frontend-derived leg count when UP+DOWN open legs are collapsed into one PAIR row. */
+  pairLegCount?: number
+  /** Frontend-derived per-leg cost breakdown tooltip for collapsed PAIR rows. */
+  pairBreakdown?: string
+  /** Underlying position IDs when UP+DOWN open legs are collapsed into one PAIR row. */
+  pairLegIds?: string[]
 }
 
 /**
@@ -386,6 +394,8 @@ export interface TradeRow {
   pairLegCount?: number
   /** Frontend-derived per-leg cost breakdown tooltip for collapsed PAIR rows. */
   pairBreakdown?: string
+  /** Whether a collapsed PAIR row came from a pair strategy merge or an ordinary strategy hedge-exit. */
+  pairKind?: 'pair_merge' | 'hedge_exit'
   /**
    * 挂单页签的终态死单分流进历史页签时（面板合成行，从未成交、无对应
    * trades 行）由前端写入的来源标记：原内核订单的 status（REJECTED/

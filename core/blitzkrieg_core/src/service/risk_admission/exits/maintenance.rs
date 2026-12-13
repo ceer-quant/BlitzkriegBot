@@ -1655,6 +1655,7 @@ impl Core {
         }
 
         self.submit_exit_jobs(jobs, now_ms);
+        self.auto_merge_hedge_exit_pairs(now_ms);
         if !self.replay_sched() {
             self.sync_hedge_exit_makers(now_ms);
         }
