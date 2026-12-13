@@ -675,20 +675,17 @@ impl SpotPanicGuard {
     }
 
     /// Canonical asset-agnostic strategy pool routed by regime:
-    /// - 11 canonical 5m tail-harvesting Makers (4 Calm / 4 Elevated / 3 Panic)
+    /// - 10 canonical 5m tail-harvesting Makers (3 Calm / 4 Elevated / 3 Panic)
     /// - 3 orthogonal mid-round alpha strategies (`reversion_fade_5m_maker`,
     ///   `obi_pressure_5m_maker`, `twap_disloc_5m_taker`)
-    /// - 1 long-gamma fast-vs-TWAP dislocation maker (`fv_dislocation_5m_maker`)
     /// - 3 canonical directionless pair-discount merge collectors (`pair_*_5m_maker`)
     pub fn eligible_pool_for_regime(&self) -> Vec<&'static str> {
         match self.level() {
             SpotPanicLevel::Normal => vec![
-                // 4 canonical Calm makers + long-gamma dislocation maker
+                // 3 canonical Calm makers
                 "calm_agree_5m_maker",
                 "calm_dual_5m_maker",
                 "calm_snr_5m_maker",
-                "calm_drift_5m_maker",
-                "fv_dislocation_5m_maker",
                 // 3 orthogonal mid-round alpha strategies
                 "reversion_fade_5m_maker",
                 "obi_pressure_5m_maker",
@@ -699,12 +696,11 @@ impl SpotPanicGuard {
                 "pair_passive_5m_maker",
             ],
             SpotPanicLevel::Elevated => vec![
-                // 4 canonical Elevated makers + long-gamma dislocation maker
+                // 4 canonical Elevated makers
                 "elevated_dual_5m_maker",
                 "elevated_mom_5m_maker",
                 "elevated_agree_5m_maker",
                 "elevated_snr_5m_maker",
-                "fv_dislocation_5m_maker",
                 // 3 orthogonal mid-round alpha strategies
                 "reversion_fade_5m_maker",
                 "obi_pressure_5m_maker",
@@ -732,11 +728,10 @@ impl SpotPanicGuard {
     /// Full universe of canonical strategies managed by automatic regime routing.
     pub fn managed_strategies(&self) -> &'static [&'static str] {
         &[
-            // 4 canonical Calm makers
+            // 3 canonical Calm makers
             "calm_agree_5m_maker",
             "calm_dual_5m_maker",
             "calm_snr_5m_maker",
-            "calm_drift_5m_maker",
             // 4 canonical Elevated makers
             "elevated_dual_5m_maker",
             "elevated_mom_5m_maker",
@@ -750,8 +745,6 @@ impl SpotPanicGuard {
             "reversion_fade_5m_maker",
             "obi_pressure_5m_maker",
             "twap_disloc_5m_taker",
-            // 1 long-gamma fast-vs-TWAP dislocation maker
-            "fv_dislocation_5m_maker",
             // 1 deep-water passive market maker
             "passive_market_maker",
             // 3 canonical Pair-Discount merge collectors
@@ -928,31 +921,23 @@ impl SpotPanicGuard {
 
     /// Live Smart Routing pool combining macro `SpotPanicLevel` with calibrated
     /// directional selection: keeps high-frequency positive-EV directional makers
-    /// (`calm_agree`, `calm_dual`, `calm_snr`) active in `Normal` while excluding
-    /// negative-EV `calm_drift` and `fv_dislocation` from `Normal`/`Elevated`,
-    /// and gating `panic_*` makers strictly to `Panic` macro or micro-vol stress
-    /// tiers.
+    /// (`calm_agree`, `calm_dual`, `calm_snr`) and orthogonal mid-round alphas
+    /// active in `Normal`, while gating `panic_*` makers strictly to `Panic`
+    /// macro or micro-vol stress tiers.
     pub fn smart_route_target_pool(&self, now_ms: i64) -> Vec<&'static str> {
         let mut pool = self.eligible_pool_for_regime();
-        match self.level() {
-            SpotPanicLevel::Normal => {
-                pool.retain(|s| *s != "calm_drift_5m_maker" && *s != "fv_dislocation_5m_maker");
-                if self.micro_vol_tier(now_ms) == MicroVolTier::Panic {
-                    for s in [
-                        "panic_crush_5m_maker",
-                        "panic_dual_5m_maker",
-                        "panic_mom_5m_maker",
-                    ] {
-                        if !pool.contains(&s) {
-                            pool.push(s);
-                        }
-                    }
+        if self.level() == SpotPanicLevel::Normal
+            && self.micro_vol_tier(now_ms) == MicroVolTier::Panic
+        {
+            for s in [
+                "panic_crush_5m_maker",
+                "panic_dual_5m_maker",
+                "panic_mom_5m_maker",
+            ] {
+                if !pool.contains(&s) {
+                    pool.push(s);
                 }
             }
-            SpotPanicLevel::Elevated => {
-                pool.retain(|s| *s != "fv_dislocation_5m_maker");
-            }
-            SpotPanicLevel::Panic | SpotPanicLevel::Unsure => {}
         }
         pool
     }

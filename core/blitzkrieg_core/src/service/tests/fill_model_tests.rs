@@ -790,7 +790,7 @@ fn always_on_live_toxicity_pauses_strategy_even_when_shadow_evolution_disabled()
         let fill_t = 2_000 + i * 10_000;
         c.pending_toxicity_checks
             .push_back(crate::service::PendingToxicityCheck {
-                strategy: "fv_dislocation_5m_maker".to_string(),
+                strategy: "reversion_fade_5m_maker".to_string(),
                 token_id: "tok_tox".to_string(),
                 account_id: "default".to_string(),
                 fill_price: dec!(0.50),
@@ -807,7 +807,7 @@ fn always_on_live_toxicity_pauses_strategy_even_when_shadow_evolution_disabled()
     }
     assert!(
         c.toxic_paused_until_ms
-            .contains_key("fv_dislocation_5m_maker"),
+            .contains_key("reversion_fade_5m_maker"),
         "always-on toxicity monitor must pause strategy even when shadow_evolution is off"
     );
 }

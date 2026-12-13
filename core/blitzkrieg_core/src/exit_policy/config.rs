@@ -134,7 +134,7 @@ pub struct ExitConfig {
     /// momentum has moved against the position's direction. Disabled by default
     /// so a lagging spot feed never silently vetoes an active stop-loss.
     pub stop_require_spot_flip: bool,
-    /// Smart Synthetic Hedge Exit ("用对冲来止损", default `false` = disabled):
+    /// Smart Synthetic Hedge Exit ("用对冲来止损", default `true` = enabled):
     /// when `true`, protective and profit-lock exits compare direct SELL on the
     /// held leg's bid book against BUYing the opposite binary leg (`1 - ask`) to
     /// lock `$1.00` settlement, routing to the opposite-leg BUY whenever its net
@@ -275,7 +275,7 @@ impl Default for ExitConfig {
             stop_min_time_left_sec: 0,
             stop_max_spread: Decimal::ZERO,
             stop_require_spot_flip: false,
-            hedge_exit_enabled: false,
+            hedge_exit_enabled: true,
         }
     }
 }

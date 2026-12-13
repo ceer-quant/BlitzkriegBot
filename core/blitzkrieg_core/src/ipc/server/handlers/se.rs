@@ -250,6 +250,7 @@ pub(crate) async fn handle_se(
                 .account(&crate::account::AccountId::from(resolved_acct.as_str()))
                 .map(|a| a.strategies.clone())
                 .unwrap_or_else(|| c.enabled_strategy_names());
+            let recommended_strategies = c.preview_auto_route_targets(now);
             let g = &c.spot_panic_guard;
             Ok(serde_json::json!({
                 "accountId": resolved_acct,
@@ -261,7 +262,7 @@ pub(crate) async fn handle_se(
                 "cooldownRemainingSecs": g.cooldown_remaining_secs(now),
                 "elevatedSizeScale": g.elevated_size_scale().to_string(),
                 "exemptStrategies": g.exempt_strategies_sorted(),
-                "recommendedStrategies": g.recommended_strategies(),
+                "recommendedStrategies": recommended_strategies,
                 "activeStrategies": active_strategies,
                 "shadowEnabled": c.shadow_evolution().is_enabled(),
                 "shadowAutoEvolve": c.shadow_evolution().auto_evolve(),

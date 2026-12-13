@@ -471,52 +471,19 @@ impl Core {
         self.apply_auto_strategy_routing_for(None, actor, now_ms)
     }
 
-    pub fn apply_auto_strategy_routing_for(
-        &mut self,
-        only_account: Option<&str>,
-        actor: &str,
-        now_ms: i64,
-    ) -> AutoRouteSyncReport {
-        let regime = self.spot_panic_guard.regime_wire_name().to_string();
-        if self.replay_sched() && !self.spot_panic_guard.auto_route_enabled() {
-            return AutoRouteSyncReport {
-                regime,
-                applied: false,
-                target_strategies: Vec::new(),
-                enabled: Vec::new(),
-                disabled: Vec::new(),
-                kept_exits_only: Vec::new(),
-            };
-        }
-        if self.account_risk_db.is_none() && !self.spot_panic_guard.auto_route_enabled() {
-            return AutoRouteSyncReport {
-                regime,
-                applied: false,
-                target_strategies: Vec::new(),
-                enabled: Vec::new(),
-                disabled: Vec::new(),
-                kept_exits_only: Vec::new(),
-            };
-        }
+    /// Read-only preview of the exact target strategy list that Smart Routing
+    /// would activate right now (single source of truth shared between
+    /// `strategy.auto_route.status` UI display and `apply_auto_strategy_routing_for`).
+    pub fn preview_auto_route_targets(&mut self, now_ms: i64) -> Vec<String> {
+        self.compute_auto_route_targets(now_ms).0
+    }
 
+    fn compute_auto_route_targets(&mut self, now_ms: i64) -> (Vec<String>, bool, Vec<String>) {
         let all_installed: Vec<String> = self.strategy_names();
         let installed: std::collections::HashSet<String> = all_installed.iter().cloned().collect();
-        // Dedicated mode-owned strategies:
-        // - `cross_venue_arb` (Arbitrage mode) is always exempt from ordinary auto-routing.
-        // - MarketMaking strategies (`passive_market_maker`, `slow_mm*`, etc.) are owned
-        //   by Market-Making mode: ordinary auto-routing NEVER adds them to `target`.
-        //   While Phase 0 shadow is active (`!mm_live_allowed`), auto-routing actively
-        //   disables any leaked MarketMaking strategy on accounts; once live entries
-        //   are explicitly unlocked in Market-Making mode (`mm_live_allowed`), ordinary
-        //   auto-routing leaves MarketMaking strategies untouched.
-        const AUTO_ROUTE_EXEMPT: &[&str] = &["cross_venue_arb"];
-        let mm_live_allowed = self.slow_mm.live_entries_allowed();
         let is_market_making = |name: &str| {
             crate::risk::bulkhead::StrategyCategory::classify(name)
                 == crate::risk::bulkhead::StrategyCategory::MarketMaking
-        };
-        let is_exempt = |name: &str| {
-            AUTO_ROUTE_EXEMPT.contains(&name) || (mm_live_allowed && is_market_making(name))
         };
 
         // Base target set from current Regime, filtered to installed + compatible.
@@ -710,6 +677,58 @@ impl Core {
                 target = filtered;
             }
         }
+        (target, all_demoted_negative_ev, all_installed)
+    }
+
+    pub fn apply_auto_strategy_routing_for(
+        &mut self,
+        only_account: Option<&str>,
+        actor: &str,
+        now_ms: i64,
+    ) -> AutoRouteSyncReport {
+        let regime = self.spot_panic_guard.regime_wire_name().to_string();
+        if self.replay_sched() && !self.spot_panic_guard.auto_route_enabled() {
+            return AutoRouteSyncReport {
+                regime,
+                applied: false,
+                target_strategies: Vec::new(),
+                enabled: Vec::new(),
+                disabled: Vec::new(),
+                kept_exits_only: Vec::new(),
+            };
+        }
+        if self.account_risk_db.is_none() && !self.spot_panic_guard.auto_route_enabled() {
+            return AutoRouteSyncReport {
+                regime,
+                applied: false,
+                target_strategies: Vec::new(),
+                enabled: Vec::new(),
+                disabled: Vec::new(),
+                kept_exits_only: Vec::new(),
+            };
+        }
+
+        // Dedicated mode-owned strategies:
+        // - `cross_venue_arb` (Arbitrage mode) is always exempt from ordinary auto-routing.
+        // - MarketMaking strategies (`passive_market_maker`, `slow_mm*`, etc.) are owned
+        //   by Market-Making mode: ordinary auto-routing NEVER adds them to `target`.
+        //   While Phase 0 shadow is active (`!mm_live_allowed`), auto-routing actively
+        //   disables any leaked MarketMaking strategy on accounts; once live entries
+        //   are explicitly unlocked in Market-Making mode (`mm_live_allowed`), ordinary
+        //   auto-routing leaves MarketMaking strategies untouched.
+        const AUTO_ROUTE_EXEMPT: &[&str] = &["cross_venue_arb"];
+        let mm_live_allowed = self.slow_mm.live_entries_allowed();
+        let is_market_making = |name: &str| {
+            crate::risk::bulkhead::StrategyCategory::classify(name)
+                == crate::risk::bulkhead::StrategyCategory::MarketMaking
+        };
+        let is_exempt = |name: &str| {
+            AUTO_ROUTE_EXEMPT.contains(&name) || (mm_live_allowed && is_market_making(name))
+        };
+
+        let is_unsure = self.spot_panic_guard.is_unsure();
+        let (target, all_demoted_negative_ev, all_installed) =
+            self.compute_auto_route_targets(now_ms);
 
         if target.is_empty() && !is_unsure && !all_demoted_negative_ev {
             return AutoRouteSyncReport {
@@ -996,6 +1015,54 @@ mod auto_route_tests {
         assert!(!en4.contains(&"calm_snr_5m_maker".to_string()));
         assert!(!en4.contains(&"pair_tight_5m_maker".to_string()));
         assert!(en4.contains(&"cross_venue_arb".to_string()));
+    }
+
+    #[test]
+    fn preview_auto_route_targets_matches_applied_targets_across_regimes() {
+        let cfg = CoreConfig {
+            dry_seed_balance: dec!(1000),
+            engine_enabled: true,
+            ..Default::default()
+        };
+        let mut core = Core::new(cfg.clone());
+        cfg.install_engine(&mut core).expect("engine install");
+        {
+            let engine = core.engine.as_mut().expect("engine installed");
+            for name in [
+                "calm_agree_5m_maker",
+                "elevated_mom_5m_maker",
+                "reversion_fade_5m_maker",
+                "obi_pressure_5m_maker",
+                "twap_disloc_5m_taker",
+                "pair_tight_5m_maker",
+                "passive_market_maker",
+                "unmanaged_custom_lab",
+            ] {
+                engine
+                    .register_user_strategy(Box::new(DummyStrategy { name }), "test".to_string())
+                    .expect("register strategy");
+            }
+        }
+
+        let t0 = 1_700_000_000_000i64;
+        let preview_normal = core.preview_auto_route_targets(t0);
+        let applied_normal = core.apply_auto_strategy_routing("test", t0);
+        assert_eq!(preview_normal, applied_normal.target_strategies);
+        assert!(!preview_normal.contains(&"passive_market_maker".to_string()));
+        assert!(!preview_normal.contains(&"unmanaged_custom_lab".to_string()));
+        assert!(preview_normal.contains(&"calm_agree_5m_maker".to_string()));
+        assert!(preview_normal.contains(&"reversion_fade_5m_maker".to_string()));
+
+        // Elevated regime (+1.2% 1m surge): preview must still match applied targets.
+        core.spot_panic_guard.on_spot("BTC", dec!(60000), t0);
+        core.spot_panic_guard
+            .on_spot("BTC", dec!(60720), t0 + 5_000);
+        assert_eq!(core.spot_panic_guard.regime_wire_name(), "low_liquidity");
+        let preview_elev = core.preview_auto_route_targets(t0 + 5_000);
+        let applied_elev = core.apply_auto_strategy_routing("test", t0 + 5_000);
+        assert_eq!(preview_elev, applied_elev.target_strategies);
+        assert!(!preview_elev.contains(&"passive_market_maker".to_string()));
+        assert!(preview_elev.contains(&"elevated_mom_5m_maker".to_string()));
     }
 
     #[test]
