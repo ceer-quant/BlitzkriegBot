@@ -36,6 +36,7 @@ impl OutboundFrame {
 /// `pub(super)` 仅为 tests/ 开放：背压语义（多行单 read、满队列丢通知）
 /// 只有对真实 socketpair 打满整个会话任务才观察得到，handle_line 级
 /// 的 rpc 助手够不着这些任务。
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)] // session wiring — each param has one job
 pub(in crate::ipc::server) fn spawn_session(
     stream: UnixStream,
@@ -50,9 +51,41 @@ pub(in crate::ipc::server) fn spawn_session(
     read_cache: Arc<ReadCache>,
     live_executors: LiveExecutorRuntime,
 ) {
+    spawn_session_with_cap(
+        stream,
+        peer,
+        core,
+        events,
+        registry,
+        update_state,
+        jobs,
+        host,
+        data_plane,
+        read_cache,
+        live_executors,
+        OUTBOUND_QUEUE_CAP,
+    );
+}
+
+#[allow(clippy::too_many_arguments)] // session wiring — each param has one job
+pub(in crate::ipc::server) fn spawn_session_with_cap(
+    stream: UnixStream,
+    peer: PeerAuth,
+    core: Arc<AsyncMutex<Core>>,
+    events: broadcast::Receiver<BroadcastFrame>,
+    registry: crate::market::registry::MarketPluginRegistry,
+    update_state: Arc<crate::ipc::version::UpdateState>,
+    jobs: Arc<crate::backtest_jobs::BacktestJobs>,
+    host: std::sync::Arc<dyn blitzkrieg_market_api::MarketHost>,
+    data_plane: DataPlaneRuntime,
+    read_cache: Arc<ReadCache>,
+    live_executors: LiveExecutorRuntime,
+    outbound_queue_cap: usize,
+) {
+    let queue_cap = outbound_queue_cap.max(32);
     tokio::spawn(async move {
         let (mut read_half, write_half) = stream.into_split();
-        let (out_tx, mut out_rx) = mpsc::channel::<OutboundFrame>(OUTBOUND_QUEUE_CAP);
+        let (out_tx, mut out_rx) = mpsc::channel::<OutboundFrame>(queue_cap);
 
         let writer = tokio::spawn(async move {
             let mut w = write_half;

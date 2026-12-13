@@ -243,7 +243,6 @@ impl DataPlaneRuntime {
     /// `pairs`'s venue dimension (the boot's actives + runtime mounts).
     /// `pairs` is the caller's already-materialized (venue, duration) mount
     /// book — the venue dimension this session actually runs.
-    #[allow(dead_code)] // trading/active-set helper; market-data admit no longer consults it
     fn active_families(
         &self,
         accounts: &[crate::account::Account],
@@ -294,15 +293,12 @@ impl DataPlaneRuntime {
     /// Discovery poll-output gate for MARKET DATA. Every declared family
     /// (5m/15m/1h/daily — 300/900/3600/86400, with daily canonicalized
     /// from measured 23h–25h spans) of a mounted venue stays WARM in the
-    /// engine: latest markets and prices are kept so `round_duration.set`
-    /// can publish a priced currentRound on the first snapshot, with no
-    /// blank cards. Soft-unload still stops trading and strategy evaluation
-    /// for families no account anchors (the fail-closed duration-conflict
-    /// and grid-pool gates). Duration is the descriptor's declared
-    /// `round_duration_sec`, never the expires/slot quotient (a daily
-    /// ET-noon window measures 86402; a 1-second 5m skew can measure 299).
-    /// A batch that is not a declared family, or whose venue is not
-    /// mounted, is still dropped and counted.
+    /// engine in `Standard` mode so `round_duration.set` can publish a priced
+    /// currentRound on the first snapshot. In `LowSpec` mode
+    /// (`only_active_warm_families = true`), idle families with no active
+    /// account are soft-unloaded (dropped and cached in `last_dropped_batches`
+    /// for instant replay on `round_duration.set`) to save ~60–75% of scanner
+    /// and book churn on 2H2G hosts.
     fn venue_or_consumer_mounted(&self, venue: &str) -> bool {
         if self.venue_mounted(venue) {
             return true;
@@ -317,26 +313,63 @@ impl DataPlaneRuntime {
         core: &Arc<AsyncMutex<Core>>,
         markets: &[blitzkrieg_market_api::MarketDescriptor],
     ) -> bool {
-        let _ = core;
         let Some(first) = markets.first() else {
             return true;
         };
         let global = self.discovery_round_duration_sec;
         let dur = poll_batch_family_duration(first, global);
         let venue = first.venue.as_str();
-        if self.venue_or_consumer_mounted(venue) && is_declared_data_family(dur) {
-            self.forget_dropped_batch(venue, dur);
-            return true;
+        if !self.venue_or_consumer_mounted(venue) || !is_declared_data_family(dur) {
+            let first = self.remember_dropped_batch(venue, dur, markets);
+            if first {
+                self.soft_unloaded_polling_instances
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                eprintln!(
+                    "blitzkrieg-core: discovery batch for {venue}@{dur}s dropped — not a declared \
+                     data family of a mounted venue"
+                );
+            }
+            return false;
         }
-        let first = self.remember_dropped_batch(venue, dur, markets);
-        if first {
-            self.soft_unloaded_polling_instances
-                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            eprintln!(
-                "blitzkrieg-core: discovery batch for {venue}@{dur}s dropped — not a declared                  data family of a mounted venue"
-            );
+        let active_check = {
+            let c = core.lock().await;
+            if c.config().performance.only_active_warm_families {
+                let accounts: Vec<crate::account::Account> =
+                    c.accounts().account_list().into_iter().cloned().collect();
+                let overrides = c.config().account_round_durations.clone();
+                Some((accounts, overrides))
+            } else {
+                None
+            }
+        };
+        if let Some((accounts, overrides)) = active_check {
+            let pairs = self
+                .discovery_mounted
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .clone();
+            let active = self.active_families(&accounts, &overrides, &pairs);
+            let mut is_active = active.contains(&(venue.to_string(), dur));
+            if !is_active && let Some(reuse) = self.feed_reuse.as_ref() {
+                is_active = reuse
+                    .consumers_of(venue)
+                    .into_iter()
+                    .any(|consumer| active.contains(&(consumer, dur)));
+            }
+            if !is_active {
+                let first = self.remember_dropped_batch(venue, dur, markets);
+                if first {
+                    self.soft_unloaded_polling_instances
+                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    eprintln!(
+                        "blitzkrieg-core: low-spec soft-unload dropped idle family {venue}@{dur}s"
+                    );
+                }
+                return false;
+            }
         }
-        false
+        self.forget_dropped_batch(venue, dur);
+        true
     }
 
     fn dropped_lock(

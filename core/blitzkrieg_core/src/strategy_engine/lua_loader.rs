@@ -807,7 +807,14 @@ impl EngineStrategy for LuaEngineAdapter {
         self.inner.name()
     }
 
+    fn is_scripted(&self) -> bool {
+        true
+    }
+
     fn on_book(&mut self, token_id: &str, snap: &OrderbookSnapshot, _now_ms: i64) {
+        if !self.inner.has_on_book() {
+            return;
+        }
         let update = self.book_update(token_id, snap);
         self.last_books.insert(token_id.to_string(), update.clone());
         self.inner.on_book(&update);

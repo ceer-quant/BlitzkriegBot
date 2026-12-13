@@ -1259,14 +1259,51 @@ impl Engine {
     /// The DURABLE per-account truth is only the enablement set: to keep a
     /// strategy off across restarts, remove it from every account's set
     /// (the panel's per-account 启用按钮 / `account.strategies.set`).
+    /// Hydrate a newly-enabled scripted strategy with the current live spot
+    /// prices and round books so disabled scripted strategies can safely skip
+    /// per-tick `on_book`/`on_spot`/`on_kline` fan-out without missing state
+    /// when re-enabled. `on_round` stays delivered to all strategies so we
+    /// never invoke it mid-round here (which would wipe confirmed state).
+    pub(super) fn reseed_strategy_at(&mut self, idx: usize) {
+        if !self.strategies[idx].strategy.is_scripted() {
+            return;
+        }
+        for (asset, buf) in &self.spot {
+            if let Some((ts_ms, price)) = buf.latest_sample() {
+                self.strategies[idx].strategy.on_spot(asset, price, ts_ms);
+            }
+        }
+        let tokens: Vec<String> = self
+            .scanner
+            .markets()
+            .iter()
+            .flat_map(|m| [m.up_token_id.clone(), m.down_token_id.clone()])
+            .collect();
+        for t in tokens {
+            if let Some(b) = self.books.get(&t).filter(|b| !b.is_empty()) {
+                let snap = b.snapshot(&t);
+                let ts = b.timestamp();
+                self.strategies[idx].strategy.on_book(&t, &snap, ts);
+            }
+        }
+    }
+
     pub fn set_strategy_enabled(&mut self, name: &str, enabled: bool) -> bool {
         self.bump_inputs();
         let mut found = false;
-        for s in &mut self.strategies {
+        let mut newly_enabled = Vec::new();
+        for (idx, s) in self.strategies.iter_mut().enumerate() {
             if s.strategy.name() == name {
+                let was = s.enabled;
                 s.enabled = enabled;
                 found = true;
+                if enabled && !was {
+                    newly_enabled.push(idx);
+                }
             }
+        }
+        for idx in newly_enabled {
+            self.reseed_strategy_at(idx);
         }
         found
     }
@@ -1569,8 +1606,17 @@ impl Engine {
                     // registered DISABLED (no state-file replay, a fresh
                     // package) therefore turns on exactly when the file's
                     // enablement set names it.
+                    let was_enabled = existing.enabled;
                     existing.exits_only = false;
                     existing.enabled = true;
+                    if !was_enabled
+                        && let Some(idx) = self
+                            .strategies
+                            .iter()
+                            .position(|s| s.account_id == account && s.strategy.name() == *name)
+                    {
+                        self.reseed_strategy_at(idx);
+                    }
                 }
                 None => {
                     let Some(built) = build(name, account) else {
@@ -1601,10 +1647,15 @@ impl Engine {
                     // globally-disabled strategy then silently never traded,
                     // with no error anywhere (生产 probe2 实锤: market_maker
                     // /mad_dog assigned but dead while spread_arb ran).
-                    for s in &mut self.strategies {
+                    let mut newly_enabled = Vec::new();
+                    for (idx, s) in self.strategies.iter_mut().enumerate() {
                         if s.account_id == account && s.strategy.name() == *name {
                             s.enabled = true;
+                            newly_enabled.push(idx);
                         }
+                    }
+                    for idx in newly_enabled {
+                        self.reseed_strategy_at(idx);
                     }
                 }
             }

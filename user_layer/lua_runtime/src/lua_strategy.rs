@@ -59,6 +59,12 @@ pub struct LuaStrategy {
     /// script that never reads the clock below whole seconds produces the
     /// same output on every tick between two input changes.
     reads_wall_clock: bool,
+    /// Cached presence of optional Lua entry points so hot-path callers
+    /// (`on_book`/`on_round`/`on_kline`) skip globals lookups and book string
+    /// marshalling when the script never defined the callback.
+    has_on_book: bool,
+    has_on_round: bool,
+    has_on_kline: bool,
 }
 
 /// Conservative source scan behind [`LuaStrategy::reads_wall_clock`]: any
@@ -109,6 +115,21 @@ impl LuaStrategy {
         if evaluate.is_none() {
             return Err("required entry point `bk_evaluate` is not defined".into());
         }
+        let has_on_book = sandbox
+            .global_function("bk_on_book")
+            .ok()
+            .flatten()
+            .is_some();
+        let has_on_round = sandbox
+            .global_function("bk_on_round")
+            .ok()
+            .flatten()
+            .is_some();
+        let has_on_kline = sandbox
+            .global_function("bk_on_kline")
+            .ok()
+            .flatten()
+            .is_some();
         Ok(Self {
             name,
             version,
@@ -117,12 +138,30 @@ impl LuaStrategy {
             modes,
             health: Arc::new(Mutex::new(LuaHealth::default())),
             reads_wall_clock: source_reads_wall_clock(code),
+            has_on_book,
+            has_on_round,
+            has_on_kline,
         })
     }
 
     /// See the field: whether this script may read the millisecond clock.
     pub fn reads_wall_clock(&self) -> bool {
         self.reads_wall_clock
+    }
+
+    /// Whether the script defined `bk_on_book`.
+    pub fn has_on_book(&self) -> bool {
+        self.has_on_book
+    }
+
+    /// Whether the script defined `bk_on_round`.
+    pub fn has_on_round(&self) -> bool {
+        self.has_on_round
+    }
+
+    /// Whether the script defined `bk_on_kline`.
+    pub fn has_on_kline(&self) -> bool {
+        self.has_on_kline
     }
 
     /// The one-shot poison alert (§6.3): the core emits it as a single
@@ -302,6 +341,9 @@ impl SafeStrategy for LuaStrategy {
             st.set_now(update.timestamp_ms);
             st.put_book(update.clone(), None);
         }
+        if !self.has_on_book {
+            return;
+        }
         let Some(f) = self.optional_entry("bk_on_book") else {
             return;
         };
@@ -340,6 +382,9 @@ impl SafeStrategy for LuaStrategy {
             // the same update (slot change wipes it, a wider clock re-seeds).
             st.note_round(round.slot, round.time_left_sec, round.now_ms);
         }
+        if !self.has_on_round {
+            return;
+        }
         let Some(f) = self.optional_entry("bk_on_round") else {
             return;
         };
@@ -362,6 +407,9 @@ impl SafeStrategy for LuaStrategy {
                 interval_name(kline.interval).to_string(),
             );
             st.klines.insert(key, kline.clone());
+        }
+        if !self.has_on_kline {
+            return;
         }
         let Some(f) = self.optional_entry("bk_on_kline") else {
             return;

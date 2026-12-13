@@ -73,6 +73,17 @@ pub struct PerformanceConfig {
     pub audit_interval_sec: i64,
     /// Tokio blocking thread-pool cap to isolate trading workers from disk/DNS I/O.
     pub max_blocking_threads: usize,
+    /// Coalescing window (ms) for WS orderbook/top-of-book updates before
+    /// acquiring `core.lock()`. `0` = immediate per-frame lock.
+    pub book_coalesce_ms: u64,
+    /// Minimum interval (ms) between non-urgent `engine_evaluate` passes.
+    /// Bypassed immediately on SpotPanic or pending venue cancels.
+    pub eval_min_interval_ms: u64,
+    /// Per-session IPC outbound frame queue cap (bounds worst-case RAM).
+    pub outbound_queue_cap: usize,
+    /// When true (`LowSpec`), discovery only admits round families anchored by
+    /// an active account or the boot default, shedding unused 15m/1h/daily churn.
+    pub only_active_warm_families: bool,
 }
 
 impl PerformanceConfig {
@@ -90,6 +101,10 @@ impl PerformanceConfig {
             housekeeping_tick_ms: 10,
             audit_interval_sec: 30,
             max_blocking_threads: STANDARD_MAX_BLOCKING_THREADS,
+            book_coalesce_ms: 20,
+            eval_min_interval_ms: 20,
+            outbound_queue_cap: 1024,
+            only_active_warm_families: false,
         }
     }
 
@@ -109,6 +124,10 @@ impl PerformanceConfig {
             housekeeping_tick_ms: LOW_SPEC_MIN_TICK_MS,
             audit_interval_sec: LOW_SPEC_AUDIT_INTERVAL_SEC,
             max_blocking_threads: LOW_SPEC_MAX_BLOCKING_THREADS,
+            book_coalesce_ms: 80,
+            eval_min_interval_ms: 100,
+            outbound_queue_cap: 256,
+            only_active_warm_families: true,
         }
     }
 
@@ -186,6 +205,25 @@ impl PerformanceConfig {
             .filter(|&v| v >= 1)
         {
             cfg.max_db_connections = v;
+        }
+        if let Some(v) =
+            env_lookup("BK_PERF_BOOK_COALESCE_MS").and_then(|s| s.trim().parse::<u64>().ok())
+        {
+            cfg.book_coalesce_ms = v;
+        }
+        if let Some(v) =
+            env_lookup("BK_PERF_EVAL_MIN_INTERVAL_MS").and_then(|s| s.trim().parse::<u64>().ok())
+        {
+            cfg.eval_min_interval_ms = v;
+        }
+        if let Some(v) = env_lookup("BK_PERF_OUTBOUND_QUEUE_CAP")
+            .and_then(|s| s.trim().parse::<usize>().ok())
+            .filter(|&v| v >= 64)
+        {
+            cfg.outbound_queue_cap = v;
+        }
+        if let Some(v) = parse_env_bool(env_lookup("BK_PERF_ONLY_ACTIVE_WARM_FAMILIES")) {
+            cfg.only_active_warm_families = v;
         }
         cfg
     }
@@ -458,6 +496,10 @@ max_db_connections = 6
         assert_eq!(eff_low.log_level, "warn");
         assert_eq!(eff_low.max_db_connections, 2);
         assert_eq!(eff_low.max_blocking_threads, LOW_SPEC_MAX_BLOCKING_THREADS);
+        assert_eq!(eff_low.book_coalesce_ms, 80);
+        assert_eq!(eff_low.eval_min_interval_ms, 100);
+        assert_eq!(eff_low.outbound_queue_cap, 256);
+        assert!(eff_low.only_active_warm_families);
 
         // On a Standard host, the TOML [performance] settings apply directly.
         let std_decision = ResourceProfileDecision::resolve(
@@ -473,5 +515,9 @@ max_db_connections = 6
         assert_eq!(eff_std.ui_polling_interval_ms, 2500);
         assert_eq!(eff_std.log_level, "debug");
         assert_eq!(eff_std.max_db_connections, 6);
+        assert_eq!(eff_std.book_coalesce_ms, 20);
+        assert_eq!(eff_std.eval_min_interval_ms, 20);
+        assert_eq!(eff_std.outbound_queue_cap, 1024);
+        assert!(!eff_std.only_active_warm_families);
     }
 }
