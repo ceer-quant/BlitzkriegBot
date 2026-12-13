@@ -1340,7 +1340,7 @@ fn raw_spot_quote_fade_cancels_resting_maker_buy_ahead_of_toxic_flow() {
 
     let mut dn_req = fault_order_on("tok-qf-dn", "BTC", "down", dec!(0.14), dec!(10), "qf-dn");
     dn_req.mode = FillPolicy::Maker;
-    dn_req.strategy = "calm_snr_5m_maker".into();
+    dn_req.strategy = "calm_dual_5m_maker".into();
     let (dn_id, st_dn) = c.place(dn_req, -1, t0).expect("down maker rests");
     assert_eq!(st_dn, OrderStatus::Live);
 
@@ -1452,11 +1452,11 @@ fn fair_value_veto_and_toxic_pause_block_negative_ev_entries() {
 
     // Toxic-fill pause blocks strategy immediately until expiry.
     c.toxic_paused_until_ms
-        .insert("calm_snr_5m_maker".into(), t_now + 60_000);
+        .insert("calm_dual_5m_maker".into(), t_now + 60_000);
     c.book_snapshot("tok-fv-dn", vec![], vec![(dec!(0.85), dec!(100))], t_now);
     let mut paused = fault_order_on("tok-fv-dn", "BTC", "down", dec!(0.85), dec!(5), "tox-p");
     paused.round_slot = slot;
-    paused.strategy = "calm_snr_5m_maker".into();
+    paused.strategy = "calm_dual_5m_maker".into();
     let err_tox = c.place(paused, 0, t_now).unwrap_err();
     assert!(
         err_tox.message.contains("toxic_fill_rate_pause"),
@@ -1625,7 +1625,7 @@ fn smart_route_taker_upgrade_and_condition_dedup_respect_spread_and_tail_cap() {
     );
     let mut early_req = fault_order_on("tok-cap", "BTC", "up", dec!(0.92), dec!(10), "sr-upg-2");
     early_req.mode = FillPolicy::Maker;
-    early_req.strategy = "calm_snr_5m_maker".into();
+    early_req.strategy = "calm_dual_5m_maker".into();
     c.apply_smart_route_execution_upgrade(&mut early_req, 90);
     assert_eq!(early_req.mode, FillPolicy::Maker);
     assert_eq!(early_req.price, dec!(0.92));

@@ -230,26 +230,26 @@ fn expiring_round_tokens_are_exempt_from_bid_depth_vacuum() {
 }
 
 #[test]
-fn managed_strategies_pool_reaches_21_without_duplicates() {
+fn managed_strategies_pool_reaches_20_without_duplicates() {
     let mut g = SpotPanicGuard::default();
     let managed = g.managed_strategies();
     assert_eq!(
         managed.len(),
-        21,
-        "managed_strategies should contain 21 canonical asset-agnostic strategies"
+        20,
+        "managed_strategies should contain 20 canonical asset-agnostic strategies"
     );
     let unique: HashSet<&str> = managed.iter().copied().collect();
     assert_eq!(
         unique.len(),
-        21,
+        20,
         "managed_strategies must not contain duplicates"
     );
     assert!(unique.contains("passive_market_maker"));
 
-    // Normal regime: 3 Calm + 7 Orthogonal Alpha + 3 Pair = 13 (passive_market_maker
+    // Normal regime: 2 Calm + 7 Orthogonal Alpha + 3 Pair = 12 (passive_market_maker
     // stays in managed_strategies so auto-routing disables it during Phase 0 shadow)
-    assert_eq!(g.recommended_strategies().len(), 13);
-    assert_eq!(g.eligible_pool_for_regime().len(), 13);
+    assert_eq!(g.recommended_strategies().len(), 12);
+    assert_eq!(g.eligible_pool_for_regime().len(), 12);
     assert!(
         !g.eligible_pool_for_regime()
             .contains(&"passive_market_maker")
@@ -789,7 +789,7 @@ fn smart_route_ev_quality_suppresses_wide_spread_short_reversal_and_weak_momentu
     assert!(
         g.blocks_smart_route_ev_quality(
             "BTC",
-            "calm_snr_5m_maker",
+            "calm_agree_5m_maker",
             true,
             dec!(0.89),
             Some(dec!(0.88)),
@@ -819,7 +819,7 @@ fn smart_route_ev_quality_suppresses_wide_spread_short_reversal_and_weak_momentu
     let err_tail = g
         .blocks_smart_route_ev_quality(
             "BTC",
-            "calm_snr_5m_maker",
+            "calm_agree_5m_maker",
             true,
             dec!(0.95),
             Some(dec!(0.94)),
@@ -832,7 +832,7 @@ fn smart_route_ev_quality_suppresses_wide_spread_short_reversal_and_weak_momentu
     let err_ask_tail = g
         .blocks_smart_route_ev_quality(
             "BTC",
-            "calm_snr_5m_maker",
+            "calm_agree_5m_maker",
             true,
             dec!(0.92),
             Some(dec!(0.92)),
@@ -845,7 +845,7 @@ fn smart_route_ev_quality_suppresses_wide_spread_short_reversal_and_weak_momentu
     assert!(
         g.blocks_smart_route_ev_quality(
             "BTC",
-            "calm_snr_5m_maker",
+            "calm_agree_5m_maker",
             true,
             dec!(0.95),
             Some(dec!(0.94)),
@@ -860,7 +860,7 @@ fn smart_route_ev_quality_suppresses_wide_spread_short_reversal_and_weak_momentu
     let err_sp = g
         .blocks_smart_route_ev_quality(
             "BTC",
-            "calm_snr_5m_maker",
+            "calm_agree_5m_maker",
             true,
             dec!(0.89),
             Some(dec!(0.86)),
@@ -877,7 +877,7 @@ fn smart_route_ev_quality_suppresses_wide_spread_short_reversal_and_weak_momentu
     let err_rev = g
         .blocks_smart_route_ev_quality(
             "BTC",
-            "calm_snr_5m_maker",
+            "calm_agree_5m_maker",
             true,
             dec!(0.89),
             Some(dec!(0.88)),

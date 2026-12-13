@@ -938,7 +938,7 @@ mod auto_route_tests {
             let engine = core.engine.as_mut().expect("engine installed");
             for name in [
                 "calm_agree_5m_maker",
-                "calm_snr_5m_maker",
+                "calm_dual_5m_maker",
                 "elevated_mom_5m_maker",
                 "pair_tight_5m_maker",
                 "panic_dual_5m_maker",
@@ -964,7 +964,7 @@ mod auto_route_tests {
         assert_eq!(r1.regime, "normal_confidence");
         let en1 = core.enabled_strategy_names();
         assert!(en1.contains(&"calm_agree_5m_maker".to_string()));
-        assert!(en1.contains(&"calm_snr_5m_maker".to_string()));
+        assert!(en1.contains(&"calm_dual_5m_maker".to_string()));
         assert!(en1.contains(&"pair_tight_5m_maker".to_string()));
         assert!(!en1.contains(&"elevated_mom_5m_maker".to_string()));
         assert!(!en1.contains(&"panic_dual_5m_maker".to_string()));
@@ -979,7 +979,7 @@ mod auto_route_tests {
         core.tick(t0 + 1_000).expect("tick");
         let en2 = core.enabled_strategy_names();
         assert!(!en2.contains(&"calm_agree_5m_maker".to_string()));
-        assert!(!en2.contains(&"calm_snr_5m_maker".to_string()));
+        assert!(!en2.contains(&"calm_dual_5m_maker".to_string()));
         assert!(!en2.contains(&"twap_sniper".to_string()));
         assert!(en2.contains(&"panic_dual_5m_maker".to_string()));
         assert!(en2.contains(&"panic_crush_5m_maker".to_string()));
@@ -1003,7 +1003,7 @@ mod auto_route_tests {
         core.tick(t0 + 3_662_000).expect("tick");
         let en3 = core.enabled_strategy_names();
         assert!(en3.contains(&"calm_agree_5m_maker".to_string()));
-        assert!(en3.contains(&"calm_snr_5m_maker".to_string()));
+        assert!(en3.contains(&"calm_dual_5m_maker".to_string()));
         assert!(en3.contains(&"pair_tight_5m_maker".to_string()));
         assert!(!en3.contains(&"panic_dual_5m_maker".to_string()));
         assert!(!en3.contains(&"panic_crush_5m_maker".to_string()));
@@ -1015,7 +1015,7 @@ mod auto_route_tests {
         assert_eq!(core.spot_panic_guard.regime_wire_name(), "unsure");
         let en4 = core.enabled_strategy_names();
         assert!(!en4.contains(&"calm_agree_5m_maker".to_string()));
-        assert!(!en4.contains(&"calm_snr_5m_maker".to_string()));
+        assert!(!en4.contains(&"calm_dual_5m_maker".to_string()));
         assert!(!en4.contains(&"pair_tight_5m_maker".to_string()));
         assert!(en4.contains(&"cross_venue_arb".to_string()));
     }
@@ -1209,7 +1209,7 @@ mod auto_route_tests {
         cfg.install_engine(&mut core).expect("engine install");
         {
             let engine = core.engine.as_mut().expect("engine installed");
-            for name in ["calm_agree_5m_maker", "calm_snr_5m_maker"] {
+            for name in ["calm_agree_5m_maker", "calm_dual_5m_maker"] {
                 engine
                     .register_user_strategy(Box::new(DummyStrategy { name }), "test".to_string())
                     .expect("register strategy");
@@ -1221,7 +1221,7 @@ mod auto_route_tests {
             core.positions
                 .push_closed_for_test(crate::position::ClosedPosition {
                     id: format!("hft-bleed-{i}"),
-                    strategy: "calm_snr_5m_maker".to_string(),
+                    strategy: "calm_dual_5m_maker".to_string(),
                     asset: "XRP".to_string(),
                     direction: crate::model::SignalDirection::Up,
                     token_id: format!("tok-{i}"),
@@ -1261,6 +1261,6 @@ mod auto_route_tests {
         }
         let targets = core.preview_auto_route_targets(t0);
         assert!(targets.contains(&"calm_agree_5m_maker".to_string()));
-        assert!(!targets.contains(&"calm_snr_5m_maker".to_string()));
+        assert!(!targets.contains(&"calm_dual_5m_maker".to_string()));
     }
 }
