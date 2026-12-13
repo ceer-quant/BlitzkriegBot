@@ -358,7 +358,7 @@ impl IntentLedger {
     fn load_all_rows(&self) -> Result<Vec<(IntentKey, IntentState, i64)>, String> {
         self.db.with_connection(|conn| {
             let mut stmt = conn
-                .prepare(
+                .prepare_cached(
                     "SELECT account_id, strategy, condition_id, round_slot, direction, \
                      state, order_id, order_status, reject_code, reject_message, created_at_ms \
                      FROM order_intents",

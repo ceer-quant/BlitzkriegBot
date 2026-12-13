@@ -596,6 +596,7 @@ impl CoreHost {
             let window = std::time::Duration::from_millis(interval_ms);
             loop {
                 coalescer.notify.notified().await;
+                // hft-allow-sleep: bounded coalescing flush window on dedicated background task
                 tokio::time::sleep(window).await;
                 coalescer.flush(&core).await;
             }
