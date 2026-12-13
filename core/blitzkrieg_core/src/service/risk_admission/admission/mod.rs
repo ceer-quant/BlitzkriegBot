@@ -832,7 +832,13 @@ impl Core {
                         };
                         self.books.get(opp_tok).and_then(|b| b.best_ask())
                     });
-                let require_ask_discount = self.spot_panic_guard.auto_route_enabled()
+                // True simultaneous dual-ask discount (`ask_up + ask_dn <= 0.995`)
+                // applies to Taker cross-book entries only; passive Maker pair
+                // quoting (`pair_*_5m_maker`) rests bids below the ask on normal
+                // `1.00-1.02` books and is already governed by `max_pair_cost`
+                // plus `blocks_fresh_entry` (TrendShock / breakout / book shock).
+                let require_ask_discount = req.mode == FillPolicy::Taker
+                    && self.spot_panic_guard.auto_route_enabled()
                     && self.hedge_config.regime_gate_enabled;
                 if let Some(reason) = self.hedge_regime_guard.blocks_fresh_pair_ev(
                     &req.asset,

@@ -33,8 +33,9 @@ const ASSET_300S_VOL_RANGE_BPS: f64 = 45.0;
 /// two-sided 5m passive quoting is structurally negative-EV short-gamma.
 pub const HEDGE_PAIR_TRUE_ASK_DISCOUNT_CAP: Decimal = dec!(0.995);
 /// Maximum opening leg price allowed on a fresh `pair_*` quote without a true
-/// simultaneous ask discount (refuses skewed >0.50 opening legs).
-pub const HEDGE_PAIR_MAX_FRESH_LEG_PX: Decimal = dec!(0.50);
+/// simultaneous ask discount (refuses extreme wing legs `> 0.80`, symmetric
+/// with `min_leg_price = 0.20`, while allowing normal pairs like `0.42 / 0.55`).
+pub const HEDGE_PAIR_MAX_FRESH_LEG_PX: Decimal = dec!(0.80);
 
 use serde::{Deserialize, Serialize};
 
@@ -1280,20 +1281,28 @@ mod tests {
         guard2.on_macro_stress(SpotPanicLevel::Normal, "", t0 + 2_000);
         assert!(guard2.blocks_fresh_entry("ETH", t0 + 2_000).is_none());
 
-        // 3. Mathematical Pair-EV Gate: blocks skewed >0.50 opening leg without true arb
-        //    and speculative ask_up + ask_dn >= 1.00 strangles, while admitting true <= 0.995
-        //    simultaneous book discounts (even asymmetric 0.55 + 0.42 arb)!
+        // 3. Mathematical Pair-EV Gate: blocks extreme wing >0.80 opening legs without
+        //    true arb and speculative Taker ask_up + ask_dn >= 1.00 entries, while admitting
+        //    normal symmetric Maker legs (e.g. 0.42 / 0.55 on a 1.01 ask-sum book) and
+        //    true <= 0.995 simultaneous book discounts!
         let err_skew = guard2
-            .blocks_fresh_pair_ev("XRP", dec!(0.54), Some(dec!(0.55)), Some(dec!(0.46)), true)
-            .expect("skewed >0.50 opening leg without true arb must be rejected");
+            .blocks_fresh_pair_ev("XRP", dec!(0.84), Some(dec!(0.85)), Some(dec!(0.16)), false)
+            .expect("extreme >0.80 opening leg without true arb must be rejected");
         assert!(
             err_skew.contains("hedge_pair_skewed_leg"),
             "got: {err_skew}"
         );
 
+        assert!(
+            guard2
+                .blocks_fresh_pair_ev("ETH", dec!(0.55), Some(dec!(0.56)), Some(dec!(0.45)), false)
+                .is_none(),
+            "normal Maker pair leg 0.55 on 1.01 ask-sum book must be admitted"
+        );
+
         let err_neg_ev = guard2
             .blocks_fresh_pair_ev("XRP", dec!(0.48), Some(dec!(0.50)), Some(dec!(0.51)), true)
-            .expect("ask sum 1.01 > 0.995 must be rejected as negative-EV");
+            .expect("Taker ask sum 1.01 > 0.995 must be rejected as negative-EV");
         assert!(
             err_neg_ev.contains("hedge_pair_negative_ev"),
             "got: {err_neg_ev}"
@@ -1307,7 +1316,7 @@ mod tests {
         );
         assert!(
             guard2
-                .blocks_fresh_pair_ev("BTC", dec!(0.55), Some(dec!(0.56)), Some(dec!(0.43)), true)
+                .blocks_fresh_pair_ev("BTC", dec!(0.82), Some(dec!(0.83)), Some(dec!(0.16)), true)
                 .is_none(),
             "asymmetric true simultaneous ask discount 0.99 <= 0.995 must be admitted"
         );
