@@ -730,8 +730,8 @@ mod tests {
             "eth_up_er"
         );
 
-        // T+12s (unpaired age = 11s >= 10s): sharp book mid jump >= 0.08 in 2s
-        // isolates ETH in Transition AND moves ETH DOWN bid to 0.38 (0.48 - 0.38 = 0.10 >= 0.08)
+        // T+12s (unpaired age = 11s >= 10s): sharp book mid jump >= 0.18 in 2s
+        // isolates ETH in Transition AND moves ETH DOWN bid to 0.28 (0.48 - 0.28 = 0.20 >= 0.08)
         // with ETH UP ask at 0.61 (0.48 + 0.61 = 1.09 >= 1.08).
         let t2 = t1 + 9_000;
         core.engine_on_data(
@@ -747,8 +747,8 @@ mod tests {
         core.engine_on_data(
             crate::engine::DataEvent::Book {
                 token_id: "eth_down_er".into(),
-                bids: vec![(dec!(0.38), dec!(200))],
-                asks: vec![(dec!(0.40), dec!(200))],
+                bids: vec![(dec!(0.28), dec!(200))],
+                asks: vec![(dec!(0.30), dec!(200))],
                 now_ms: t3,
             },
             t3,
@@ -765,7 +765,7 @@ mod tests {
         assert_eq!(
             core.hedge_regime_guard.state(),
             crate::service::HedgeMarketRegime::Transition,
-            "single-asset 5s book mid jump >= 0.08 must isolate ETH in Transition"
+            "single-asset 5s book mid jump >= 0.18 must isolate ETH in Transition"
         );
         assert!(
             core.hedge_regime_guard

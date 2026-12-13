@@ -1325,19 +1325,18 @@ impl Core {
                             .expected_taker_slippage(&req.strategy)
                     };
                     let eff_px = l2_buy_px + fee_per_share + slip_per_share;
-                    // Strict non-negative EV gate when anchored on the official
-                    // round-open TWAP strike (0c negative-EV leakage); narrow
-                    // half-cent buffer only for provisional raw fallback.
-                    let max_neg_ev = if est.strike_official {
-                        Decimal::ZERO
-                    } else {
-                        rust_decimal_macros::dec!(0.005)
-                    };
-                    if eff_px - est.fair_prob > max_neg_ev {
+                    // Extreme-dislocation guardrail: reject high-price entries
+                    // only when the analytical fair probability is on the wrong
+                    // side of strike (< 0.50) and lags effective price by > 0.35.
+                    // Avoids rejecting valid 0.85-0.94 favorites due to local
+                    // strike-capture approximation or fat-tail Student-t4 skew.
+                    if est.fair_prob < rust_decimal_macros::dec!(0.50)
+                        && eff_px - est.fair_prob > rust_decimal_macros::dec!(0.35)
+                    {
                         return Err(CoreError::new(
                             CoreErrorCode::RiskRejected,
                             format!(
-                                "fair_value_negative_ev: eff_px {eff_px:.4} exceeds Asian TWAP fair_prob {:.4} by > {max_neg_ev} (strategy `{}`)",
+                                "fair_value_negative_ev: eff_px {eff_px:.4} severely exceeds wrong-side Asian TWAP fair_prob {:.4} (strategy `{}`)",
                                 est.fair_prob, req.strategy
                             ),
                         ));

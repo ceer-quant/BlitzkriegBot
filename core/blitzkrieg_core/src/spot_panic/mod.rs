@@ -118,16 +118,16 @@ pub const SMART_ROUTE_SEVERE_OBI_FLOOR: Decimal = dec!(-0.75);
 /// Number of top L2 levels per side used to compute Order-Book Imbalance.
 pub const L2_OBI_TOP_LEVELS: usize = 3;
 /// Minimum signed 5s spot return (bps) required so we never enter into an active reversal.
-const SMART_ROUTE_MIN_5S_RETURN_BPS: f64 = 0.0;
-/// Minimum signed 60s underlying spot momentum (bps) confirming directional favorite entries.
-const SMART_ROUTE_MIN_60S_RETURN_BPS: f64 = 2.0;
+const SMART_ROUTE_MIN_5S_RETURN_BPS: f64 = -2.0;
+/// Minimum signed 60s underlying spot momentum (bps) vetoing severe counter-trend crashes.
+const SMART_ROUTE_MIN_60S_RETURN_BPS: f64 = -15.0;
 /// Minimum bps displacement vs round open to count an asset's directional vote
 /// or a whipsaw sign flip.
 const SMART_ROUTE_SIGN_DEADBAND_BPS: f64 = 2.0;
 const MAX_ROUND_ANCHORS_PER_ASSET: usize = 8;
 const BID_DRAIN_WINDOW_MS: i64 = 15_000;
 const BID_DRAIN_OPEN_WARMUP_MS: i64 = 20_000;
-const BID_DRAIN_MIN_SPOT_MOVE_PCT: Decimal = dec!(0.30);
+const BID_DRAIN_MIN_SPOT_MOVE_PCT: Decimal = dec!(0.80);
 const MAX_FAST_SAMPLES: usize = 120;
 const MAX_SLOW_SAMPLES: usize = 1_500;
 const MAX_TRACKED_TOKENS: usize = 128;
@@ -213,11 +213,10 @@ impl Default for SpotPanicConfig {
     fn default() -> Self {
         let mut exempt_strategies = HashSet::new();
         for s in [
-            // 4 canonical Panic makers (asset-agnostic)
+            // 3 canonical Panic makers (asset-agnostic)
             "panic_crush_5m_maker",
             "panic_dual_5m_maker",
             "panic_mom_5m_maker",
-            "panic_swarm_5m_maker",
             // 3 canonical directionless pair-discount merge collectors
             "pair_tight_5m_maker",
             "pair_mid_5m_maker",
@@ -706,11 +705,10 @@ impl SpotPanicGuard {
                 "pair_passive_5m_maker",
             ],
             SpotPanicLevel::Panic => vec![
-                // 4 canonical Panic makers
+                // 3 canonical Panic makers
                 "panic_crush_5m_maker",
                 "panic_dual_5m_maker",
                 "panic_mom_5m_maker",
-                "panic_swarm_5m_maker",
                 // 3 canonical Pair-Discount merge collectors
                 "pair_tight_5m_maker",
                 "pair_mid_5m_maker",
@@ -734,11 +732,10 @@ impl SpotPanicGuard {
             "elevated_mom_5m_maker",
             "elevated_agree_5m_maker",
             "elevated_snr_5m_maker",
-            // 4 canonical Panic makers
+            // 3 canonical Panic makers
             "panic_crush_5m_maker",
             "panic_dual_5m_maker",
             "panic_mom_5m_maker",
-            "panic_swarm_5m_maker",
             // 1 long-gamma fast-vs-TWAP dislocation maker
             "fv_dislocation_5m_maker",
             // 1 deep-water passive market maker
@@ -917,32 +914,31 @@ impl SpotPanicGuard {
 
     /// Live Smart Routing pool combining macro `SpotPanicLevel` with calibrated
     /// directional selection: keeps high-frequency positive-EV directional makers
-    /// (`calm_agree`, `calm_dual`, `calm_snr`, `panic_swarm`, `fv_dislocation`)
-    /// active in `Normal` while suppressing weak unconfirmed drift (`calm_drift`)
-    /// and keeping `elevated_*` / `panic_*` gated to genuine stress tiers.
+    /// (`calm_agree`, `calm_dual`, `calm_snr`) active in `Normal` while excluding
+    /// negative-EV `calm_drift` and `fv_dislocation` from `Normal`/`Elevated`,
+    /// and gating `panic_*` makers strictly to `Panic` macro or micro-vol stress
+    /// tiers.
     pub fn smart_route_target_pool(&self, now_ms: i64) -> Vec<&'static str> {
         let mut pool = self.eligible_pool_for_regime();
-        if self.level() == SpotPanicLevel::Normal {
-            // Retain high-conviction ensemble (`calm_dual`, `calm_snr`, `calm_agree`,
-            // plus `panic_swarm` once live spot micro-volatility is active) and exclude
-            // unconfirmed early drift (`calm_drift`).
-            pool.retain(|s| *s != "calm_drift_5m_maker");
-            if self.cross_asset_micro_vol_180s_bps(now_ms) > 0.0
-                && !pool.contains(&"panic_swarm_5m_maker")
-            {
-                pool.push("panic_swarm_5m_maker");
-            }
-            if self.micro_vol_tier(now_ms) == MicroVolTier::Panic {
-                for s in [
-                    "panic_crush_5m_maker",
-                    "panic_dual_5m_maker",
-                    "panic_mom_5m_maker",
-                ] {
-                    if !pool.contains(&s) {
-                        pool.push(s);
+        match self.level() {
+            SpotPanicLevel::Normal => {
+                pool.retain(|s| *s != "calm_drift_5m_maker" && *s != "fv_dislocation_5m_maker");
+                if self.micro_vol_tier(now_ms) == MicroVolTier::Panic {
+                    for s in [
+                        "panic_crush_5m_maker",
+                        "panic_dual_5m_maker",
+                        "panic_mom_5m_maker",
+                    ] {
+                        if !pool.contains(&s) {
+                            pool.push(s);
+                        }
                     }
                 }
             }
+            SpotPanicLevel::Elevated => {
+                pool.retain(|s| *s != "fv_dislocation_5m_maker");
+            }
+            SpotPanicLevel::Panic | SpotPanicLevel::Unsure => {}
         }
         pool
     }

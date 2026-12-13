@@ -24,15 +24,16 @@ const MACRO_WINDOW_MS: i64 = 300_000;
 const SAMPLE_BUCKET_MS: i64 = 1_000;
 
 // Slow-bleed 3m/5m directional & realized-volatility ceilings for fresh pair_* entries
-const ASSET_180S_BPS_TREND: f64 = 14.0;
-const ASSET_180S_ER_TREND: f64 = 0.50;
-const ASSET_180S_VOL_RANGE_BPS: f64 = 16.0;
-const ASSET_300S_VOL_RANGE_BPS: f64 = 22.0;
-/// Maximum simultaneous dual-ask sum (`ask_up + ask_dn`) considered a genuine
-/// positive-expectancy pair-discount book edge (below $1.00 redemption).
+const ASSET_180S_BPS_TREND: f64 = 25.0;
+const ASSET_180S_ER_TREND: f64 = 0.55;
+const ASSET_180S_VOL_RANGE_BPS: f64 = 35.0;
+const ASSET_300S_VOL_RANGE_BPS: f64 = 45.0;
+/// Maximum simultaneous dual-ask sum (`ask_up + ask_dn`) considered a true
+/// pair-discount arbitrage opportunity (`<= 0.995`). Above 1.00, static
+/// two-sided 5m passive quoting is structurally negative-EV short-gamma.
 pub const HEDGE_PAIR_TRUE_ASK_DISCOUNT_CAP: Decimal = dec!(0.995);
-/// Maximum opening leg price allowed on a fresh symmetric `pair_*` quote
-/// (prevents skewed >0.50 opening legs that blow up into 1.50+ rescue pairs).
+/// Maximum opening leg price allowed on a fresh `pair_*` quote without a true
+/// simultaneous ask discount (refuses skewed >0.50 opening legs).
 pub const HEDGE_PAIR_MAX_FRESH_LEG_PX: Decimal = dec!(0.50);
 
 use serde::{Deserialize, Serialize};
@@ -46,7 +47,7 @@ const FAST_SYNC_SHOCK_MIN_ASSETS: usize = 2;
 
 // Polymarket orderbook mid-price jump shock thresholds (5s window)
 const BOOK_WINDOW_MS: i64 = 5_000;
-const BOOK_MID_JUMP_SHOCK: f64 = 0.08;
+const BOOK_MID_JUMP_SHOCK: f64 = 0.18;
 const BOOK_MID_ACTIVE_MIN: f64 = 0.18;
 const BOOK_MID_ACTIVE_MAX: f64 = 0.82;
 const ASSET_BOOK_SHOCK_COOLDOWN_MS: i64 = 30_000;
@@ -522,17 +523,13 @@ impl HedgeRegimeGuard {
     }
 
     /// Couple macro `SpotPanicGuard` regime stress into `HedgeRegimeGuard`:
-    /// whenever macro spot volatility is `Elevated`, `Panic`, or fail-closed
-    /// `Unsure`, block fresh `pair_*` openings and queue a fresh-resting-bid
-    /// drain (never blocking gap-fill completions or rescues).
+    /// only `Panic` or fail-closed `Unsure` pauses fresh `pair_*` openings
+    /// (market-neutral pairs continue quoting during `Elevated` drift).
     pub fn on_macro_stress(&mut self, level: SpotPanicLevel, reason: &str, now_ms: i64) {
         if !self.enabled {
             return;
         }
-        let stressed = matches!(
-            level,
-            SpotPanicLevel::Elevated | SpotPanicLevel::Panic | SpotPanicLevel::Unsure
-        );
+        let stressed = matches!(level, SpotPanicLevel::Panic | SpotPanicLevel::Unsure);
         if stressed {
             let msg = if reason.is_empty() {
                 format!("macro_spot_regime_{}", level.as_str())
@@ -1184,10 +1181,10 @@ mod tests {
         guard.on_book_mid("ETH", "tok_wing", dec!(0.15), t0 + 2_000);
         assert_eq!(guard.state(), HedgeMarketRegime::Chop);
 
-        // Single-asset active band mid jump >= 0.08 isolates ETH (Transition) without
+        // Single-asset active band mid jump >= 0.18 isolates ETH (Transition) without
         // blocking unrelated XRP, and queues a per-asset drain for ETH.
         guard.on_book_mid("ETH", "eth_down", dec!(0.48), t0);
-        guard.on_book_mid("ETH", "eth_down", dec!(0.39), t0 + 2_000);
+        guard.on_book_mid("ETH", "eth_down", dec!(0.28), t0 + 2_000);
         assert_eq!(guard.state(), HedgeMarketRegime::Transition);
         assert!(guard.is_regime_stressed("ETH"));
         assert!(guard.blocks_fresh_entry("ETH", t0 + 2_500).is_some());
@@ -1196,9 +1193,9 @@ mod tests {
         assert_eq!(asset_drains.len(), 1);
         assert_eq!(asset_drains[0].0, "ETH");
 
-        // Second asset jumping >= 0.08 within the same window escalates to global TrendShock.
+        // Second asset jumping >= 0.18 within the same window escalates to global TrendShock.
         guard.on_book_mid("SOL", "sol_down", dec!(0.50), t0);
-        guard.on_book_mid("SOL", "sol_down", dec!(0.41), t0 + 2_500);
+        guard.on_book_mid("SOL", "sol_down", dec!(0.30), t0 + 2_500);
         assert_eq!(guard.state(), HedgeMarketRegime::TrendShock);
         assert!(guard.blocks_fresh_entry("XRP", t0 + 3_000).is_some());
     }
@@ -1251,10 +1248,10 @@ mod tests {
         let mut guard = HedgeRegimeGuard::new(true, 60);
         let t0 = 1_700_000_000_000i64;
 
-        // 1. Slow-bleed 180s trend (+20 bps stretched over 160s: stays below 30s/60s impulse
+        // 1. Slow-bleed 180s trend (+30 bps stretched over 160s: stays below 30s/60s impulse
         //    thresholds, yet is caught by 180s slow-bleed trend + realized range!).
         for i in 0..=160 {
-            let px = dec!(60000) + Decimal::from(i) * dec!(0.75); // +120 USD = +20 bps over 160s
+            let px = dec!(60000) + Decimal::from(i) * dec!(1.15); // +184 USD = +30.7 bps over 160s
             guard.on_spot("SOL", px, t0 + i * 1_000);
         }
         let err_bleed = guard
@@ -1265,14 +1262,17 @@ mod tests {
             "got: {err_bleed}"
         );
 
-        // 2. Macro SpotPanicGuard coupling: Elevated / Panic / Unsure blocks fresh pair entries
-        //    and queues a fresh-resting-bid drain; Normal clears it.
+        // 2. Macro SpotPanicGuard coupling: Elevated continues quoting; Panic / Unsure blocks
+        //    fresh pair entries and queues a fresh-resting-bid drain; Normal clears it.
         let mut guard2 = HedgeRegimeGuard::new(true, 60);
         guard2.on_macro_stress(SpotPanicLevel::Elevated, "1h_vol_elevated", t0);
+        assert!(guard2.take_due_drain().is_none());
+        assert!(guard2.blocks_fresh_entry("ETH", t0 + 500).is_none());
+        guard2.on_macro_stress(SpotPanicLevel::Panic, "1m_crash", t0 + 800);
         assert!(guard2.take_due_drain().is_some());
         let err_macro = guard2
             .blocks_fresh_entry("ETH", t0 + 1_000)
-            .expect("macro Elevated stress must block fresh pair entries");
+            .expect("macro Panic stress must block fresh pair entries");
         assert!(
             err_macro.contains("hedge_regime_macro_stress"),
             "got: {err_macro}"
@@ -1332,11 +1332,11 @@ mod tests {
             "got: {err_spot}"
         );
 
-        // Fresh guard: 10 Hz (100ms) book-mid jump of 0.10 over 2s must detect book shock.
+        // Fresh guard: 10 Hz (100ms) book-mid jump of 0.24 over 2s must detect book shock.
         let mut book_guard = HedgeRegimeGuard::new(true, 60);
         book_guard.on_spot("ETH", dec!(3000), t0);
         for step in 0..=20 {
-            let mid = dec!(0.45) + Decimal::from(step) * dec!(0.005); // 0.45 -> 0.55
+            let mid = dec!(0.45) + Decimal::from(step) * dec!(0.012); // 0.45 -> 0.69
             book_guard.on_book_mid("ETH", "tok-eth-hf", mid, t0 + step * 100);
         }
         let err_book = book_guard

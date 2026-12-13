@@ -147,8 +147,8 @@ fn calm_spot_suppresses_bid_depth_vacuum_false_panic() {
     }
     assert_eq!(g.level(), SpotPanicLevel::Normal);
 
-    // Once BTC moves >= 0.30% in 1m, genuine market-wide vacuum DOES trigger Panic
-    g.on_spot("BTC", dec!(59790), t1 + 1_000);
+    // Once BTC moves >= 0.80% in 1m, genuine market-wide vacuum DOES trigger Panic
+    g.on_spot("BTC", dec!(59500), t1 + 1_000);
     g.on_book_bids(toks[0], &[(dec!(0.47), dec!(10))], t1 + 1_200);
     assert_eq!(g.level(), SpotPanicLevel::Panic);
     assert!(g.last_reason().contains("bid_depth_vacuum"));
@@ -235,13 +235,13 @@ fn managed_strategies_pool_reaches_16_without_duplicates() {
     let managed = g.managed_strategies();
     assert_eq!(
         managed.len(),
-        17,
-        "managed_strategies should contain 17 canonical asset-agnostic strategies"
+        16,
+        "managed_strategies should contain 16 canonical asset-agnostic strategies"
     );
     let unique: HashSet<&str> = managed.iter().copied().collect();
     assert_eq!(
         unique.len(),
-        17,
+        16,
         "managed_strategies must not contain duplicates"
     );
     assert!(unique.contains("passive_market_maker"));
@@ -283,12 +283,12 @@ fn managed_strategies_pool_reaches_16_without_duplicates() {
         );
     }
 
-    // Panic regime (> 2% 1m crash): 4 Panic + 3 Pair-Discount = 7 (all exempt)
+    // Panic regime (> 2% 1m crash): 3 Panic + 3 Pair-Discount = 6 (all exempt)
     g.on_spot("BTC", dec!(58000), t0 + 121_000);
     assert_eq!(g.level(), SpotPanicLevel::Panic);
-    assert_eq!(g.recommended_strategies().len(), 7);
-    assert_eq!(g.eligible_pool_for_regime().len(), 7);
-    assert_eq!(g.exempt_strategies_sorted().len(), 7);
+    assert_eq!(g.recommended_strategies().len(), 6);
+    assert_eq!(g.eligible_pool_for_regime().len(), 6);
+    assert_eq!(g.exempt_strategies_sorted().len(), 6);
     for s in g
         .recommended_strategies()
         .into_iter()
@@ -752,18 +752,17 @@ fn smart_route_micro_vol_pool_activates_elevated_and_panic_makers_without_macro_
     assert_eq!(g.micro_vol_tier(t0 + 30_000), MicroVolTier::Calm);
     let calm_pool = g.smart_route_target_pool(t0 + 30_000);
     assert!(calm_pool.contains(&"calm_agree_5m_maker"));
-    assert!(calm_pool.contains(&"panic_swarm_5m_maker"));
+    assert!(!calm_pool.contains(&"fv_dislocation_5m_maker"));
     assert!(!calm_pool.contains(&"calm_drift_5m_maker"));
     assert!(!calm_pool.contains(&"elevated_dual_5m_maker"));
 
     // 22 bps 3m range (below macro 100 bps Elevated threshold): keeps Normal
-    // high-conviction calm/swarm pool without injecting noisy elevated_* makers.
+    // high-conviction calm pool without injecting noisy elevated_* makers.
     g.on_spot("BTC", dec!(60132), t0 + 60_000);
     assert_eq!(g.level(), SpotPanicLevel::Normal);
     assert_eq!(g.micro_vol_tier(t0 + 60_000), MicroVolTier::Elevated);
     let elev_pool = g.smart_route_target_pool(t0 + 60_000);
     assert!(elev_pool.contains(&"calm_dual_5m_maker"));
-    assert!(elev_pool.contains(&"panic_swarm_5m_maker"));
     assert!(!elev_pool.contains(&"elevated_dual_5m_maker"));
 
     // 32 bps 3m range (>= 28 bps Panic micro-vol, still below macro 200 bps Panic crash):
@@ -890,11 +889,11 @@ fn smart_route_ev_quality_suppresses_wide_spread_short_reversal_and_weak_momentu
         .expect("active 5s spot reversal must be rejected");
     assert!(err_rev.contains("smart_route_short_reversal"));
 
-    // 3. Stagnant 60s underlying momentum (< 2 bps) -> REJECTED.
+    // 3. Severe 60s counter-trend crash (< -15 bps against trade direction) -> REJECTED.
     let t3 = t2 + 65_000;
     g.on_spot("ETH", dec!(3000.0), t3 - 60_000);
-    g.on_spot("ETH", dec!(3000.1), t3 - 4_000);
-    g.on_spot("ETH", dec!(3000.2), t3);
+    g.on_spot("ETH", dec!(2993.5), t3 - 4_000);
+    g.on_spot("ETH", dec!(2994.0), t3);
     let err_mom = g
         .blocks_smart_route_ev_quality(
             "ETH",
@@ -906,7 +905,7 @@ fn smart_route_ev_quality_suppresses_wide_spread_short_reversal_and_weak_momentu
             90,
             t3,
         )
-        .expect("stagnant 60s momentum < 2 bps must be rejected");
+        .expect("severe 60s counter-trend crash < -15 bps must be rejected");
     assert!(err_mom.contains("smart_route_weak_momentum"));
 
     // Long-gamma fv_dislocation (< 0.80) and pair_* remain exempt.
