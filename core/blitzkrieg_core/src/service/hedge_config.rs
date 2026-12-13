@@ -12,6 +12,13 @@ pub const STANDARD_HEDGE_PROFILES: &[&str] = &[
     "pair_passive_5m_maker",
 ];
 
+/// Whether `strategy` is one of the standalone hedge-cockpit profiles governed
+/// by `HedgeConfig::enabled`. Other `pair_*` / `hedge_*` / `cross_venue_arb`
+/// strategies are not controlled by the cockpit master switch.
+pub fn is_hedge_cockpit_profile(strategy: &str) -> bool {
+    STANDARD_HEDGE_PROFILES.contains(&strategy.trim())
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct HedgeProfileConfig {
