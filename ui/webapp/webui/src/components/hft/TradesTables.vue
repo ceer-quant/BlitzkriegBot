@@ -147,12 +147,15 @@ const activePositions = computed(() => props.positions)
           >
             <td class="px-2 py-2.5 font-semibold">{{ p.asset }}</td>
             <td class="px-2 py-2.5">
-              <Badge :variant="p.direction === 'up' ? 'up' : 'down'">{{ p.direction.toUpperCase() }}</Badge>
+              <Badge
+                :variant="p.direction === 'pair' ? 'gold' : (p.direction === 'up' ? 'up' : 'down')"
+                :title="p.pairBreakdown || undefined"
+              >{{ p.direction === 'pair' ? 'PAIR' : p.direction.toUpperCase() }}</Badge>
             </td>
             <td class="px-2 py-2.5 text-[12px] text-muted-fg">{{ p.venue || '—' }}</td>
             <td class="px-2 py-2.5 text-[12px] text-muted-fg">{{ p.strategy ?? '—' }}</td>
-            <td class="px-2 py-2.5 text-right num text-muted-fg"><RollingNumber :value="Number(p.entryPrice).toFixed(3)" /></td>
-            <td class="px-2 py-2.5 text-right num">
+            <td class="px-2 py-2.5 text-right num text-muted-fg" :title="p.pairBreakdown || undefined"><RollingNumber :value="Number(p.entryPrice).toFixed(3)" /></td>
+            <td class="px-2 py-2.5 text-right num" :title="p.pairBreakdown || undefined">
               <RollingNumber v-if="p.markObserved !== false" :value="Number(p.currentPrice).toFixed(3)" />
               <span v-else class="text-muted-fg">—</span>
             </td>
@@ -356,7 +359,7 @@ const activePositions = computed(() => props.positions)
                 v-else-if="t.exitReason"
                 :variant="exitReasonTone(t.exitReason, Number(t.netPnlUsd))"
                 :title="t.pairBreakdown || undefined"
-              >{{ t.exitReason === 'merge' && t.pairLegCount ? `配对合并 (${t.pairLegCount}腿)` : t.exitReason }}</Badge>
+              >{{ t.exitReason === 'merge' && t.pairLegCount ? `${t.pairKind === 'hedge_exit' ? '对冲合并' : '配对合并'} (${t.pairLegCount}腿)` : t.exitReason }}</Badge>
               <span v-else class="text-faint-fg">—</span>
             </td>
           </tr>

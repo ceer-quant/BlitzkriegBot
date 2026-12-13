@@ -411,6 +411,24 @@ impl PositionManager {
                 super::is_hedge_strategy(pos_strategy) == super::is_hedge_strategy(s)
             })
         };
+        // A non-hedge directional position whose opposite binary leg is already
+        // filled on the same `(account, condition)` (via Smart Synthetic Hedge
+        // Exit or Profit-Hedge Maker Escape Hatch) is locked into a risk-free
+        // $1.00 complete set awaiting settlement/merge — exclude it from entry
+        // capacity caps so a hedged exit never blocks the next fresh trade.
+        let is_locked_hedge_exit_pair = |p: &OpenPosition| {
+            !super::is_hedge_strategy(&p.strategy)
+                && !p.condition_id.is_empty()
+                && p.shares > Decimal::ZERO
+                && self.open.iter().any(|other| {
+                    other.id != p.id
+                        && other.account_id == p.account_id
+                        && other.strategy == p.strategy
+                        && other.condition_id == p.condition_id
+                        && other.direction != p.direction
+                        && other.shares >= p.shares
+                })
+        };
         let live = self
             .open
             .iter()
@@ -418,6 +436,7 @@ impl PositionManager {
                 p.expires_at_ms > now_ms
                     && p.account_id.as_str() == account
                     && same_pool(&p.strategy)
+                    && !is_locked_hedge_exit_pair(p)
             })
             .count();
         let max_positions = self
@@ -464,6 +483,7 @@ impl PositionManager {
                         && p.expires_at_ms > now_ms
                         && p.account_id.as_str() == account
                         && same_pool(&p.strategy)
+                        && !is_locked_hedge_exit_pair(p)
                 })
                 .count();
             if in_asset >= self.config.max_positions_per_asset as usize {

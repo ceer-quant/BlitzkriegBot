@@ -39,7 +39,7 @@ const check = (label, fn) => {
   }
 }
 
-const { dedupeTrades, tradeIdentity, newestFirst, collapsePairTrades } = await import('../src/lib/trades.ts')
+const { dedupeTrades, tradeIdentity, newestFirst, collapsePairTrades, collapsePairPositions } = await import('../src/lib/trades.ts')
 
 const here = dirname(fileURLToPath(import.meta.url))
 const page = readFileSync(join(here, '..', 'src', 'pages', 'HftPage.vue'), 'utf8')
@@ -299,6 +299,61 @@ check('PnLCurveCard, HftPage cumStats/tradeStats, and Overview trades all use pa
   assert.match(page, /const hasPairMerges = rows\.length < historyRows\.value\.length/, 'HftPage cumStats must detect pair merges and fold collapsed win rate')
   assert.match(page, /const tradeStats = computed\(\(\) => \{\s*const rows = displayHistoryRows\.value/, 'HftPage tradeStats must use displayHistoryRows')
   assert.match(overview, /collapsePairTrades\(/, 'Overview trades must collapse pair legs for win rate & count')
+})
+
+check('collapsePairTrades collapses ordinary-strategy settled UP+DOWN hedge-exit legs into one PAIR row', () => {
+  const rows = [
+    {
+      id: 'hft-21', strategy: 'reversion_fade_5m_maker', asset: 'BTC', direction: 'up',
+      conditionId: 'cond-btc-hedge-1', accountId: 'default',
+      entryPrice: 0.40, exitPrice: 1.00, shares: 20, feesUsd: 0.12,
+      netPnlUsd: 11.88, netPnlPct: 148.5, exitReason: 'settlement',
+      entryTime: 1000, exitTime: 300000,
+    },
+    {
+      id: 'hft-22', strategy: 'reversion_fade_5m_maker', asset: 'BTC', direction: 'down',
+      conditionId: 'cond-btc-hedge-1', accountId: 'default',
+      entryPrice: 0.52, exitPrice: 0.00, shares: 20, feesUsd: 0.14,
+      netPnlUsd: -10.54, netPnlPct: -101.3, exitReason: 'settlement',
+      entryTime: 25000, exitTime: 300000,
+    },
+  ]
+  const out = collapsePairTrades(rows)
+  assert.equal(out.length, 1, 'hedge-exit pair must count as 1 order, not 2')
+  assert.equal(out[0].direction, 'pair')
+  assert.equal(out[0].exitReason, 'merge')
+  assert.equal(out[0].pairKind, 'hedge_exit')
+  assert.equal(out[0].pairLegCount, 2)
+  assert.ok(Math.abs(out[0].entryPrice - 0.92) < 1e-6)
+  assert.ok(Math.abs(out[0].netPnlUsd - 1.34) < 1e-6, `net PnL should be +1.34 (1 win), got ${out[0].netPnlUsd}`)
+})
+
+check('collapsePairPositions collapses open UP+DOWN hedge-exit legs into one locked PAIR row', () => {
+  const pos = [
+    {
+      id: 'p-1', asset: 'BTC', direction: 'up', strategy: 'reversion_fade_5m_maker',
+      accountId: 'default', roundSlot: 100, entryPrice: 0.45, currentPrice: 0.60,
+      shares: 20, unrealizedPct: 33.3,
+    },
+    {
+      id: 'p-2', asset: 'BTC', direction: 'down', strategy: 'reversion_fade_5m_maker',
+      accountId: 'default', roundSlot: 100, entryPrice: 0.47, currentPrice: 0.40,
+      shares: 20, unrealizedPct: -14.9,
+    },
+    {
+      id: 'p-3', asset: 'ETH', direction: 'up', strategy: 'twap_disloc_5m_taker',
+      accountId: 'default', roundSlot: 100, entryPrice: 0.50, currentPrice: 0.52,
+      shares: 10, unrealizedPct: 4.0,
+    },
+  ]
+  const out = collapsePairPositions(pos)
+  assert.equal(out.length, 2)
+  assert.equal(out[0].direction, 'pair')
+  assert.ok(Math.abs(out[0].entryPrice - 0.92) < 1e-6)
+  assert.equal(out[0].currentPrice, 1)
+  assert.equal(out[0].shares, 20)
+  assert.deepEqual(out[0].pairLegIds, ['p-1', 'p-2'])
+  assert.equal(out[1].id, 'p-3')
 })
 
 console.log(`\nRESULT: ${failures === 0 ? 'PASS' : `FAIL (${failures})`}`)

@@ -26,7 +26,7 @@ import {
 } from '@/lib/format'
 import { useAccountBalance } from '@/lib/account-balance'
 import { filterByAccount, filterByVenue } from '@/lib/account-filter'
-import { newestFirst, positionExpired, isKnownPnl, winLossFlat, collapsePairTrades } from '@/lib/trades'
+import { newestFirst, positionExpired, isKnownPnl, winLossFlat, collapsePairTrades, collapsePairPositions } from '@/lib/trades'
 import { roundEndSec, exchangeUpdownUrl } from '@/lib/round-id'
 import { selectCurrentRound, currentRoundBarFraction, currentRoundSpanSec, currentRoundLeftSec } from '@/lib/current-round'
 import { stepCountdownSelfHeal, emptyHealState } from '@/lib/countdown-self-heal'
@@ -970,14 +970,27 @@ async function runForceClose(): Promise<void> {
   if (!position) return
   busy.value = true
   cmdMsg.value = null
+  const legIds = position.pairLegIds && position.pairLegIds.length > 0 ? position.pairLegIds : [position.id]
   try {
     if (forceCloseExpired.value) {
       // 已结束市场：下单通道已关，按兜底价平账入历史（写人工审计）。
-      const res = await api.forceClosePosition({ positionId: position.id })
-      cmdMsg.value = `已清除 ${position.asset}（兜底价 ${Number(res.price).toFixed(3)}）`
+      let lastPrice = 0
+      for (const legId of legIds) {
+        const res = await api.forceClosePosition({ positionId: legId })
+        lastPrice = Number(res.price)
+      }
+      cmdMsg.value = legIds.length > 1
+        ? `已清除 ${position.asset} 对冲配对（${legIds.length} 腿）`
+        : `已清除 ${position.asset}（兜底价 ${lastPrice.toFixed(3)}）`
     } else {
-      const res = await api.flatten(position.id)
-      cmdMsg.value = res.message ?? `已请求平仓 ${position.asset}`
+      let lastMsg: string | undefined
+      for (const legId of legIds) {
+        const res = await api.flatten(legId)
+        if (res.message) lastMsg = res.message
+      }
+      cmdMsg.value = legIds.length > 1
+        ? `已请求平仓 ${position.asset} 对冲配对（${legIds.length} 腿）`
+        : (lastMsg ?? `已请求平仓 ${position.asset}`)
     }
     await store.refresh()
   } catch (e) {
@@ -1021,6 +1034,8 @@ const positions = computed(() =>
     activeVenue.value,
   ).rows,
 )
+/** Collapse paired UP+DOWN legs on the same (account, strategy, condition) into one PAIR row. */
+const displayPositions = computed<Position[]>(() => collapsePairPositions(positions.value))
 
 // ── issue 456: 挂单簿 + 强平 ────────────────────────────────────────────────
 // 轮次是否已过期：与内核 `round_id::round_end_sec` 同一公式（遗留槽位
@@ -1460,7 +1475,7 @@ async function downloadTradeAnalysis(): Promise<void> {
           <SegmentedControl
             v-model="tab"
             :segments="[
-              { id: 'positions', label: '当前持仓', badge: positions.length },
+              { id: 'positions', label: '当前持仓', badge: displayPositions.length },
               { id: 'orders', label: '当前挂单', badge: openOrderRows.length },
               { id: 'history', label: '历史订单', badge: cumStats.total },
             ]"
@@ -1624,7 +1639,7 @@ async function downloadTradeAnalysis(): Promise<void> {
            筛选器）读页级状态，留在本卡。 -->
       <TradesTables
         :tab="tab"
-        :positions="positions"
+        :positions="displayPositions"
         :open-order-rows="openOrderRows"
         :visible-rows="visibleRows"
         :filtered-rows="filteredRows"

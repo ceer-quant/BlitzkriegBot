@@ -1,0 +1,44 @@
+{
+  "version": 2,
+  "name": "reversion_fade_5m_maker",
+  "id": "reversion_fade_5m_maker",
+  "description": "Overreaction Mean-Reversion Fade 5m Maker: buys oversold 0.22-0.52 convexity after a >=12c 30s book flush once zero-lag spot stabilizes (5s >= +2 bps, 15s >= -3 bps).",
+  "meta": {
+    "description": "Overreaction Mean-Reversion Fade 5m Maker: buys oversold 0.22-0.52 convexity after a >=12c 30s book flush once zero-lag spot stabilizes (5s >= +2 bps, 15s >= -3 bps).",
+    "holds_to_settlement": true,
+    "entry_maker": false,
+    "once_per_round": false,
+    "thesis_death": false
+  },
+  "nodes": [
+    {
+      "id": "c_tl_min",
+      "type": "condition",
+      "params": { "field": "tick.time_left_sec", "op": ">=", "value": 55 }
+    },
+    {
+      "id": "c_tl_max",
+      "type": "condition",
+      "params": { "field": "tick.time_left_sec", "op": "<=", "value": 235 }
+    },
+    {
+      "id": "c_px_min",
+      "type": "condition",
+      "params": { "field": "tick.price", "op": ">=", "value": 0.22 }
+    },
+    {
+      "id": "c_px_max",
+      "type": "condition",
+      "params": { "field": "tick.price", "op": "<=", "value": 0.52 }
+    },
+    { "id": "gate_and", "type": "logic_and", "params": {} },
+    { "id": "act_buy", "type": "action_buy", "params": { "budget_ratio": 0.05 } }
+  ],
+  "edges": [
+    { "from": "c_tl_min", "to": "gate_and", "when": true },
+    { "from": "c_tl_max", "to": "gate_and", "when": true },
+    { "from": "c_px_min", "to": "gate_and", "when": true },
+    { "from": "c_px_max", "to": "gate_and", "when": true },
+    { "from": "gate_and", "to": "act_buy", "when": true }
+  ]
+}

@@ -674,8 +674,10 @@ impl SpotPanicGuard {
         self.eligible_pool_for_regime()
     }
 
-    /// Canonical 16-strategy asset-agnostic pool routed by regime:
-    /// - 12 canonical 5m Makers (4 Calm / 4 Elevated / 4 Panic)
+    /// Canonical asset-agnostic strategy pool routed by regime:
+    /// - 11 canonical 5m tail-harvesting Makers (4 Calm / 4 Elevated / 3 Panic)
+    /// - 3 orthogonal mid-round alpha strategies (`reversion_fade_5m_maker`,
+    ///   `obi_pressure_5m_maker`, `twap_disloc_5m_taker`)
     /// - 1 long-gamma fast-vs-TWAP dislocation maker (`fv_dislocation_5m_maker`)
     /// - 3 canonical directionless pair-discount merge collectors (`pair_*_5m_maker`)
     pub fn eligible_pool_for_regime(&self) -> Vec<&'static str> {
@@ -687,6 +689,10 @@ impl SpotPanicGuard {
                 "calm_snr_5m_maker",
                 "calm_drift_5m_maker",
                 "fv_dislocation_5m_maker",
+                // 3 orthogonal mid-round alpha strategies
+                "reversion_fade_5m_maker",
+                "obi_pressure_5m_maker",
+                "twap_disloc_5m_taker",
                 // 3 canonical Pair-Discount merge collectors
                 "pair_tight_5m_maker",
                 "pair_mid_5m_maker",
@@ -699,6 +705,10 @@ impl SpotPanicGuard {
                 "elevated_agree_5m_maker",
                 "elevated_snr_5m_maker",
                 "fv_dislocation_5m_maker",
+                // 3 orthogonal mid-round alpha strategies
+                "reversion_fade_5m_maker",
+                "obi_pressure_5m_maker",
+                "twap_disloc_5m_taker",
                 // 3 canonical Pair-Discount merge collectors
                 "pair_tight_5m_maker",
                 "pair_mid_5m_maker",
@@ -719,7 +729,7 @@ impl SpotPanicGuard {
         }
     }
 
-    /// Full universe of 17 canonical strategies managed by automatic regime routing.
+    /// Full universe of canonical strategies managed by automatic regime routing.
     pub fn managed_strategies(&self) -> &'static [&'static str] {
         &[
             // 4 canonical Calm makers
@@ -736,6 +746,10 @@ impl SpotPanicGuard {
             "panic_crush_5m_maker",
             "panic_dual_5m_maker",
             "panic_mom_5m_maker",
+            // 3 orthogonal mid-round alpha strategies
+            "reversion_fade_5m_maker",
+            "obi_pressure_5m_maker",
+            "twap_disloc_5m_taker",
             // 1 long-gamma fast-vs-TWAP dislocation maker
             "fv_dislocation_5m_maker",
             // 1 deep-water passive market maker
