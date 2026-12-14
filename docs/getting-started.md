@@ -28,7 +28,33 @@ outline: [2, 3]
 
 约定：提示块使用 VitePress 的 `tip` / `warning` / `info` / `danger`；第一次出现的术语尽量链到[术语表](/glossary)；研究报告、RFC 和验收矩阵在[附录](/FEATURES)之外单独收进侧栏「附录」，不进入主线。
 
-## 1. 路线 A：预编译发行包
+## 1. 闪电战机器人安装程序（默认推荐）
+
+首次安装或在新服务器上部署，推荐直接运行交互式安装程序 `scripts/install.sh`。程序会自动检测系统环境并按需安装/更新依赖，全程只需按提示输入 `y` / `n`（回车即选默认值）即可完成：
+
+```bash
+git clone https://github.com/BlitzkriegBot/BlitzkriegBot.git
+cd BlitzkriegBot
+bash scripts/install.sh
+```
+
+安装程序会自动完成以下步骤：
+
+1. **系统与环境自动准备**：检测 Linux `x86_64` / macOS Apple Silicon / WSL2，自动检查并提示安装或更新缺少的工具（`curl`、`tar`、`openssl`、`git`、Rust、Node.js 20+），并在 ≤ 4 GB 内存的 Linux VPS 上提示挂载 4 GB Swap、自动开启低内存编译参数。
+2. **选择安装方式**：
+   - **[1] 预编译发行包（推荐）**：自动拉取最新 Release 压缩包并校验 SHA256，免编译、无需 Rust / Node.js，保留已有 `data/` 与 `.env`。
+   - **[2] 源码编译安装**：自动编译 Rust 工作区与 Vue WebUI（`ui/webapp/webui`），并可选安装全局 `blitzkrieg` 命令。
+3. **交互式配置 `.env`**：
+   - 保持安全默认 `DRY_RUN=true`，自动生成 32 字节加密主密钥 `BLITZKRIEG_DB_KEY` 与面板登录凭证（支持自动随机或手动输入）。
+   - **询问是否开启 WebUI 外部访问**：选 `y` 将 `BLITZKRIEG_PANEL_ADDR` 设为 `0.0.0.0:51888`（适合云服务器远程访问，需放行安全组 51888 端口）；选 `n` 保持仅本机回环 `127.0.0.1:51888`。
+   - 按需配置网络代理（`HTTP_PROXY` / `HTTPS_PROXY`），并自动设置 `.env` 权限为 `0600`。
+4. **一键托管启动**：可选直接安装为 7×24 系统服务（`blitzkrieg service install --mode dry --replace`）或后台启动。
+
+::: tip 小提示
+安装完成后，本地访问打开 [http://127.0.0.1:51888/panel](http://127.0.0.1:51888/panel)；若开启了外部访问，则通过服务器 IP 的 `51888` 端口 `/panel` 路径登录。
+:::
+
+## 2. 可选方式 A：手动安装预编译发行包
 
 到项目 Releases 下载对应平台（Linux x86_64 / macOS aarch64）的 `tar.gz`，解压后：
 
@@ -43,7 +69,7 @@ bin/blitzkrieg run
 
 预编译包不需要安装 Node.js。
 
-## 2. 路线 B：从源码构建
+## 3. 可选方式 B：手动从源码构建
 
 需要：Rust 工具链（建议 rustc 1.80+）、Node.js（建议 20+，只为构建面板）。
 
@@ -62,7 +88,7 @@ blitzkrieg run
 :::
 
 ::: tip 低配置 VPS（≤ 4 GB 内存）编译防卡死
-1H2G / 2H2G 等小内存 VPS 优先走上方**路线 A 预编译发行包**（零编译，10 秒启动）。若必须源码构建，根 `Cargo.toml` 的 `[profile.release]` 默认开启 `lto = "fat"` + `codegen-units = 1`，链接阶段峰值内存可达 3–6 GB，极易触发 Swap 抖动卡死或 OOM。可通过 Cargo 环境变量关闭 fat-LTO 并限制并发（产物路径仍为 `target/release/`）：
+1H2G / 2H2G 等小内存 VPS 优先使用**闪电战机器人安装程序**或上方**预编译发行包**（零编译，10 秒启动）。若必须源码构建，根 `Cargo.toml` 的 `[profile.release]` 默认开启 `lto = "fat"` + `codegen-units = 1`，链接阶段峰值内存可达 3–6 GB，极易触发 Swap 抖动卡死或 OOM。可通过 Cargo 环境变量关闭 fat-LTO 并限制并发（产物路径仍为 `target/release/`）：
 
 ```bash
 CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 CARGO_BUILD_JOBS=1 \
@@ -81,7 +107,7 @@ CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 CARGO_BUILD
 
 启动参数与 `.env` 的优先级是 **CLI flag > `BK_*` / `HFT_*` 环境变量 > 编译默认值**；launcher 自读当前目录的 `.env`，但进程环境里已有的值永远赢。完整命令面见[常用命令与脚本](/cli-reference)。
 
-## 3. 登录之后先做什么
+## 4. 登录之后先做什么
 
 1. 在总览页确认模式是 dry，版本是当前构建。
 2. 在设置里创建或选择账户，绑定场地（venue），核对风控限额。
@@ -90,7 +116,7 @@ CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 CARGO_BUILD
 
 更细的面板说明见 [面板与 API](/panel-and-api)。
 
-## 4. 后台运行与 VPS 7×24 托管
+## 5. 后台运行与 VPS 7×24 托管
 
 - **本地/终端轻量后台**：使用 `blitzkrieg start --mode dry` 脱离终端运行，日志默认写入 `data/logs/blitzkrieg.log`（超过 10 MB 自动轮转），配合 `blitzkrieg status`、`blitzkrieg logs -f`、`blitzkrieg restart`、`blitzkrieg stop` 管理。
 - **VPS 一键系统服务**：执行 `blitzkrieg service install --mode dry --replace` 自动生成并启用系统服务（Linux 写入 `/etc/systemd/system/blitzkrieg.service` 或 `~/.config/systemd/user/blitzkrieg.service`，macOS 写入 `~/Library/LaunchAgents/com.blitzkrieg.bot.plist`），内置 `After=network-online.target`、`KillMode=control-group`、`TimeoutStopSec=15` 与 `LimitNOFILE=65535`。
@@ -98,7 +124,7 @@ CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 CARGO_BUILD
 - **代理与环境变量**：后台守护与系统服务均自动读取工作目录下的 `.env`，不会继承交互式 shell 里临时 `export` 的变量；如需代理，请将 `HTTP_PROXY` / `HTTPS_PROXY` 写入 `.env`。
 - **先做数据备份**：`blitzkrieg backup` 全量备份 `data/`（保留 4 份），`--light` 跳过 archive（保留 7 份），`--status` 检查新鲜度；自动调度见[常用命令与脚本](/cli-reference)的备份一节。
 
-## 4.5 体检与版本
+## 5.5 体检与版本
 
 ```bash
 blitzkrieg status          # 栈是否活着、什么模式
@@ -114,7 +140,7 @@ blitzkrieg net-check       # 只读探测各条网络路径
 - 评估仓库 `user_layer/strategies_lua/` 下的 64 套 5m 策略时，请务必使用官方 **Stone 回测引擎（`blitzkrieg-core --backtest`）** 与真实 **5 分钟（`300s`）** 盘口归档，不要在缺少 Rust/内核环境的情况下拿过期 15m 测试夹具或手写脚本替代内核回测。详见 [西蒙斯策略挖掘引擎与 64 策略池](/strategy-miner)。
 :::
 
-## 5. Windows（仅 WSL2）
+## 6. Windows（仅 WSL2）
 
 本项目不提供原生 Windows 运行时，依赖 Unix 域套接字。请在 WSL2 的 Linux 文件系统里构建（不要放在 `/mnt/c/...`）。Windows 浏览器可直接打开 `http://127.0.0.1:51888/panel`。注意：最后一个 WSL 进程退出后，大约 8 秒会杀掉仍在 WSL 里跑的机器人，长跑时请保持发行版会话或改用任务计划拉起。
 
