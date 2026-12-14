@@ -220,7 +220,16 @@ impl SpotPanicGuard {
                 .collect(),
             MarketPattern::Divergence => pool
                 .into_iter()
-                .filter(|&s| !matches!(s, "elevated_agree_5m_maker" | "late_drift_5m_maker"))
+                .filter(|&s| {
+                    !matches!(
+                        s,
+                        "elevated_agree_5m_maker"
+                            | "late_drift_5m_maker"
+                            | "steady_consensus_5m_maker"
+                            | "calm_favorite_5m_maker"
+                            | "steady_anchor_5m_maker"
+                    )
+                })
                 .collect(),
             MarketPattern::ThinBookStress => pool
                 .into_iter()

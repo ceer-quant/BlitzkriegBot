@@ -576,3 +576,247 @@ fn late_drift_fires_on_calm_steady_drift_in_window_and_honors_thesis_death() {
         "abrupt reversal must trigger thesis_death_exit: {exits:?}"
     );
 }
+
+#[test]
+fn steady_consensus_fires_on_cross_asset_agreement_under_065_and_honors_thesis_death() {
+    let mut a = load_adapter("steady_consensus_5m_maker");
+    let exp = BASE_MS + 300_000;
+    let markets = all_four_markets(exp);
+    a.on_round(SLOT, 160, BASE_MS + 140_000);
+
+    let mut books = HashMap::new();
+    for m in &markets {
+        books.insert(
+            m.up_token_id.clone(),
+            make_book(
+                &m.up_token_id,
+                dec!(0.59),
+                dec!(0.60),
+                dec!(350),
+                dec!(250),
+                BASE_MS + 140_000,
+            ),
+        );
+        books.insert(
+            m.down_token_id.clone(),
+            make_book(
+                &m.down_token_id,
+                dec!(0.39),
+                dec!(0.40),
+                dec!(250),
+                dec!(350),
+                BASE_MS + 140_000,
+            ),
+        );
+    }
+
+    // 4-coin calm, steady upward consensus (+10 bps over 40s, 30s range <= 10 bps).
+    let mut fired = Vec::new();
+    for step in 0..=8 {
+        let ts = BASE_MS + 140_000 + step * 5_000;
+        let k = Decimal::from(step);
+        a.on_spot("BTC:RAW", dec!(60000) + k * dec!(7.5), ts);
+        a.on_spot("ETH:RAW", dec!(3000) + k * dec!(0.375), ts);
+        a.on_spot("SOL:RAW", dec!(150) + k * dec!(0.01875), ts);
+        a.on_spot("XRP:RAW", dec!(2.0) + k * dec!(0.00025), ts);
+        feed_books(&mut a, &books, ts);
+        let fresh = |t: &str| books.get(t).cloned();
+        let tl = 160 - step * 5;
+        for c in a.find_candidates(&StrategyCtx::new(&markets, SLOT, tl, ts, &fresh)) {
+            assert!(
+                c.price <= dec!(0.65),
+                "steady_consensus must stay <= 0.65 cap, got {}",
+                c.price
+            );
+            fired.push(c.token_id);
+        }
+    }
+    assert!(
+        fired.contains(&"tok-btc-up".to_string()) && fired.contains(&"tok-eth-up".to_string()),
+        "expected cross-asset consensus UP entries, got: {fired:?}"
+    );
+
+    let held = vec![HeldPosition {
+        strategy: "steady_consensus_5m_maker".into(),
+        account_id: default_account_id().to_string(),
+        condition_id: "cond-btc".into(),
+        token_id: "tok-btc-up".into(),
+        direction: "up".into(),
+        shares: "10".into(),
+        entry_price: "0.59".into(),
+        round_slot: SLOT,
+    }];
+    let ts_rev = BASE_MS + 185_000;
+    a.on_spot("BTC:RAW", dec!(59990), ts_rev);
+    let fresh = |t: &str| books.get(t).cloned();
+    let _ = a.find_candidates(
+        &StrategyCtx::new(&markets, SLOT, 115, ts_rev, &fresh).with_positions(&held),
+    );
+    let exits = a.take_exit_intents();
+    assert!(
+        exits
+            .iter()
+            .any(|e| e.reason == "thesis_death_exit" && e.token_id == "tok-btc-up"),
+        "sharp reversal must trigger thesis_death_exit: {exits:?}"
+    );
+}
+
+#[test]
+fn calm_favorite_fires_in_late_mid_window_under_065_and_honors_thesis_death() {
+    let mut a = load_adapter("calm_favorite_5m_maker");
+    let exp = BASE_MS + 300_000;
+    let markets = vec![make_market("ETH", exp)];
+    a.on_round(SLOT, 160, BASE_MS + 140_000);
+
+    let mut books = HashMap::new();
+    books.insert(
+        "tok-eth-up".to_string(),
+        make_book(
+            "tok-eth-up",
+            dec!(0.61),
+            dec!(0.62),
+            dec!(400),
+            dec!(250),
+            BASE_MS + 140_000,
+        ),
+    );
+    books.insert(
+        "tok-eth-down".to_string(),
+        make_book(
+            "tok-eth-down",
+            dec!(0.38),
+            dec!(0.39),
+            dec!(250),
+            dec!(400),
+            BASE_MS + 140_000,
+        ),
+    );
+
+    let mut fired = Vec::new();
+    for step in 0..=10 {
+        let ts = BASE_MS + 140_000 + step * 5_000;
+        let px = dec!(3000) + Decimal::from(step) * dec!(0.30);
+        a.on_spot("ETH:RAW", px, ts);
+        feed_books(&mut a, &books, ts);
+        let fresh = |t: &str| books.get(t).cloned();
+        let tl = 160 - step * 5;
+        let cands = a.find_candidates(&StrategyCtx::new(&markets, SLOT, tl, ts, &fresh));
+        if tl > 120 {
+            assert!(
+                cands.is_empty(),
+                "calm_favorite must wait until <= 120s window (tl={tl})"
+            );
+        } else {
+            for c in cands {
+                assert!(c.price <= dec!(0.65));
+                fired.push(c.token_id);
+            }
+        }
+    }
+    assert_eq!(
+        fired,
+        vec!["tok-eth-up".to_string()],
+        "expected single calm_favorite ETH UP entry in 35..120s window"
+    );
+
+    let held = vec![HeldPosition {
+        strategy: "calm_favorite_5m_maker".into(),
+        account_id: default_account_id().to_string(),
+        condition_id: "cond-eth".into(),
+        token_id: "tok-eth-up".into(),
+        direction: "up".into(),
+        shares: "10".into(),
+        entry_price: "0.61".into(),
+        round_slot: SLOT,
+    }];
+    let ts_rev = BASE_MS + 195_000;
+    a.on_spot("ETH:RAW", dec!(3000.0), ts_rev);
+    let fresh = |t: &str| books.get(t).cloned();
+    let _ = a.find_candidates(
+        &StrategyCtx::new(&markets, SLOT, 105, ts_rev, &fresh).with_positions(&held),
+    );
+    let exits = a.take_exit_intents();
+    assert!(
+        exits
+            .iter()
+            .any(|e| e.reason == "thesis_death_exit" && e.token_id == "tok-eth-up"),
+        "calm drift break must trigger thesis_death_exit: {exits:?}"
+    );
+}
+
+#[test]
+fn steady_anchor_fires_on_btc_anchored_alignment_under_064_and_honors_thesis_death() {
+    let mut a = load_adapter("steady_anchor_5m_maker");
+    let exp = BASE_MS + 300_000;
+    let markets = vec![make_market("BTC", exp), make_market("SOL", exp)];
+    a.on_round(SLOT, 175, BASE_MS + 125_000);
+
+    let mut books = HashMap::new();
+    for m in &markets {
+        books.insert(
+            m.up_token_id.clone(),
+            make_book(
+                &m.up_token_id,
+                dec!(0.57),
+                dec!(0.58),
+                dec!(320),
+                dec!(300),
+                BASE_MS + 125_000,
+            ),
+        );
+        books.insert(
+            m.down_token_id.clone(),
+            make_book(
+                &m.down_token_id,
+                dec!(0.41),
+                dec!(0.42),
+                dec!(300),
+                dec!(320),
+                BASE_MS + 125_000,
+            ),
+        );
+    }
+
+    let mut fired = Vec::new();
+    for step in 0..=8 {
+        let ts = BASE_MS + 125_000 + step * 5_000;
+        let k = Decimal::from(step);
+        a.on_spot("BTC:RAW", dec!(60000) + k * dec!(8), ts);
+        a.on_spot("SOL:RAW", dec!(150) + k * dec!(0.02), ts);
+        feed_books(&mut a, &books, ts);
+        let fresh = |t: &str| books.get(t).cloned();
+        let tl = 175 - step * 5;
+        for c in a.find_candidates(&StrategyCtx::new(&markets, SLOT, tl, ts, &fresh)) {
+            assert!(c.price <= dec!(0.64));
+            fired.push(c.token_id);
+        }
+    }
+    assert!(
+        fired.contains(&"tok-btc-up".to_string()) && fired.contains(&"tok-sol-up".to_string()),
+        "expected BTC and aligned SOL UP entries, got: {fired:?}"
+    );
+
+    let held = vec![HeldPosition {
+        strategy: "steady_anchor_5m_maker".into(),
+        account_id: default_account_id().to_string(),
+        condition_id: "cond-sol".into(),
+        token_id: "tok-sol-up".into(),
+        direction: "up".into(),
+        shares: "10".into(),
+        entry_price: "0.57".into(),
+        round_slot: SLOT,
+    }];
+    let ts_rev = BASE_MS + 170_000;
+    a.on_spot("BTC:RAW", dec!(59990), ts_rev);
+    let fresh = |t: &str| books.get(t).cloned();
+    let _ = a.find_candidates(
+        &StrategyCtx::new(&markets, SLOT, 130, ts_rev, &fresh).with_positions(&held),
+    );
+    let exits = a.take_exit_intents();
+    assert!(
+        exits
+            .iter()
+            .any(|e| e.reason == "thesis_death_exit" && e.token_id == "tok-sol-up"),
+        "BTC anchor reversal must trigger thesis_death_exit on SOL UP: {exits:?}"
+    );
+}

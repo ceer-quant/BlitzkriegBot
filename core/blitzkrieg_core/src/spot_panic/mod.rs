@@ -695,13 +695,16 @@ impl SpotPanicGuard {
 
     /// Canonical asset-agnostic strategy pool routed by regime:
     /// - 9 canonical 5m high-vol Makers (4 Elevated / 5 Panic)
-    /// - 11 orthogonal pattern-specific alpha strategies covering Balanced,
-    ///   Trending, ChopWhipsaw, VolSqueeze, Divergence, and ThinBookStress
+    /// - 14 orthogonal pattern-specific alpha & steady high-WR strategies covering
+    ///   Balanced, Trending, ChopWhipsaw, VolSqueeze, Divergence, and ThinBookStress
     /// - 3 canonical directionless pair-discount merge collectors (`pair_*_5m_maker`)
     pub fn eligible_pool_for_regime(&self) -> Vec<&'static str> {
         match self.level() {
             SpotPanicLevel::Normal => vec![
-                // 11 orthogonal pattern-specific alpha strategies
+                // 14 orthogonal pattern-specific alpha & steady high-WR strategies
+                "steady_consensus_5m_maker",
+                "calm_favorite_5m_maker",
+                "steady_anchor_5m_maker",
                 "trend_pullback_5m_maker",
                 "late_drift_5m_maker",
                 "reversion_fade_5m_maker",
@@ -724,7 +727,10 @@ impl SpotPanicGuard {
                 "elevated_mom_5m_maker",
                 "elevated_agree_5m_maker",
                 "elevated_snr_5m_maker",
-                // 11 orthogonal pattern-specific alpha strategies
+                // 14 orthogonal pattern-specific alpha & steady high-WR strategies
+                "steady_consensus_5m_maker",
+                "calm_favorite_5m_maker",
+                "steady_anchor_5m_maker",
                 "trend_pullback_5m_maker",
                 "late_drift_5m_maker",
                 "reversion_fade_5m_maker",
@@ -772,7 +778,10 @@ impl SpotPanicGuard {
             "panic_mom_5m_maker",
             "panic_rebound_5m_maker",
             "panic_lockin_5m_maker",
-            // 11 orthogonal pattern-specific alpha strategies
+            // 14 orthogonal pattern-specific alpha & steady high-WR strategies
+            "steady_consensus_5m_maker",
+            "calm_favorite_5m_maker",
+            "steady_anchor_5m_maker",
             "trend_pullback_5m_maker",
             "late_drift_5m_maker",
             "reversion_fade_5m_maker",
