@@ -36,10 +36,11 @@ pub struct ExitConfig {
     /// ride to 0%-fee `$1.00`/`$0.00` settlement without mid-round whipsaw).
     /// Operators can still opt in hot via `risk.setExit`.
     pub holder_stop_pct: Decimal,
-    /// Unrealized profit percentage that arms breakeven protection for
-    /// hold-to-settlement / simple-exit positions (`0` disables; default `0`).
-    /// When explicitly set > 0, once `high_pnl_pct >= holder_breakeven_trigger_pct`,
-    /// if the wick-guarded stop reference drops back to or below `entry_price`,
+    /// Unrealized profit percentage that arms profit-lock protection for
+    /// hold-to-settlement / simple-exit positions (`0` disables; default `30`).
+    /// When set > 0, once `high_pnl_pct >= holder_breakeven_trigger_pct` and
+    /// `time_left_sec > HOLDER_BREAKEVEN_MIN_TIME_LEFT_SEC`, if the wick-guarded
+    /// stop reference drops back to or below the `+5%` profit-lock floor,
     /// exit immediately as a taker (`ExitReason::BreakevenLock`).
     pub holder_breakeven_trigger_pct: Decimal,
     pub simple_exit_enabled: bool,
@@ -161,6 +162,18 @@ pub(super) const BOOK_TRUST_SEC: i64 = QUOTE_TRUST_SEC * 2;
 /// `holder_stop_pct` or opt into any conditional guard hot via `risk.setExit`.
 pub const HOLDS_STOP_PCT: Decimal = dec!(60);
 
+/// Default unrealized profit (%) that arms hold-to-settlement profit-lock
+/// protection (`30%`).
+pub const DEFAULT_HOLDER_BREAKEVEN_TRIGGER_PCT: Decimal = dec!(30);
+
+/// Profit-lock floor (%) above entry once `holder_breakeven_trigger_pct` is
+/// armed (`+5%`), covering exit fee and spread so locked winners close positive.
+pub const HOLDER_BREAKEVEN_LOCK_FLOOR_PCT: Decimal = dec!(5);
+
+/// Minimum remaining round time (seconds) required for hold-to-settlement
+/// profit-lock to fire (`30s`), protecting near-expiry 0%-fee settlement.
+pub const HOLDER_BREAKEVEN_MIN_TIME_LEFT_SEC: i64 = 30;
+
 impl ExitConfig {
     /// The config-in-force for a position whose strategy declared
     /// hold-to-settlement: pure settlement-first (`0%` default stop, `0%`
@@ -229,7 +242,7 @@ impl Default for ExitConfig {
             // Hold-to-settlement pure settlement defaults (`0%` stop, `0%` breakeven lock);
             // operators can still set non-zero values hot via `risk.setExit`.
             holder_stop_pct: HOLDS_STOP_PCT,
-            holder_breakeven_trigger_pct: Decimal::ZERO,
+            holder_breakeven_trigger_pct: DEFAULT_HOLDER_BREAKEVEN_TRIGGER_PCT,
             // Full exit ladder by default so tight stop, ratchet floor, and
             // maker time-exit are active out of the box.
             simple_exit_enabled: false,

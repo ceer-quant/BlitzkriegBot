@@ -395,6 +395,84 @@ fn high_vol_entry_price_cap_blocks_above_092_in_elevated_and_panic_only() {
 }
 
 #[test]
+fn smart_route_entry_price_cap_blocks_above_065_and_exempts_pair_mm_hc() {
+    let g = SpotPanicGuard::default();
+
+    // Directional Smart-Routed strategies: <= 0.65 allowed, > 0.65 blocked.
+    assert!(
+        g.blocks_smart_route_entry_price(dec!(0.65), "reversion_fade_5m_maker")
+            .is_none()
+    );
+    assert!(
+        g.blocks_smart_route_entry_price(dec!(0.66), "reversion_fade_5m_maker")
+            .as_deref()
+            .is_some_and(|m| m.contains("smart_route_entry_price_cap"))
+    );
+    assert!(
+        g.blocks_smart_route_entry_price(dec!(0.72), "btc_lead_lag_5m_taker")
+            .is_some()
+    );
+    assert!(
+        g.blocks_smart_route_entry_price(dec!(0.70), "mined_alpha_v1")
+            .is_some()
+    );
+
+    // Exempt: pair collectors, passive MM, atomic_batch, non-smart-routed legacy strategies.
+    assert!(
+        g.blocks_smart_route_entry_price(dec!(0.92), "pair_mid_5m_maker")
+            .is_none()
+    );
+    assert!(
+        g.blocks_smart_route_entry_price(dec!(0.92), "passive_market_maker")
+            .is_none()
+    );
+    assert!(
+        g.blocks_smart_route_entry_price(dec!(0.92), "slow_mm")
+            .is_none()
+    );
+    assert!(
+        g.blocks_smart_route_entry_price(dec!(0.92), "atomic_batch")
+            .is_none()
+    );
+    assert!(
+        g.blocks_smart_route_entry_price(dec!(0.92), "late_favorite")
+            .is_none()
+    );
+
+    // Exempt in strict High-Conviction mode.
+    let g_hc = SpotPanicGuard::new(SpotPanicConfig::strict_high_conviction());
+    assert!(
+        g_hc.blocks_smart_route_entry_price(dec!(0.92), "late_drift_5m_maker")
+            .is_none()
+    );
+
+    // Env override: 0 disables, custom value overrides.
+    let g_off = SpotPanicGuard::from_env_lookup(|k| match k {
+        "BK_SMART_ROUTE_MAX_ENTRY_PX" => Some("0".into()),
+        _ => None,
+    });
+    assert!(
+        g_off
+            .blocks_smart_route_entry_price(dec!(0.85), "reversion_fade_5m_maker")
+            .is_none()
+    );
+    let g_custom = SpotPanicGuard::from_env_lookup(|k| match k {
+        "BK_SMART_ROUTE_MAX_ENTRY_PX" => Some("0.70".into()),
+        _ => None,
+    });
+    assert!(
+        g_custom
+            .blocks_smart_route_entry_price(dec!(0.70), "reversion_fade_5m_maker")
+            .is_none()
+    );
+    assert!(
+        g_custom
+            .blocks_smart_route_entry_price(dec!(0.71), "reversion_fade_5m_maker")
+            .is_some()
+    );
+}
+
+#[test]
 fn early_entry_light_sizing_scales_only_above_120s() {
     let g = SpotPanicGuard::default();
     let maker = "late_drift_5m_maker";

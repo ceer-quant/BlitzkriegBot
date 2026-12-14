@@ -865,6 +865,11 @@ fn high_vol_entry_price_cap_blocks_over_092_buy_in_elevated_regime() {
         dry_seed_balance: dec!(1000),
         ..Default::default()
     });
+    c.spot_panic_guard =
+        crate::spot_panic::SpotPanicGuard::new(crate::spot_panic::SpotPanicConfig {
+            smart_route_max_entry_px: Decimal::ZERO,
+            ..Default::default()
+        });
     c.set_balance(dec!(1000));
     let t0 = 1_700_000_000_000i64;
 
@@ -1884,15 +1889,15 @@ fn strict_ev_admission_small_bankroll_floor_and_account_isolated_bulkhead() {
     );
     c.book_snapshot(
         "tok-strict-ev",
-        vec![(dec!(0.84), dec!(100))],
-        vec![(dec!(0.86), dec!(100))],
+        vec![(dec!(0.59), dec!(100))],
+        vec![(dec!(0.61), dec!(100))],
         t_now,
     );
 
-    // 1. Extreme wrong-side EV guardrail rejects buying UP @ 0.85 when spot is
+    // 1. Extreme wrong-side EV guardrail rejects buying UP @ 0.60 when spot is
     // well below strike (fair_prob < 0.50 and eff_px - fair_prob > 0.35).
     let mut neg_ev_req =
-        fault_order_on("tok-strict-ev", "BTC", "up", dec!(0.85), dec!(5), "k-negev");
+        fault_order_on("tok-strict-ev", "BTC", "up", dec!(0.60), dec!(5), "k-negev");
     neg_ev_req.mode = FillPolicy::Maker;
     neg_ev_req.round_slot = slot;
     neg_ev_req.strategy = "late_drift_5m_maker".into();

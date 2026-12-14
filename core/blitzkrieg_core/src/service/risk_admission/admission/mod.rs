@@ -1188,6 +1188,13 @@ impl Core {
                 {
                     return Err(CoreError::new(CoreErrorCode::RiskRejected, reason));
                 }
+                if !is_pair_or_arb
+                    && let Some(reason) = self
+                        .spot_panic_guard
+                        .blocks_smart_route_entry_price(req.price, &req.strategy)
+                {
+                    return Err(CoreError::new(CoreErrorCode::RiskRejected, reason));
+                }
                 if !is_pair_or_arb {
                     let book = self.books.get(&req.token_id);
                     let live_bid = book.and_then(|b| b.best_bid());
