@@ -257,6 +257,14 @@ impl ToolPlugin for StrategyMinerToolPlugin {
                             min_t_stat: p.get("minTStat").and_then(Value::as_f64).unwrap_or(1.96),
                             fdr_q: p.get("fdrQ").and_then(Value::as_f64).unwrap_or(0.05),
                             min_dsr: p.get("minDsr").and_then(Value::as_f64).unwrap_or(0.95),
+                            max_oos_corr: p
+                                .get("maxOosCorr")
+                                .and_then(Value::as_f64)
+                                .unwrap_or(0.75),
+                            max_condition_overlap: p
+                                .get("maxConditionOverlap")
+                                .and_then(Value::as_f64)
+                                .unwrap_or(0.85),
                         },
                         auto_enable_in_kernel: p
                             .get("autoEnable")
