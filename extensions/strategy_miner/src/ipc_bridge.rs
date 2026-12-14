@@ -24,6 +24,8 @@ pub struct LiveKernelTelemetry {
 pub struct RegistrationOutcome {
     pub packages_reloaded: bool,
     pub enabled_strategies: Vec<String>,
+    #[serde(default)]
+    pub retired_skipped: Vec<String>,
     pub shadow_evolution_activated: bool,
     pub notes: Vec<String>,
 }
@@ -130,7 +132,8 @@ impl KernelIpcClient {
         out.notes
             .push("Reloaded Lua strategy packages via strategy.packages.reload".to_string());
 
-        // 2. Opt-in auto-enable for Smart Trading / live dispatch
+        // 2. Opt-in auto-enable for Smart Trading / live dispatch (enters Probation on core;
+        // strategies retired in the lifecycle graveyard are skipped fail-closed).
         if auto_enable {
             for name in winners {
                 match self
@@ -138,7 +141,13 @@ impl KernelIpcClient {
                     .await
                 {
                     Ok(_) => out.enabled_strategies.push(name.clone()),
-                    Err(e) => out.notes.push(format!("enable {name} skipped: {e}")),
+                    Err(e) => {
+                        let msg = e.to_string();
+                        if msg.contains("lifecycle_strategy_retired") {
+                            out.retired_skipped.push(name.clone());
+                        }
+                        out.notes.push(format!("enable {name} skipped: {msg}"));
+                    }
                 }
             }
         }
