@@ -2803,10 +2803,10 @@ mod startup_warmup_tests {
         )
         .expect("btc up fill");
 
-        // 1. Non-maker directional strategy (e.g., mined taker impulse) stacking BTC UP
-        // on cold start (empty strategy_corr_pairs, auto_route on): 1/sqrt(2) ~= 0.7071.
+        // 1. Non-maker directional taker strategy stacking BTC UP on cold start
+        // (empty strategy_corr_pairs, auto_route on): 1/sqrt(2) ~= 0.7071.
         let mut taker_btc_up = OrderRequest {
-            strategy: "mined_btc_impulse_taker".into(),
+            strategy: "btc_impulse_taker".into(),
             asset: "BTC".into(),
             direction: "up".into(),
             token_id: "tok-btc-up".into(),
@@ -2821,7 +2821,7 @@ mod startup_warmup_tests {
         };
         assert!(core.apply_tiered_quant_sizing(
             &mut taker_btc_up,
-            "mined_btc_impulse_taker",
+            "btc_impulse_taker",
             100,
             true,
             now_ms
@@ -2834,7 +2834,7 @@ mod startup_warmup_tests {
 
         // 2. Non-maker directional strategy entering ETH UP alongside BTC UP: 1/sqrt(1.75) ~= 0.7559.
         let mut taker_eth_up = OrderRequest {
-            strategy: "mined_eth_impulse_taker".into(),
+            strategy: "eth_impulse_taker".into(),
             asset: "ETH".into(),
             direction: "up".into(),
             token_id: "tok-eth-up".into(),
@@ -2849,7 +2849,7 @@ mod startup_warmup_tests {
         };
         assert!(core.apply_tiered_quant_sizing(
             &mut taker_eth_up,
-            "mined_eth_impulse_taker",
+            "eth_impulse_taker",
             100,
             true,
             now_ms
@@ -2860,16 +2860,42 @@ mod startup_warmup_tests {
             taker_eth_up.size
         );
 
-        // 3. Expired prior-round position on a correlated peer must NOT discount next round.
+        // 3. Unpromoted mined_* directional strategy stacks BOTH the 0.7071x
+        // same-asset discount AND the 0.25x fail-closed Probation scale (~3.53).
+        let mut mined_btc_up = OrderRequest {
+            strategy: "mined_btc_impulse_taker".into(),
+            asset: "BTC".into(),
+            direction: "up".into(),
+            token_id: "tok-btc-up".into(),
+            condition_id: "cond-btc".into(),
+            side: Side::Buy,
+            price: dec!(0.52),
+            size: dec!(20),
+            mode: FillPolicy::Taker,
+            internal_key: "strat-mined-btc-up".into(),
+            round_slot: active_slot,
+            account_id: default_account_id(),
+        };
+        assert!(core.apply_tiered_quant_sizing(
+            &mut mined_btc_up,
+            "mined_btc_impulse_taker",
+            100,
+            true,
+            now_ms
+        ));
+        assert!(
+            mined_btc_up.size > dec!(3.5) && mined_btc_up.size < dec!(3.6),
+            "expected ~0.7071x * 0.25x combined correlation + probation discount for mined_* strategy, got {}",
+            mined_btc_up.size
+        );
+
+        // 4. Expired prior-round position on a correlated peer must NOT discount next round.
         core.strategy_corr_pairs.insert(
-            crate::attribution::canonical_strategy_pair(
-                "late_drift_5m_maker",
-                "mined_sol_impulse_taker",
-            ),
+            crate::attribution::canonical_strategy_pair("late_drift_5m_maker", "sol_impulse_taker"),
             0.95,
         );
         let mut next_round_sol = OrderRequest {
-            strategy: "mined_sol_impulse_taker".into(),
+            strategy: "sol_impulse_taker".into(),
             asset: "SOL".into(),
             direction: "up".into(),
             token_id: "tok-sol-up".into(),
@@ -2886,7 +2912,7 @@ mod startup_warmup_tests {
         let after_expiry_ms = (active_slot + 301) * 1_000;
         assert!(core.apply_tiered_quant_sizing(
             &mut next_round_sol,
-            "mined_sol_impulse_taker",
+            "sol_impulse_taker",
             250,
             true,
             after_expiry_ms
