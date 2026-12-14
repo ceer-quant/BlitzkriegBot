@@ -29,16 +29,66 @@ description: 独立交易者的 TradingOS —— Market-Agnostic Core、Risk-Fir
   </div>
 </section>
 
+<section class="bb-sec" id="v046-highlights">
+  <p class="bb-eyebrow">New in v0.4.6 · 旗舰实盘升级</p>
+  <h2 class="bb-h2">v0.4.6 核心卖点 · 为真实盘口与低配 VPS 锻造</h2>
+  <p class="bb-lede">178 个 PR、523 次提交。从「智能合成对冲止损」到「6 大微观市场形态」、从「2H2G 高性能内核 + 链上自动 Redeem/Merge」到「做市控制面与西蒙斯自愈闭环」，每一刀都直指实盘真实摩擦与回撤根因。</p>
+  <div class="bb-bento">
+    <article class="bb-bento-card bb-bento-hero-stat is-accent bb-span-5">
+      <span class="bb-bento-kicker">Smart Synthetic Hedge-Exit</span>
+      <div class="bb-bento-metric">对冲止损</div>
+      <h3>智能合成对冲止损 + 自动 Merge</h3>
+      <p>急跌时不再砸穿薄买盘：实时对比直接卖出与买入对侧锁定 <code>$1.00</code> 结算，择优自动合成对冲并触发链上 Merge 释放保证金；叠加 <code>+30% / +5%</code> 盈利锁死与 <code>0.65</code> 入场封顶。</p>
+    </article>
+    <article class="bb-bento-card bb-bento-feature bb-span-7">
+      <div class="bb-bento-head">
+        <div>
+          <span class="bb-bento-kicker">6 Microstructure Patterns · 24 Orthogonal Strategies</span>
+          <h3>6 大微观市场形态与被动 Maker / 500ms 动量缓冲</h3>
+        </div>
+        <a class="bb-bento-link" href="./regime-detector">形态与路由 →</a>
+      </div>
+      <p>在宏观 4 态下叠加 <code>Balanced / Trending / ChopWhipsaw / VolSqueeze / Divergence / ThinBookStress</code> 实时微观识别，防御形态 0 延迟抢占切换；策略池精炼为 24 套正交策略，12 套核心 Maker 策略接入被动重定价与 500ms 动量缓冲，大幅削减吃单手续费。</p>
+      <div class="bb-bento-chips">
+        <span>6 大微观形态</span>
+        <span>24 正交策略池</span>
+        <span>被动重定价 + 500ms 缓冲</span>
+      </div>
+    </article>
+    <article class="bb-bento-card bb-bento-feature bb-span-7">
+      <div class="bb-bento-head">
+        <div>
+          <span class="bb-bento-kicker">2H2G Kernel Refactor &amp; On-Chain Automation</span>
+          <h3>2H2G 高性能内核重构 &amp; Gnosis Safe 链上自动 Redeem/Merge</h3>
+        </div>
+        <a class="bb-bento-link" href="./release-notes-v0.4.6">0.4.6 发布说明 →</a>
+      </div>
+      <p>热路径卸载、异步 Intent 落盘、盘口合并与 40ms 撤单快速通道，让 2 核 2G 低配 VPS 也能稳跑实盘；Polymarket 原子批量/全撤单与 1-of-1 Gnosis Safe 串行 Nonce 无人值守自动 Redeem/Merge 全面就绪。</p>
+      <div class="bb-bento-chips">
+        <span>2H2G 低配稳跑</span>
+        <span>40ms 撤单快通道</span>
+        <span>Gnosis Safe 自动 Redeem/Merge</span>
+      </div>
+    </article>
+    <article class="bb-bento-card bb-span-5">
+      <span class="bb-bento-kicker">Slow-MM &amp; Autonomous Simons</span>
+      <div class="bb-bento-metric-sm">做市 + 自愈闭环</div>
+      <h3>做市工作台、动态舱壁与 5m 自举自愈</h3>
+      <p>交付 Slow-MM 实盘控制面、动态资金舱壁与 <code>1/√N_eff</code> 相关性仓位风控；实盘滑点与无偏 5s Markout 反向校准西蒙斯挖掘与 5m 分块自举 Probation 晋升门。</p>
+    </article>
+  </div>
+</section>
+
 <section class="bb-sec" id="renaissance">
   <p class="bb-eyebrow">Trade Like Renaissance · 像文艺复兴一样交易</p>
   <h2 class="bb-h2">像文艺复兴一样交易 · 把概率优势做成全天候机器</h2>
   <p class="bb-lede">不赌单边方向、不靠情绪盯盘。BlitzkriegBot 把微观订单流、实时行情体制检测、自动策略路由与影子进化引擎合为一体，在 5m / 15m 预测市场里持续捕捉可重复的正期望（+EV）边缘。</p>
   <div class="bb-bento">
     <article class="bb-bento-card bb-bento-hero-stat is-accent bb-span-5">
-      <span class="bb-bento-kicker">Regime-Aware Auto Routing</span>
-      <div class="bb-bento-metric">4 × Regime</div>
-      <h3>行情体制识别与自动路由</h3>
-      <p>实时识别 <code>Calm / Choppy / Trending / Panic</code> 四种行情体制，自动启用适配策略并停用不适配策略，仅豁免跨所套利。</p>
+      <span class="bb-bento-kicker">Regime &amp; Pattern Auto Routing</span>
+      <div class="bb-bento-metric">4 × 6 立体体制</div>
+      <h3>宏观体制 × 微观形态双层路由</h3>
+      <p>宏观识别 <code>Normal / Elevated / Panic / Unsure</code> 四态，微观叠加 6 大盘口形态，自动启停 24 套正交策略，仅豁免跨所套利。</p>
     </article>
     <article class="bb-bento-card bb-bento-feature bb-span-7">
       <div class="bb-bento-head">
@@ -447,12 +497,12 @@ description: 独立交易者的 TradingOS —— Market-Agnostic Core、Risk-Fir
     <article class="bb-card">
       <h3>已交付</h3>
       <ul class="bb-list check">
-        <li>Core Engine</li>
-        <li>Risk Engine</li>
-        <li>Blueprint</li>
-        <li>Polymarket / Kalshi / PredictFun 接入</li>
-        <li>PolySimulator（dry 与回测）</li>
-        <li>WebUI + TUI</li>
+        <li>Core Engine（2H2G 高性能内核重构）</li>
+        <li>Risk Engine（智能合成对冲止损 + 动态资金舱壁）</li>
+        <li>Market Making Engine（Slow-MM 实盘工作台）</li>
+        <li>Blueprint &amp; 西蒙斯全自动策略挖掘闭环</li>
+        <li>Polymarket / Kalshi / PredictFun + Gnosis Safe 自动 Redeem/Merge</li>
+        <li>PolySimulator（dry 与回测） &amp; WebUI + TUI</li>
       </ul>
     </article>
     <article class="bb-card">
@@ -461,7 +511,6 @@ description: 独立交易者的 TradingOS —— Market-Agnostic Core、Risk-Fir
         <li>Binance Spot</li>
         <li>Futures</li>
         <li>Stocks</li>
-        <li>Market Making Engine</li>
         <li>Alpha Marketplace</li>
       </ul>
     </article>
@@ -475,11 +524,11 @@ description: 独立交易者的 TradingOS —— Market-Agnostic Core、Risk-Fir
   <div class="bb-cards">
     <article class="bb-card"><h3>01 快速开始</h3><p class="bb-card-lead">安装、以 dry 模式启动，并查术语。</p><p class="bb-card-foot"><a href="./getting-started">快速开始</a> · <a href="./glossary">术语表</a> · <a href="./community">社群</a></p></article>
     <article class="bb-card"><h3>02 核心架构与概念</h3><p class="bb-card-lead">内核、策略、场地插件和多账户如何共存。</p><p class="bb-card-foot"><a href="./architecture">架构与运行模型</a> · <a href="./accounts">多账户与隔离</a></p></article>
-    <article class="bb-card"><h3>03 策略与交易引擎</h3><p class="bb-card-lead">西蒙斯策略挖掘引擎、64 策略全兼容智能路由、影子进化 2.0、度量选拔层与跨所套利。</p><p class="bb-card-foot"><a href="./strategy-miner">西蒙斯策略挖掘引擎</a> · <a href="./shadow-evolution">影子进化 2.0</a> · <a href="./regime-detector">智能路由</a> · <a href="./arbitrage">跨所套利</a></p></article>
-    <article class="bb-card"><h3>04 风控、账本与资金</h3><p class="bb-card-lead">官方资金口径、live 严格现金闭合，以及风控门如何拦住下单。</p><p class="bb-card-foot"><a href="./risk-and-ledger">账本与风控</a> · <a href="./CAPACITY_AND_EQUITY">容量与权益</a></p></article>
-    <article class="bb-card"><h3>05 运维、性能与带宽</h3><p class="bb-card-lead">升级、异步落盘，以及延迟与流量优化。</p><p class="bb-card-foot"><a href="./operations">运行与升级</a> · <a href="./latency-and-bandwidth">延迟与带宽</a></p></article>
-    <article class="bb-card"><h3>06 面板与 API</h3><p class="bb-card-lead">Vue 面板入口，以及本机网关如何接到内核。</p><p class="bb-card-foot"><a href="./panel-and-api">面板与 API</a></p></article>
-    <article class="bb-card"><h3>07 更新日志与发布</h3><p class="bb-card-lead">当前版本是 0.4.5。</p><p class="bb-card-foot"><a href="./release-notes-v0.4.5">0.4.5 发布说明</a> · <a href="./changelog">更新日志</a></p></article>
+    <article class="bb-card"><h3>03 策略与交易引擎</h3><p class="bb-card-lead">西蒙斯自愈策略挖掘引擎、6 大微观形态与 24 正交策略池、影子进化 2.0、Slow-MM 做市与跨所套利。</p><p class="bb-card-foot"><a href="./strategy-miner">西蒙斯策略挖掘引擎</a> · <a href="./shadow-evolution">影子进化 2.0</a> · <a href="./regime-detector">智能路由</a> · <a href="./arbitrage">跨所套利</a></p></article>
+    <article class="bb-card"><h3>04 风控、账本与资金</h3><p class="bb-card-lead">智能合成对冲止损、动态资金舱壁、官方资金口径与 live 严格现金闭合。</p><p class="bb-card-foot"><a href="./risk-and-ledger">账本与风控</a> · <a href="./CAPACITY_AND_EQUITY">容量与权益</a></p></article>
+    <article class="bb-card"><h3>05 运维、性能与带宽</h3><p class="bb-card-lead">2H2G 高性能内核、升级、异步落盘，以及延迟与流量优化。</p><p class="bb-card-foot"><a href="./operations">运行与升级</a> · <a href="./latency-and-bandwidth">延迟与带宽</a></p></article>
+    <article class="bb-card"><h3>06 面板与 API</h3><p class="bb-card-lead">Vue 面板入口、Slow-MM 做市工作台，以及本机网关如何接到内核。</p><p class="bb-card-foot"><a href="./panel-and-api">面板与 API</a></p></article>
+    <article class="bb-card"><h3>07 更新日志与发布</h3><p class="bb-card-lead">当前版本是 0.4.6。</p><p class="bb-card-foot"><a href="./release-notes-v0.4.6">0.4.6 发布说明</a> · <a href="./changelog">更新日志</a></p></article>
   </div>
 </section>
 
