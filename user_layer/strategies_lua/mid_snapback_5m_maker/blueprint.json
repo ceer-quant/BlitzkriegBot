@@ -1,0 +1,90 @@
+{
+  "version": 2,
+  "name": "mid_snapback_5m_maker",
+  "id": "mid_snapback_5m_maker",
+  "description": "V-Snapback Inflection 5m: catches short-term spot exhaustion (20s move >= 5 bps reversing >= 2.5 bps in 5s) by crossing tight ask in 0.24-0.54 convexity zone.",
+  "meta": {
+    "description": "V-Snapback Inflection 5m: catches short-term spot exhaustion (20s move >= 5 bps reversing >= 2.5 bps in 5s) by crossing tight ask in 0.24-0.54 convexity zone.",
+    "holds_to_settlement": true,
+    "entry_maker": false,
+    "once_per_round": false,
+    "thesis_death": false
+  },
+  "nodes": [
+    {
+      "id": "c_tl_min",
+      "type": "condition",
+      "params": {
+        "field": "tick.time_left_sec",
+        "op": ">=",
+        "value": 45
+      }
+    },
+    {
+      "id": "c_tl_max",
+      "type": "condition",
+      "params": {
+        "field": "tick.time_left_sec",
+        "op": "<=",
+        "value": 245
+      }
+    },
+    {
+      "id": "c_px_min",
+      "type": "condition",
+      "params": {
+        "field": "tick.price",
+        "op": ">=",
+        "value": 0.24
+      }
+    },
+    {
+      "id": "c_px_max",
+      "type": "condition",
+      "params": {
+        "field": "tick.price",
+        "op": "<=",
+        "value": 0.54
+      }
+    },
+    {
+      "id": "gate_and",
+      "type": "logic_and",
+      "params": {}
+    },
+    {
+      "id": "act_buy",
+      "type": "action_buy",
+      "params": {
+        "budget_ratio": 0.05
+      }
+    }
+  ],
+  "edges": [
+    {
+      "from": "c_tl_min",
+      "to": "gate_and",
+      "when": true
+    },
+    {
+      "from": "c_tl_max",
+      "to": "gate_and",
+      "when": true
+    },
+    {
+      "from": "c_px_min",
+      "to": "gate_and",
+      "when": true
+    },
+    {
+      "from": "c_px_max",
+      "to": "gate_and",
+      "when": true
+    },
+    {
+      "from": "gate_and",
+      "to": "act_buy",
+      "when": true
+    }
+  ]
+}

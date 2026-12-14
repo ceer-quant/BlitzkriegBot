@@ -1,0 +1,90 @@
+{
+  "version": 2,
+  "name": "thin_book_anchor_5m_maker",
+  "id": "thin_book_anchor_5m_maker",
+  "description": "Thin-Book Spot-Lag Dislocation 5m: during ThinBookStress when a leg sits in 0.25-0.60 with tight ask (<=3c) after a sharp 10s spot impulse (>= 4 bps) and positive 5s continuation (>= 2 bps).",
+  "meta": {
+    "description": "Thin-Book Spot-Lag Dislocation 5m: during ThinBookStress when a leg sits in 0.25-0.60 with tight ask (<=3c) after a sharp 10s spot impulse (>= 4 bps) and positive 5s continuation (>= 2 bps).",
+    "holds_to_settlement": true,
+    "entry_maker": false,
+    "once_per_round": false,
+    "thesis_death": false
+  },
+  "nodes": [
+    {
+      "id": "c_tl_min",
+      "type": "condition",
+      "params": {
+        "field": "tick.time_left_sec",
+        "op": ">=",
+        "value": 40
+      }
+    },
+    {
+      "id": "c_tl_max",
+      "type": "condition",
+      "params": {
+        "field": "tick.time_left_sec",
+        "op": "<=",
+        "value": 240
+      }
+    },
+    {
+      "id": "c_px_min",
+      "type": "condition",
+      "params": {
+        "field": "tick.price",
+        "op": ">=",
+        "value": 0.25
+      }
+    },
+    {
+      "id": "c_px_max",
+      "type": "condition",
+      "params": {
+        "field": "tick.price",
+        "op": "<=",
+        "value": 0.6
+      }
+    },
+    {
+      "id": "gate_and",
+      "type": "logic_and",
+      "params": {}
+    },
+    {
+      "id": "act_buy",
+      "type": "action_buy",
+      "params": {
+        "budget_ratio": 0.05
+      }
+    }
+  ],
+  "edges": [
+    {
+      "from": "c_tl_min",
+      "to": "gate_and",
+      "when": true
+    },
+    {
+      "from": "c_tl_max",
+      "to": "gate_and",
+      "when": true
+    },
+    {
+      "from": "c_px_min",
+      "to": "gate_and",
+      "when": true
+    },
+    {
+      "from": "c_px_max",
+      "to": "gate_and",
+      "when": true
+    },
+    {
+      "from": "gate_and",
+      "to": "act_buy",
+      "when": true
+    }
+  ]
+}

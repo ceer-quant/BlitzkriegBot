@@ -1,0 +1,56 @@
+{
+  "name": "mid_snapback_5m_maker",
+  "version": "0.1.0",
+  "api": "1.0",
+  "entry": "strategy.lua",
+  "sha256": "0274a2fe7fb11d8f9fe617f8bd18303cec3a87beb333dee0972130177019dd0d",
+  "author": "BlitzkriegBot",
+  "description": "V-Snapback Inflection 5m: catches short-term spot exhaustion (20s move >= 5 bps reversing >= 2.5 bps in 5s) by crossing tight ask in 0.24-0.54 convexity zone.",
+  "holds_to_settlement": true,
+  "entry_maker": false,
+  "gate_exemptions": {
+    "timing": true,
+    "momentum": true,
+    "timing_min_time_left_sec": 45
+  },
+  "tunables": {
+    "assets": {
+      "type": "string",
+      "default": "BTC,ETH,SOL,XRP"
+    },
+    "direction": {
+      "type": "string",
+      "default": "BOTH"
+    },
+    "min_px": {
+      "type": "decimal",
+      "default": "0.24",
+      "min": "0.05",
+      "max": "0.92"
+    },
+    "max_px": {
+      "type": "decimal",
+      "default": "0.54",
+      "min": "0.10",
+      "max": "0.95"
+    },
+    "min_time_left": {
+      "type": "int",
+      "default": "45",
+      "min": "10",
+      "max": "240"
+    },
+    "max_time_left": {
+      "type": "int",
+      "default": "245",
+      "min": "30",
+      "max": "285"
+    },
+    "max_spread": {
+      "type": "decimal",
+      "default": "0.02",
+      "min": "0.01",
+      "max": "0.08"
+    }
+  }
+}
