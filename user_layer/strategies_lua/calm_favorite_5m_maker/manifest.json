@@ -1,0 +1,87 @@
+{
+  "name": "calm_favorite_5m_maker",
+  "version": "0.1.0",
+  "api": "1.0",
+  "entry": "strategy.lua",
+  "sha256": "e61b7818ad5ce432218adf8c24c2ecc74ba2172e2ea40e6cb73c240dab233f44",
+  "author": "BlitzkriegBot",
+  "description": "Calm Mid-Band Favorite 5m Maker: enters 0.56-0.65 pure Maker in the 35-120s window when 90s spot shows clean high-ER drift (>= 7 bps, ER >= 0.52), calm 30s range (<= 12 bps), and positive bid support (OBI >= +0.05).",
+  "holds_to_settlement": true,
+  "entry_maker": true,
+  "passive_reprice": true,
+  "gate_exemptions": {
+    "timing": true,
+    "momentum": true,
+    "timing_min_time_left_sec": 35
+  },
+  "tunables": {
+    "assets": {
+      "type": "string",
+      "default": "BTC,ETH,SOL,XRP"
+    },
+    "direction": {
+      "type": "string",
+      "default": "BOTH"
+    },
+    "min_px": {
+      "type": "decimal",
+      "default": "0.56",
+      "min": "0.50",
+      "max": "0.63"
+    },
+    "max_px": {
+      "type": "decimal",
+      "default": "0.65",
+      "min": "0.60",
+      "max": "0.75"
+    },
+    "min_time_left": {
+      "type": "int",
+      "default": "35",
+      "min": "20",
+      "max": "90"
+    },
+    "max_time_left": {
+      "type": "int",
+      "default": "120",
+      "min": "60",
+      "max": "180"
+    },
+    "min_drift_90s_bps": {
+      "type": "decimal",
+      "default": "7.0",
+      "min": "3.0",
+      "max": "25.0"
+    },
+    "min_er_90s": {
+      "type": "decimal",
+      "default": "0.52",
+      "min": "0.35",
+      "max": "0.85"
+    },
+    "max_range_30s_bps": {
+      "type": "decimal",
+      "default": "12.0",
+      "min": "5.0",
+      "max": "30.0"
+    },
+    "min_ret_10s_bps": {
+      "type": "decimal",
+      "default": "-1.0",
+      "min": "-5.0",
+      "max": "5.0"
+    },
+    "min_obi": {
+      "type": "decimal",
+      "default": "0.05",
+      "min": "-0.30",
+      "max": "0.60"
+    },
+    "max_spread": {
+      "type": "decimal",
+      "default": "0.02",
+      "min": "0.01",
+      "max": "0.05"
+    }
+  }
+}
