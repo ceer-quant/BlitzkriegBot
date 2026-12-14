@@ -232,6 +232,16 @@ fn mid_adapter() -> LuaEngineAdapter {
         .declare_entry_maker(loaded.entry_maker)
 }
 
+fn enable_hedge_cockpit(core: &mut blitzkrieg_core::service::Core) {
+    let mut hcfg = core.hedge_config().clone();
+    hcfg.enabled = true;
+    for p in &mut hcfg.profiles {
+        p.enabled = true;
+    }
+    core.set_hedge_config(hcfg)
+        .expect("enable hedge cockpit for test");
+}
+
 #[test]
 fn end_to_end_low_price_force_hedge_after_cancelled_opposite_leg_with_sqlite_intent_ledger() {
     use blitzkrieg_core::engine::{DataEvent, Engine};
@@ -267,6 +277,7 @@ fn end_to_end_low_price_force_hedge_after_cancelled_opposite_leg_with_sqlite_int
     };
 
     let mut core = Core::new(cfg.clone());
+    enable_hedge_cockpit(&mut core);
     core.set_balance(dec!(10000));
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     core.set_event_sink(tx);
@@ -455,6 +466,7 @@ fn end_to_end_partial_fill_opposite_leg_completes_remaining_shares() {
     };
 
     let mut core = Core::new(cfg.clone());
+    enable_hedge_cockpit(&mut core);
     core.set_balance(dec!(10000));
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     core.set_event_sink(tx);
@@ -666,6 +678,7 @@ fn end_to_end_low_price_immediately_cancels_resting_maker_and_fills_taker() {
     };
 
     let mut core = Core::new(cfg.clone());
+    enable_hedge_cockpit(&mut core);
     core.set_balance(dec!(75));
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     core.set_event_sink(tx);
@@ -878,6 +891,7 @@ fn end_to_end_hedge_max_order_notional_shrinks_both_legs_symmetrically_instead_o
     };
 
     let mut core = Core::new(cfg.clone());
+    enable_hedge_cockpit(&mut core);
     core.set_balance(dec!(1000));
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     core.set_event_sink(tx);
@@ -1043,6 +1057,7 @@ fn end_to_end_crisis_taker_rescue_bypasses_per_order_cap_and_missing_crash_book(
     };
 
     let mut core = Core::new(cfg.clone());
+    enable_hedge_cockpit(&mut core);
     core.set_balance(dec!(10000));
     let mut engine = Engine::new(cfg.engine_config());
     engine
@@ -1195,6 +1210,7 @@ fn post_merge_cancels_leftover_partial_fill_pair_opening_order() {
     };
 
     let mut core = Core::new(cfg.clone());
+    enable_hedge_cockpit(&mut core);
     core.set_balance(dec!(10000));
     let mut engine = Engine::new(cfg.engine_config());
     engine
@@ -1341,6 +1357,7 @@ fn profitable_merge_with_over_50c_leg_does_not_trip_consecutive_loss_breaker() {
     };
 
     let mut core = Core::new(cfg.clone());
+    enable_hedge_cockpit(&mut core);
     core.set_balance(dec!(10000));
     let mut engine = Engine::new(cfg.engine_config());
     engine
@@ -1460,6 +1477,7 @@ fn passive_maker_gap_fill_debounces_jitter_within_2s_while_taker_rescue_replaces
     };
 
     let mut core = Core::new(cfg.clone());
+    enable_hedge_cockpit(&mut core);
     core.set_balance(dec!(10000));
     let mut engine = Engine::new(cfg.engine_config());
     engine

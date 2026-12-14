@@ -90,6 +90,10 @@ fn probe_50u_1000_trades_passes_mdd_under_5pct_sharpe_over_2_and_zero_orphan_wip
         ..Default::default()
     });
     core.set_balance(SEED_USD);
+    let mut hcfg = core.hedge_config().clone();
+    hcfg.enabled = true;
+    core.set_hedge_config(hcfg)
+        .expect("enable hedge cockpit for probe_50u test");
 
     let mut trade_pnls = Vec::with_capacity(1_000);
     let mut trade_costs = Vec::with_capacity(1_000);

@@ -797,8 +797,7 @@ impl Core {
             }
             let direction = parse_direction(&req.direction);
             let is_hedge_req = crate::position::is_hedge_strategy(&req.strategy);
-            if is_hedge_req
-                && req.strategy != crate::service::helpers::ARB_STRATEGY
+            if crate::service::is_hedge_cockpit_profile(&req.strategy)
                 && !is_hedge_taker_rescue
                 && !crate::risk::is_close_intent(&req.internal_key)
                 && !self.hedge_config.enabled

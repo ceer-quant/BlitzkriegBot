@@ -37,7 +37,8 @@ mod feed_cadence;
 mod hedge_config;
 mod hedge_regime;
 pub use hedge_config::{
-    HedgeConfig, HedgeProfileConfig, HedgeStatusView, HedgeUnpairedLegView, STANDARD_HEDGE_PROFILES,
+    HedgeConfig, HedgeProfileConfig, HedgeStatusView, HedgeUnpairedLegView,
+    STANDARD_HEDGE_PROFILES, is_hedge_cockpit_profile,
 };
 pub use hedge_regime::{
     HedgeAssetRegimeView, HedgeMarketRegime, HedgeRegimeGuard, HedgeRegimeView,
