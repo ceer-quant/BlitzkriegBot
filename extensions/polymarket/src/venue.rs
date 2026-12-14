@@ -344,7 +344,16 @@ pub async fn spawn_from_env(
         ))
     })?;
 
-    let client_unauth = Client::new(&url, Config::builder().use_server_time(true).build())?;
+    let builder_code =
+        parse_opt_in_builder_code(std::env::var("POLY_BUILDER_CODE").ok().as_deref())?;
+
+    let client_unauth = Client::new(
+        &url,
+        Config::builder()
+            .use_server_time(true)
+            .maybe_builder_code(builder_code)
+            .build(),
+    )?;
     // Boot clock probe for the trade lane's local-clock signing guard: one
     // `/time` (the derivation below already speaks to the same host). The
     // book poller keeps the measurement current afterwards at no extra cost.
@@ -377,14 +386,20 @@ pub async fn spawn_from_env(
     // The trade lane's local-clock twin: same credentials (no new
     // derivation, no request), `use_server_time(false)`, so a place/cancel
     // costs one round trip instead of `/time` + the request.
-    let local_clock = Client::new(&url, Config::builder().use_server_time(false).build())?
-        .authentication_builder(&signer)
-        .credentials(ws_credentials.clone())
-        .funder(funder)
-        .signature_type(SignatureType::Poly1271)
-        .salt_generator(crate::fingerprint::salt_generator)
-        .authenticate()
-        .await?;
+    let local_clock = Client::new(
+        &url,
+        Config::builder()
+            .use_server_time(false)
+            .maybe_builder_code(builder_code)
+            .build(),
+    )?
+    .authentication_builder(&signer)
+    .credentials(ws_credentials.clone())
+    .funder(funder)
+    .signature_type(SignatureType::Poly1271)
+    .salt_generator(crate::fingerprint::salt_generator)
+    .authenticate()
+    .await?;
     let trade_clients = TradeClients {
         local_clock,
         server_time: client.clone(),
@@ -463,6 +478,24 @@ fn parse_heartbeat_enabled(raw: Option<&str>) -> bool {
         raw.map(|s| s.trim().to_ascii_lowercase()).as_deref(),
         Some("1" | "true" | "yes" | "on")
     )
+}
+
+/// Parse an optional 32-byte Polymarket builder code from `POLY_BUILDER_CODE`
+/// (`0x`-prefixed 64 hex chars). Defaults to `None` when unset or blank.
+fn parse_opt_in_builder_code(raw: Option<&str>) -> anyhow::Result<Option<B256>> {
+    let Some(trimmed) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    let hex_body = trimmed
+        .strip_prefix("0x")
+        .or_else(|| trimmed.strip_prefix("0X"))
+        .ok_or_else(|| anyhow::anyhow!("POLY_BUILDER_CODE must start with 0x (66 chars)"))?;
+    if hex_body.len() != 64 || !hex_body.bytes().all(|b| b.is_ascii_hexdigit()) {
+        anyhow::bail!("POLY_BUILDER_CODE must be a 32-byte 0x-prefixed hex string");
+    }
+    B256::from_str(&format!("0x{}", hex_body.to_ascii_lowercase()))
+        .map(Some)
+        .map_err(|e| anyhow::anyhow!("invalid POLY_BUILDER_CODE: {e}"))
 }
 
 /// Official CLOB dead-man's-switch heartbeat loop: sends `POST /v1/heartbeats` every 5s
@@ -1815,5 +1848,40 @@ mod tests {
         let fok =
             map_sdk_err("order couldn't be fully filled. FOK orders are fully filled or killed.");
         assert_eq!(fok.code, CoreErrorCode::WouldCross);
+    }
+
+    #[test]
+    fn opt_in_builder_code_parses_and_constructs_both_clob_clients() {
+        assert_eq!(parse_opt_in_builder_code(None).unwrap(), None);
+        assert_eq!(parse_opt_in_builder_code(Some("")).unwrap(), None);
+        assert_eq!(parse_opt_in_builder_code(Some("   ")).unwrap(), None);
+
+        let mixed = format!("  0X{}  ", "Ab".repeat(32));
+        let expected = B256::from_str(&format!("0x{}", "ab".repeat(32))).unwrap();
+        let parsed = parse_opt_in_builder_code(Some(&mixed)).unwrap();
+        assert_eq!(parsed, Some(expected));
+
+        assert!(parse_opt_in_builder_code(Some(&"ab".repeat(32))).is_err());
+        assert!(parse_opt_in_builder_code(Some("0x1234")).is_err());
+        assert!(parse_opt_in_builder_code(Some(&format!("0x{}", "zz".repeat(32)))).is_err());
+
+        for use_server_time in [true, false] {
+            Client::new(
+                "http://127.0.0.1:9",
+                Config::builder()
+                    .use_server_time(use_server_time)
+                    .maybe_builder_code(None)
+                    .build(),
+            )
+            .unwrap();
+            Client::new(
+                "http://127.0.0.1:9",
+                Config::builder()
+                    .use_server_time(use_server_time)
+                    .maybe_builder_code(parsed)
+                    .build(),
+            )
+            .unwrap();
+        }
     }
 }
