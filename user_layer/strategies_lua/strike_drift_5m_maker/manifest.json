@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "7fac6bd107264b481c7e389493be3116e96fa09d2f2fbf697316bfe6e7fa9201",
+  "sha256": "adb15b17c196b7cefe457c159686b71e39bb20fe499b3a0dc827eef3fe3ac022",
   "author": "BlitzkriegBot",
   "description": "Strike-Distance Late Drift 5m: crosses tight ask in 0.58-0.82 during 35-135s left when spot is >= 7 bps ITM vs round-open strike, 30s range <= 16 bps, and 10s spot is non-reversing.",
   "holds_to_settlement": true,
@@ -30,7 +30,7 @@
     },
     "max_px": {
       "type": "decimal",
-      "default": "0.78",
+      "default": "0.72",
       "min": "0.10",
       "max": "0.95"
     },
@@ -42,7 +42,7 @@
     },
     "max_time_left": {
       "type": "int",
-      "default": "105",
+      "default": "90",
       "min": "30",
       "max": "285"
     },

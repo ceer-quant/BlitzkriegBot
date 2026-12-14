@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "d38bb4d6d8e378ed25f4c3eebdcee2cb4b25792f3ae02a8e4bcedd3d5120bb6c",
+  "sha256": "4d48d9196273ce70138af59b1ceee42e80d12788c69b4db4b1d10014fb957420",
   "author": "BlitzkriegBot",
   "description": "Panic-Regime High-Vol Consensus Lock-In 5m: crosses tight ask in 0.72-0.91 during 20-95s left when 180s vol >= 20 bps, strike distance >= 15 bps, 15s spot >= +2 bps, and >= 3/4 basket assets agree.",
   "holds_to_settlement": true,
