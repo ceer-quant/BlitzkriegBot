@@ -630,6 +630,51 @@ pub fn cross_asset_directional_scale(
     (dec_scale, true)
 }
 
+/// Compute the unified directional concentration Kelly discount
+/// `(scale, has_concentrated_peers)` combining:
+/// - `same_asset_peers`: number of distinct *other* directional strategies already
+///   holding active same-direction exposure on `candidate_asset` (`beta = 1.00`), and
+/// - `active_same_dir_assets`: distinct *other* assets holding active same-direction
+///   directional exposure (`beta = CRYPTO_CROSS_ASSET_BETA = 0.75`).
+///
+/// Using `N_eff = 1 + 1.0 * same_asset_peers + 0.75 * k_other_assets`, scales size
+/// by `1 / sqrt(N_eff)` floored at `MIN_PORTFOLIO_CORRELATION_SCALE` (`0.35`) when
+/// same-asset stacking is present (or `MIN_CROSS_ASSET_DIRECTIONAL_SCALE` = `0.45`
+/// for cross-asset-only stacking) and signals callers to cap upward Kelly tilt at
+/// `<= 1.0x`. Single-asset, single-strategy entries receive `(1.0, false)`.
+pub fn directional_concentration_scale(
+    candidate_asset: &str,
+    same_asset_peers: usize,
+    active_same_dir_assets: &[String],
+) -> (Decimal, bool) {
+    let cand = candidate_asset.trim().to_ascii_uppercase();
+    let mut distinct_other = std::collections::HashSet::new();
+    for asset in active_same_dir_assets {
+        let norm = asset.trim().to_ascii_uppercase();
+        if norm.is_empty() || norm == cand {
+            continue;
+        }
+        distinct_other.insert(norm);
+    }
+    if same_asset_peers == 0 && distinct_other.is_empty() {
+        return (Decimal::ONE, false);
+    }
+    let floor = if same_asset_peers > 0 {
+        MIN_PORTFOLIO_CORRELATION_SCALE
+    } else {
+        MIN_CROSS_ASSET_DIRECTIONAL_SCALE
+    };
+    let floor_f = floor.to_f64().unwrap_or(0.35);
+    let n_eff =
+        1.0 + (same_asset_peers as f64) + CRYPTO_CROSS_ASSET_BETA * (distinct_other.len() as f64);
+    let raw = (1.0 / n_eff.sqrt()).clamp(floor_f, 1.0);
+    let dec_scale = rust_decimal::prelude::FromPrimitive::from_f64(raw)
+        .map(|d: Decimal| d.round_dp(4))
+        .unwrap_or(floor)
+        .clamp(floor, Decimal::ONE);
+    (dec_scale, true)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -915,5 +960,29 @@ mod tests {
         let (s_many, active_many) = cross_asset_directional_scale("BTC", &many);
         assert!(active_many);
         assert_eq!(s_many, MIN_CROSS_ASSET_DIRECTIONAL_SCALE);
+    }
+
+    #[test]
+    fn directional_concentration_scale_penalizes_same_asset_and_cross_asset_stacking() {
+        assert_eq!(
+            directional_concentration_scale("BTC", 0, &[]),
+            (Decimal::ONE, false)
+        );
+        // 1 other strategy already long BTC UP -> beta=1.0 -> 1/sqrt(2) ~= 0.7071
+        let (s_same, active_same) = directional_concentration_scale("BTC", 1, &[]);
+        assert!(active_same);
+        assert!(s_same > dec!(0.70) && s_same < dec!(0.72));
+
+        // Combined: 1 same-asset peer (BTC) + 1 cross-asset peer (ETH)
+        // N_eff = 1 + 1.0 + 0.75 = 2.75 -> 1/sqrt(2.75) ~= 0.6030
+        let (s_both, active_both) = directional_concentration_scale("BTC", 1, &["ETH".into()]);
+        assert!(active_both);
+        assert!(s_both > dec!(0.60) && s_both < dec!(0.61));
+        assert!(s_both < s_same);
+
+        // Heavy same-asset stacking floors cleanly at MIN_PORTFOLIO_CORRELATION_SCALE (0.35).
+        let (s_floor, active_floor) = directional_concentration_scale("BTC", 10, &["ETH".into()]);
+        assert!(active_floor);
+        assert_eq!(s_floor, MIN_PORTFOLIO_CORRELATION_SCALE);
     }
 }

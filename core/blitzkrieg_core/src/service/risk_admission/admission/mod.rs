@@ -1230,11 +1230,15 @@ impl Core {
                         return Err(CoreError::new(CoreErrorCode::RiskRejected, reason));
                     }
                     // Same-condition directional deduplication under Smart Routing:
-                    // prevents 3-5 correlated directional `_maker` strategies from
-                    // stacking duplicate bets onto the same losing round condition.
+                    // prevents correlated directional strategies (maker, taker, or mined)
+                    // from stacking duplicate bets onto the same round condition.
                     if self.spot_panic_guard.is_enabled()
                         && self.spot_panic_guard.auto_route_enabled()
-                        && req.strategy.ends_with("_maker")
+                        && (req.strategy.ends_with("_maker")
+                            || req.strategy.ends_with("_taker")
+                            || req.strategy.starts_with("mined_"))
+                        && crate::risk::bulkhead::StrategyCategory::classify(&req.strategy)
+                            == crate::risk::bulkhead::StrategyCategory::Directional
                         && !is_pair_collector(&req.strategy)
                         && !req.condition_id.is_empty()
                     {
