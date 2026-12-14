@@ -141,6 +141,10 @@ pub struct StrategyGenome {
     pub max_range25: Option<f64>,
     pub min_above_mean25: Option<f64>,
     pub min_obi: Option<f64>,
+    #[serde(default)]
+    pub min_obi_delta15: Option<f64>,
+    #[serde(default)]
+    pub min_mom_div_bps: Option<f64>,
 
     // Cross-asset predicates
     pub min_btc_sr15_bps: Option<f64>,
@@ -192,6 +196,8 @@ impl StrategyGenome {
             max_range25: None,
             min_above_mean25: None,
             min_obi: None,
+            min_obi_delta15: None,
+            min_mom_div_bps: None,
             min_btc_sr15_bps: None,
             min_eth_sr15_bps: None,
             min_sol_sr15_bps: None,
@@ -237,6 +243,12 @@ impl StrategyGenome {
         }
         if let Some(v) = self.min_above_mean25 {
             parts.push(format!("mid >= avg25 + {v:.3}"));
+        }
+        if let Some(v) = self.min_obi_delta15 {
+            parts.push(format!("obi_delta15 >= {v:.2}"));
+        }
+        if let Some(v) = self.min_mom_div_bps {
+            parts.push(format!("mom_div >= {v:.1} bps"));
         }
         if let Some(v) = self.min_btc_sr15_bps {
             parts.push(format!("btc_sr15 >= {v:.0} bps"));
@@ -801,6 +813,58 @@ pub fn seed_genomes() -> Vec<StrategyGenome> {
     g.min_drop25 = Some(0.04);
     seeds.push(g);
 
+    // 10. Orthogonal L2 depth-flow & multi-horizon momentum-divergence seeds
+    let mut g = StrategyGenome::base(
+        "mined_l2_obi_surge_maker",
+        "L2 Orderbook Imbalance Surge Maker",
+        MarketRegime::OpeningMicrostructure,
+        PriceTimeWindow {
+            min_px: 0.45,
+            max_px: 0.82,
+            min_time_left: 40,
+            max_time_left: 270,
+            max_spread: 0.04,
+        },
+    );
+    g.min_obi_delta15 = Some(0.20);
+    g.min_obi = Some(0.05);
+    seeds.push(g);
+
+    let mut g = StrategyGenome::base(
+        "mined_l2_depth_sweep_taker",
+        "L2 Depth Sweep & Impulse Taker",
+        MarketRegime::ElevatedVolatility,
+        PriceTimeWindow {
+            min_px: 0.42,
+            max_px: 0.78,
+            min_time_left: 30,
+            max_time_left: 240,
+            max_spread: 0.03,
+        },
+    );
+    g.execution_mode = ExecutionMode::TakerImpulseHold;
+    g.min_obi_delta15 = Some(0.25);
+    g.min_mom_div_bps = Some(3.0);
+    g.thesis_death_reversal_bps = Some(6.0);
+    seeds.push(g);
+
+    let mut g = StrategyGenome::base(
+        "mined_mom_div_inflection_maker",
+        "Multi-Horizon Momentum Inflection Step-Down Maker",
+        MarketRegime::UnderdogValue,
+        PriceTimeWindow {
+            min_px: 0.22,
+            max_px: 0.50,
+            min_time_left: 40,
+            max_time_left: 250,
+            max_spread: 0.05,
+        },
+    );
+    g.execution_mode = ExecutionMode::MakerStepDownPassive;
+    g.maker_offset_ticks = Some(1);
+    g.min_mom_div_bps = Some(4.0);
+    seeds.push(g);
+
     seeds
 }
 
@@ -888,6 +952,17 @@ pub fn mutate_genome(
         let nv = (v + rng.range_f64(-3.0, 4.0)).round().clamp(10.0, 35.0);
         child.min_vol60_bps = Some(nv);
         notes.push(format!("vol>={nv:.0}"));
+    }
+    if let Some(v) = parent.min_obi_delta15 {
+        let nv = ((v + rng.range_f64(-0.08, 0.08)) * 100.0).round() / 100.0;
+        let nv = nv.clamp(0.05, 0.60);
+        child.min_obi_delta15 = Some(nv);
+        notes.push(format!("obi_d15>={nv:.2}"));
+    }
+    if let Some(v) = parent.min_mom_div_bps {
+        let nv = (v + rng.range_f64(-2.0, 2.5)).round().clamp(1.0, 15.0);
+        child.min_mom_div_bps = Some(nv);
+        notes.push(format!("mom_div>={nv:.0}"));
     }
     // Occasionally explore an adjacent execution mechanism so evolution can
     // compare passive maker, step-down maker, and impulse taker empirically.
