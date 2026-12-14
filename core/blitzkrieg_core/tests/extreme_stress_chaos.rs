@@ -214,7 +214,7 @@ fn flash_crash_0_90_to_0_01_triggers_loss_breaker_floor_exit_and_panic_under_1ms
         t0,
     );
     let mut pos_req = make_order(
-        "late_drift_5m_maker",
+        "late_favorite",
         "tok-crash",
         Side::Buy,
         FillPolicy::Taker,
@@ -238,7 +238,7 @@ fn flash_crash_0_90_to_0_01_triggers_loss_breaker_floor_exit_and_panic_under_1ms
         t0 + 20,
     );
     let mut rest_req = make_order(
-        "late_drift_5m_maker",
+        "late_favorite",
         "tok-rest",
         Side::Buy,
         FillPolicy::Maker,
