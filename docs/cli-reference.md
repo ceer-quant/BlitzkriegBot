@@ -12,7 +12,13 @@ outline: [2, 3]
 
 ## 1. 统一入口 `blitzkrieg`
 
-所有命令都走同一个二进制（源码构建后是 `target/release/blitzkrieg`）。安装 shim 后可以在任意目录直接调用：
+首次装机推荐直接运行交互式安装程序（自动检测/安装环境、拉取发行包或编译源码、交互式配置 `.env` 含 `BLITZKRIEG_PANEL_ADDR=0.0.0.0:51888` 外部访问开关并安装 `blitzkrieg` 命令）：
+
+```bash
+bash scripts/install.sh
+```
+
+所有命令都走同一个二进制（源码构建后是 `target/release/blitzkrieg`）。如仅需单独安装 shim，可执行：
 
 ```bash
 bash scripts/install-blitzkrieg-shim.sh

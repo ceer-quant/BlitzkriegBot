@@ -118,7 +118,22 @@ Polymarket、Kalshi、predict.fun、PolySimulator 连接器各自验证范围见
 
 ## 开始模拟
 
-**路线 A：运行预编译发行包**
+**默认推荐：闪电战机器人安装程序（交互式一键安装）**
+
+程序会自动检测系统并安装/更新所需环境，用户只需按提示输入 `y` / `n` 即可完成安装、交互配置 `.env`（含面板凭证、主密钥、是否开启 WebUI 外部访问 `0.0.0.0:51888` 与代理）并启动系统服务：
+
+```bash
+git clone https://github.com/BlitzkriegBot/BlitzkriegBot.git
+cd BlitzkriegBot
+bash scripts/install.sh
+```
+
+> 安装程序内置两种模式可选：**预编译发行包（推荐，免编译）** 或 **源码编译（自动准备 Rust / Node.js / 低内存 Swap）**。
+
+<details>
+<summary><b>可选方式 A / B：手动安装预编译包或手动源码构建</b></summary>
+
+**可选方式 A：手动运行预编译发行包**
 
 到 [Releases](https://github.com/BlitzkriegBot/BlitzkriegBot/releases) 下载对应平台（Linux x86_64 / macOS aarch64）的 `tar.gz`，解压后：
 
@@ -131,7 +146,7 @@ bin/blitzkrieg run
 
 浏览器打开 **<http://127.0.0.1:51888/panel>** 并用 `.env` 里的凭证登录。先核对运行模式为 dry，再在面板配置账户与风控（写入 SQLite `data/blitzkrieg.sqlite`）；启用前不会自动运行策略。
 
-**路线 B：源码构建（开发者）**
+**可选方式 B：手动源码构建（开发者）**
 
 ```bash
 git clone https://github.com/BlitzkriegBot/BlitzkriegBot.git
@@ -141,13 +156,15 @@ bash scripts/install-blitzkrieg-shim.sh          # 可选：把 blitzkrieg 装�
 blitzkrieg run
 ```
 
-> **低配置 VPS（≤ 4 GB 内存）防编译卡死**：优先使用上方**路线 A 预编译发行包**（免编译）。如必须源码编译，默认 `[profile.release]` 开启了 `lto = "fat"` + `codegen-units = 1`（链接峰值 3–6 GB 内存），请改用低内存环境变量覆盖（输出仍在 `target/release/`）：
+> **低配置 VPS（≤ 4 GB 内存）防编译卡死**：优先使用上方**闪电战机器人安装程序**或**预编译发行包**（免编译）。如必须手动源码编译，默认 `[profile.release]` 开启了 `lto = "fat"` + `codegen-units = 1`（链接峰值 3–6 GB 内存），请改用低内存环境变量覆盖（输出仍在 `target/release/`）：
 > ```bash
 > CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 CARGO_BUILD_JOBS=1 \
 >   cargo build --release --locked -p blitzkrieg-launcher -p blitzkrieg-ui-panel -p polymarket-extension
 > (cd ui/webapp/webui && NODE_OPTIONS="--max-old-space-size=1024" npm ci && NODE_OPTIONS="--max-old-space-size=1024" npm run build)
 > ```
 > 2 GB 内存机器建议同时挂载 4 GB Swap；使用 `blitzkrieg upgrade` 时在 ≤ 4 GB 内存主机上会自动启用上述低内存编译参数。
+
+</details>
 
 **下一步**：创建或选择策略，确认账户绑定及 dry 模式，再按账户启用。
 
