@@ -1,0 +1,90 @@
+{
+  "version": 2,
+  "name": "panic_lockin_5m_maker",
+  "id": "panic_lockin_5m_maker",
+  "description": "Panic-Regime High-Vol Consensus Lock-In 5m: crosses tight ask in 0.72-0.91 during 20-95s left when 180s vol >= 20 bps, strike distance >= 15 bps, 15s spot >= +2 bps, and >= 3/4 basket assets agree.",
+  "meta": {
+    "description": "Panic-Regime High-Vol Consensus Lock-In 5m: crosses tight ask in 0.72-0.91 during 20-95s left when 180s vol >= 20 bps, strike distance >= 15 bps, 15s spot >= +2 bps, and >= 3/4 basket assets agree.",
+    "holds_to_settlement": true,
+    "entry_maker": false,
+    "once_per_round": false,
+    "thesis_death": false
+  },
+  "nodes": [
+    {
+      "id": "c_tl_min",
+      "type": "condition",
+      "params": {
+        "field": "tick.time_left_sec",
+        "op": ">=",
+        "value": 20
+      }
+    },
+    {
+      "id": "c_tl_max",
+      "type": "condition",
+      "params": {
+        "field": "tick.time_left_sec",
+        "op": "<=",
+        "value": 95
+      }
+    },
+    {
+      "id": "c_px_min",
+      "type": "condition",
+      "params": {
+        "field": "tick.price",
+        "op": ">=",
+        "value": 0.72
+      }
+    },
+    {
+      "id": "c_px_max",
+      "type": "condition",
+      "params": {
+        "field": "tick.price",
+        "op": "<=",
+        "value": 0.91
+      }
+    },
+    {
+      "id": "gate_and",
+      "type": "logic_and",
+      "params": {}
+    },
+    {
+      "id": "act_buy",
+      "type": "action_buy",
+      "params": {
+        "budget_ratio": 0.05
+      }
+    }
+  ],
+  "edges": [
+    {
+      "from": "c_tl_min",
+      "to": "gate_and",
+      "when": true
+    },
+    {
+      "from": "c_tl_max",
+      "to": "gate_and",
+      "when": true
+    },
+    {
+      "from": "c_px_min",
+      "to": "gate_and",
+      "when": true
+    },
+    {
+      "from": "c_px_max",
+      "to": "gate_and",
+      "when": true
+    },
+    {
+      "from": "gate_and",
+      "to": "act_buy",
+      "when": true
+    }
+  ]
+}
