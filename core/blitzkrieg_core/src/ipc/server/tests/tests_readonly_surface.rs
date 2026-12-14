@@ -631,4 +631,14 @@ async fn quant_telemetry_exposes_lifecycle_active_probation_and_retired_over_ipc
             .any(|v| v.as_str() == Some("mined_retired_strat")),
         "missing retired strategy: {reply}"
     );
+    assert_eq!(
+        reply["result"]["marketRegime"].as_str(),
+        Some("normal"),
+        "expected marketRegime in quant.telemetry: {reply}"
+    );
+    assert_eq!(
+        reply["result"]["marketPattern"].as_str(),
+        Some("balanced"),
+        "expected marketPattern in quant.telemetry: {reply}"
+    );
 }

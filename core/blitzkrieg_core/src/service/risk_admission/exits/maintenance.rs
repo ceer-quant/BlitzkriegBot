@@ -1886,6 +1886,8 @@ impl Core {
             lifecycle_active,
             lifecycle_probation,
             lifecycle_retired,
+            market_regime: self.spot_panic_guard.level().as_str().to_string(),
+            market_pattern: self.spot_panic_guard.market_pattern().as_str().to_string(),
         }
     }
 }
