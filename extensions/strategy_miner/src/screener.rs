@@ -3,7 +3,7 @@
 //! Stone backtest verification.
 
 use crate::corpus::{MicroSnapshot, ParsedCorpus};
-use crate::genome::{AssetFilter, MarketRegime, StrategyGenome};
+use crate::genome::{AssetFilter, ExecutionMode, MarketRegime, StrategyGenome};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 
@@ -11,6 +11,8 @@ use std::collections::{BTreeMap, HashSet};
 pub struct ScreenMetrics {
     pub genome_id: String,
     pub regime: MarketRegime,
+    #[serde(default)]
+    pub execution_mode: ExecutionMode,
     pub trades: usize,
     pub wins: usize,
     pub win_rate_pct: f64,
@@ -20,13 +22,30 @@ pub struct ScreenMetrics {
     pub max_drawdown_usd: f64,
 }
 
+/// Conservative Polymarket crypto taker fee per share (`0.25 * (p * (1 - p))^2`).
+pub fn taker_fee_per_share(price: f64) -> f64 {
+    let p = price.clamp(0.01, 0.99);
+    let pq = p * (1.0 - p);
+    (0.25 * pq * pq).clamp(0.0, 0.05)
+}
+
 /// Evaluate whether a single microstructure snapshot triggers a genome's entry.
 pub fn matches_genome(g: &StrategyGenome, s: &MicroSnapshot) -> bool {
     if s.time_left_sec < g.min_time_left as f64 || s.time_left_sec > g.max_time_left as f64 {
         return false;
     }
-    if s.best_bid < g.min_px || s.best_bid > g.max_px {
+    let ref_px = match g.execution_mode {
+        ExecutionMode::TakerImpulseHold => s.best_ask,
+        ExecutionMode::MakerHoldToSettlement | ExecutionMode::MakerStepDownPassive => s.best_bid,
+    };
+    if ref_px < g.min_px || ref_px > g.max_px {
         return false;
+    }
+    if g.execution_mode == ExecutionMode::MakerStepDownPassive {
+        let offset = g.maker_offset_ticks.unwrap_or(1).clamp(1, 3) as f64 * 0.01;
+        if (s.best_bid - offset) < 0.02 || s.drop25 < offset {
+            return false;
+        }
     }
     let spread = s.best_ask - s.best_bid;
     if spread < 0.0 || spread > g.max_spread {
@@ -143,7 +162,8 @@ pub fn matches_genome(g: &StrategyGenome, s: &MicroSnapshot) -> bool {
     true
 }
 
-/// Score one genome over the parsed corpus (pure 0%-fee Maker + Hold-to-Settlement, 10 shares).
+/// Score one genome over the parsed corpus with execution-mode-aware entry price
+/// and honest taker fee deduction.
 pub fn screen_genome(g: &StrategyGenome, corpus: &ParsedCorpus, shares: f64) -> ScreenMetrics {
     let mut seen_cond: HashSet<&str> = HashSet::new();
     let mut trades = 0usize;
@@ -164,7 +184,17 @@ pub fn screen_genome(g: &StrategyGenome, corpus: &ParsedCorpus, shares: f64) -> 
         if matches_genome(g, snap) {
             seen_cond.insert(snap.condition_id.as_str());
             trades += 1;
-            let pnl = shares * (outcome - snap.best_bid);
+            let (entry_px, fee_per_share) = match g.execution_mode {
+                ExecutionMode::MakerHoldToSettlement => (snap.best_bid, 0.0),
+                ExecutionMode::MakerStepDownPassive => {
+                    let offset = g.maker_offset_ticks.unwrap_or(1).clamp(1, 3) as f64 * 0.01;
+                    ((snap.best_bid - offset).clamp(0.01, 0.99), 0.0)
+                }
+                ExecutionMode::TakerImpulseHold => {
+                    (snap.best_ask, taker_fee_per_share(snap.best_ask))
+                }
+            };
+            let pnl = shares * (outcome - entry_px - fee_per_share);
             if outcome > 0.5 {
                 wins += 1;
             }
@@ -205,6 +235,7 @@ pub fn screen_genome(g: &StrategyGenome, corpus: &ParsedCorpus, shares: f64) -> 
     ScreenMetrics {
         genome_id: g.id.clone(),
         regime: g.regime,
+        execution_mode: g.execution_mode,
         trades,
         wins,
         win_rate_pct: wr,
