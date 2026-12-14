@@ -335,6 +335,16 @@ pub fn matches_genome(g: &StrategyGenome, s: &MicroSnapshot) -> bool {
     {
         return false;
     }
+    if let Some(v) = g.min_obi_delta15
+        && s.obi_delta15 < v
+    {
+        return false;
+    }
+    if let Some(v) = g.min_mom_div_bps
+        && s.mom_div_bps < v
+    {
+        return false;
+    }
     if let Some(v) = g.min_btc_sr15_bps
         && s.btc_sr15_bps < v
     {
@@ -695,6 +705,8 @@ mod tests {
             best_ask: 0.51,
             mid: 0.505,
             obi: 0.1,
+            obi_delta15: 0.0,
+            mom_div_bps: 0.0,
             vol60_bps: 10.0,
             sr5_bps: 0.0,
             sr15_bps: 0.0,
@@ -779,6 +791,8 @@ mod tests {
             best_ask: 0.51,
             mid: 0.505,
             obi: 0.1,
+            obi_delta15: 0.0,
+            mom_div_bps: 0.0,
             vol60_bps: vol60,
             sr5_bps: 0.0,
             sr15_bps: 0.0,

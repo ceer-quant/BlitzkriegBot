@@ -442,6 +442,16 @@ pub fn propose_regime_knob_tuning(
     best
 }
 
+/// Live pairwise strategy return correlation entry surfaced over `quant.telemetry`
+/// so the Strategy Miner avoids admitting collinear clones into Probation.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CorrelatedStrategyPair {
+    pub strategy_a: String,
+    pub strategy_b: String,
+    pub pearson_r: f64,
+}
+
 /// Consolidated quantitative feedback-loop telemetry captured in the daily
 /// evolution report and live observability snapshots.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -469,6 +479,10 @@ pub struct QuantTelemetrySnapshot {
     pub market_regime: String,
     #[serde(default)]
     pub market_pattern: String,
+    #[serde(default)]
+    pub kernel_killed: bool,
+    #[serde(default)]
+    pub correlated_strategy_pairs: Vec<CorrelatedStrategyPair>,
 }
 
 /// Complete daily audit artifact (`《影子进化日报》`).

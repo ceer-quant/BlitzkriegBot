@@ -34,6 +34,7 @@ OPTIONS:
   --enable-shadow-evolution    Activate Shadow Evolution auto-evolve via kernel IPC
   --skip-stone-verify          Dry-run: skip Stone subprocess verification (screen + emit only)
   --loop-interval-sec <sec>    Continuous self-iterating daemon interval in seconds (0 = one-shot)
+  --min-active-strategies <n>  Minimum live active strategies before accelerating self-healing cycles (default: 0)
   -h, --help                   Show this help
 "#
     );
@@ -68,6 +69,7 @@ async fn main() -> Result<()> {
         loop_interval_sec: None,
         min_taker_slippage_px: 0.0,
         min_maker_adverse_cost_px: 0.0,
+        min_active_strategies: 0,
     };
 
     let mut args = std::env::args().skip(1);
@@ -117,6 +119,9 @@ async fn main() -> Result<()> {
             "--loop-interval-sec" => {
                 let sec: u64 = args.next().unwrap_or_default().parse()?;
                 cfg.loop_interval_sec = if sec > 0 { Some(sec) } else { None };
+            }
+            "--min-active-strategies" => {
+                cfg.min_active_strategies = args.next().unwrap_or_default().parse()?;
             }
             other => anyhow::bail!("unknown argument: {other} (run with --help)"),
         }
