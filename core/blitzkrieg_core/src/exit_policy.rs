@@ -996,15 +996,18 @@ pub fn decide_exit_verdict(input: ExitTickInput) -> ExitVerdict {
             }
         }
         if hold_sec >= cfg.exit_grace_sec
+            && time_left_sec > HOLDER_BREAKEVEN_MIN_TIME_LEFT_SEC
             && cfg.holder_breakeven_trigger_pct > Decimal::ZERO
             && state.high_pnl_pct >= cfg.holder_breakeven_trigger_pct
             && let Some(r) = stop_ref
         {
-            if r.price <= entry_price {
+            let lock_price = entry_price
+                * (Decimal::ONE + HOLDER_BREAKEVEN_LOCK_FLOOR_PCT / Decimal::ONE_HUNDRED);
+            if r.price <= lock_price {
                 return ExitVerdict::exit(ExitReason::BreakevenLock, false, stop_ref);
             }
             if let Some(bid) = r.suppressed_bid
-                && bid <= entry_price
+                && bid <= lock_price
                 && suppressed.is_none()
             {
                 suppressed = Some(SuppressedStop {
@@ -1012,7 +1015,7 @@ pub fn decide_exit_verdict(input: ExitTickInput) -> ExitVerdict {
                     mid: r.price,
                     pnl_pct_at_bid: pnl_pct(bid, entry_price),
                     pnl_pct_at_mid: pnl_pct(r.price, entry_price),
-                    stop_pct: Decimal::ZERO,
+                    stop_pct: -HOLDER_BREAKEVEN_LOCK_FLOOR_PCT,
                 });
             }
         }
