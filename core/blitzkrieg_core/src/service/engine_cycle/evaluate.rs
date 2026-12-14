@@ -1993,6 +1993,7 @@ impl Core {
                         p.account_id == req.account_id
                             && p.direction == req_dir
                             && p.shares > Decimal::ZERO
+                            && (p.expires_at_ms == 0 || p.expires_at_ms > now_ms)
                             && p.strategy != strategy_name
                     })
                     .map(|p| p.strategy.clone())
@@ -2001,7 +2002,11 @@ impl Core {
                     if o.account_id == req.account_id
                         && o.side == Side::Buy
                         && o.status.is_live()
+                        && !o.cancel_requested
                         && !crate::risk::is_close_intent(&o.internal_key)
+                        && (req.round_slot == 0
+                            || o.round_slot == 0
+                            || o.round_slot == req.round_slot)
                         && crate::service::parse_direction(&o.direction) == req_dir
                         && o.strategy != strategy_name
                     {
@@ -2018,37 +2023,43 @@ impl Core {
                     cap_kelly_upside = true;
                 }
             }
-            // Cross-asset same-direction concentration discount (Smart Routing):
-            // when unattended Smart Routing is active on directional `*_maker`
-            // strategies and the account already holds same-direction directional
-            // exposure on other correlated crypto assets (e.g. BTC + ETH + SOL +
-            // XRP) — even on cold start before `strategy_corr_pairs` warms up —
-            // shrink size via `1 / sqrt(1 + 0.75 * k)` and take the tighter of
-            // strategy-level and cross-asset concentration without double-counting.
+            // Unified directional concentration discount under Smart Routing
+            // (covers `*_maker`, `*_taker`, and `mined_*` Directional strategies):
+            // penalizes both same-asset multi-strategy stacking (beta = 1.0)
+            // and cross-asset same-direction crypto stacking (beta = 0.75)
+            // even on cold start before `strategy_corr_pairs` warms up,
+            // taking the tighter of empirical and structural discounts.
             let is_smart_routed_directional = self.spot_panic_guard.auto_route_enabled()
-                && strategy_name.ends_with("_maker")
+                && (strategy_name.ends_with("_maker")
+                    || strategy_name.ends_with("_taker")
+                    || strategy_name.starts_with("mined_"))
                 && crate::risk::bulkhead::StrategyCategory::classify(strategy_name)
                     == crate::risk::bulkhead::StrategyCategory::Directional;
             if is_smart_routed_directional {
-                let mut same_dir_other_assets: Vec<String> = self
-                    .positions
-                    .open_positions()
-                    .iter()
-                    .filter(|p| {
-                        p.account_id == req.account_id
-                            && p.direction == req_dir
-                            && p.shares > Decimal::ZERO
-                            && (p.expires_at_ms == 0 || p.expires_at_ms > now_ms)
-                            && crate::risk::bulkhead::StrategyCategory::classify(&p.strategy)
-                                == crate::risk::bulkhead::StrategyCategory::Directional
-                            && !p.asset.eq_ignore_ascii_case(&req.asset)
-                    })
-                    .map(|p| p.asset.clone())
-                    .collect();
+                let mut same_asset_other_strategies: HashSet<String> = HashSet::new();
+                let mut same_dir_other_assets: Vec<String> = Vec::new();
+                for p in self.positions.open_positions() {
+                    if p.account_id == req.account_id
+                        && p.direction == req_dir
+                        && p.shares > Decimal::ZERO
+                        && (p.expires_at_ms == 0 || p.expires_at_ms > now_ms)
+                        && crate::risk::bulkhead::StrategyCategory::classify(&p.strategy)
+                            == crate::risk::bulkhead::StrategyCategory::Directional
+                    {
+                        if p.asset.eq_ignore_ascii_case(&req.asset) {
+                            if p.strategy != strategy_name {
+                                same_asset_other_strategies.insert(p.strategy.clone());
+                            }
+                        } else {
+                            same_dir_other_assets.push(p.asset.clone());
+                        }
+                    }
+                }
                 for o in self.ome.live_orders() {
                     if o.account_id == req.account_id
                         && o.side == Side::Buy
                         && o.status.is_live()
+                        && !o.cancel_requested
                         && !crate::risk::is_close_intent(&o.internal_key)
                         && (req.round_slot == 0
                             || o.round_slot == 0
@@ -2056,18 +2067,23 @@ impl Core {
                         && crate::risk::bulkhead::StrategyCategory::classify(&o.strategy)
                             == crate::risk::bulkhead::StrategyCategory::Directional
                         && crate::service::parse_direction(&o.direction) == req_dir
-                        && !o.asset.eq_ignore_ascii_case(&req.asset)
                     {
-                        same_dir_other_assets.push(o.asset.clone());
+                        if o.asset.eq_ignore_ascii_case(&req.asset) {
+                            if o.strategy != strategy_name {
+                                same_asset_other_strategies.insert(o.strategy.clone());
+                            }
+                        } else {
+                            same_dir_other_assets.push(o.asset.clone());
+                        }
                     }
                 }
-                let (asset_scale, has_corr_assets) =
-                    crate::attribution::cross_asset_directional_scale(
-                        &req.asset,
-                        &same_dir_other_assets,
-                    );
-                if has_corr_assets {
-                    corr_scale = corr_scale.min(asset_scale);
+                let (conc_scale, has_conc) = crate::attribution::directional_concentration_scale(
+                    &req.asset,
+                    same_asset_other_strategies.len(),
+                    &same_dir_other_assets,
+                );
+                if has_conc {
+                    corr_scale = corr_scale.min(conc_scale);
                     cap_kelly_upside = true;
                 }
             }
@@ -2128,7 +2144,8 @@ impl Core {
             // rounding back up to 5 full shares and violating risk budgets.
             let severe_risk_throttle = dd_scale < Decimal::ONE
                 || probation_scale < Decimal::ONE
-                || calib_scale < Decimal::ONE;
+                || calib_scale < Decimal::ONE
+                || corr_scale < Decimal::ONE;
             if is_live_poly
                 && combined_scale < Decimal::ONE
                 && scaled < venue_floor
@@ -2737,6 +2754,147 @@ mod startup_warmup_tests {
             eth_dn.size,
             dec!(20),
             "opposite-direction ETH DOWN must not be discounted by BTC UP"
+        );
+    }
+
+    #[test]
+    fn same_asset_multi_strategy_and_taker_directional_stacking_are_discounted() {
+        use crate::model::{FillPolicy, Mode, OrderRequest, Side, default_account_id};
+        use rust_decimal_macros::dec;
+
+        let mut core = Core::new(CoreConfig {
+            mode: Mode::Dry,
+            dry_seed_balance: dec!(500),
+            trade_log_path: None,
+            order_log_path: None,
+            position_log_path: None,
+            ..Default::default()
+        });
+        core.set_balance(dec!(500));
+        core.spot_panic_guard.set_auto_route(true);
+        let now_ms = 1_700_000_200_000_i64;
+        let active_slot = (now_ms / 300_000) * 300;
+        let expired_slot = active_slot - 300;
+
+        // Active directional BTC UP position held by strategy A.
+        core.book_snapshot(
+            "tok-btc-up",
+            vec![(dec!(0.50), dec!(100))],
+            vec![(dec!(0.52), dec!(100))],
+            now_ms,
+        );
+        core.place(
+            OrderRequest {
+                strategy: "late_drift_5m_maker".into(),
+                asset: "BTC".into(),
+                direction: "up".into(),
+                token_id: "tok-btc-up".into(),
+                condition_id: "cond-btc".into(),
+                side: Side::Buy,
+                price: dec!(0.52),
+                size: dec!(20),
+                mode: FillPolicy::Taker,
+                internal_key: "strat-a-btc-up".into(),
+                round_slot: active_slot,
+                account_id: default_account_id(),
+            },
+            0,
+            now_ms,
+        )
+        .expect("btc up fill");
+
+        // 1. Non-maker directional strategy (e.g., mined taker impulse) stacking BTC UP
+        // on cold start (empty strategy_corr_pairs, auto_route on): 1/sqrt(2) ~= 0.7071.
+        let mut taker_btc_up = OrderRequest {
+            strategy: "mined_btc_impulse_taker".into(),
+            asset: "BTC".into(),
+            direction: "up".into(),
+            token_id: "tok-btc-up".into(),
+            condition_id: "cond-btc".into(),
+            side: Side::Buy,
+            price: dec!(0.52),
+            size: dec!(20),
+            mode: FillPolicy::Taker,
+            internal_key: "strat-b-btc-up".into(),
+            round_slot: active_slot,
+            account_id: default_account_id(),
+        };
+        assert!(core.apply_tiered_quant_sizing(
+            &mut taker_btc_up,
+            "mined_btc_impulse_taker",
+            100,
+            true,
+            now_ms
+        ));
+        assert!(
+            taker_btc_up.size > dec!(14.0) && taker_btc_up.size < dec!(14.2),
+            "expected ~0.7071x same-asset multi-strategy discount, got {}",
+            taker_btc_up.size
+        );
+
+        // 2. Non-maker directional strategy entering ETH UP alongside BTC UP: 1/sqrt(1.75) ~= 0.7559.
+        let mut taker_eth_up = OrderRequest {
+            strategy: "mined_eth_impulse_taker".into(),
+            asset: "ETH".into(),
+            direction: "up".into(),
+            token_id: "tok-eth-up".into(),
+            condition_id: "cond-eth".into(),
+            side: Side::Buy,
+            price: dec!(0.52),
+            size: dec!(20),
+            mode: FillPolicy::Taker,
+            internal_key: "strat-b-eth-up".into(),
+            round_slot: active_slot,
+            account_id: default_account_id(),
+        };
+        assert!(core.apply_tiered_quant_sizing(
+            &mut taker_eth_up,
+            "mined_eth_impulse_taker",
+            100,
+            true,
+            now_ms
+        ));
+        assert!(
+            taker_eth_up.size > dec!(15.0) && taker_eth_up.size < dec!(15.2),
+            "expected ~0.7559x cross-asset discount for non-maker directional strategy, got {}",
+            taker_eth_up.size
+        );
+
+        // 3. Expired prior-round position on a correlated peer must NOT discount next round.
+        core.strategy_corr_pairs.insert(
+            crate::attribution::canonical_strategy_pair(
+                "late_drift_5m_maker",
+                "mined_sol_impulse_taker",
+            ),
+            0.95,
+        );
+        let mut next_round_sol = OrderRequest {
+            strategy: "mined_sol_impulse_taker".into(),
+            asset: "SOL".into(),
+            direction: "up".into(),
+            token_id: "tok-sol-up".into(),
+            condition_id: "cond-sol".into(),
+            side: Side::Buy,
+            price: dec!(0.52),
+            size: dec!(20),
+            mode: FillPolicy::Taker,
+            internal_key: "strat-c-sol-up".into(),
+            round_slot: expired_slot + 600,
+            account_id: default_account_id(),
+        };
+        // Advance now_ms past the active_slot's expiry so BTC position is expired.
+        let after_expiry_ms = (active_slot + 301) * 1_000;
+        assert!(core.apply_tiered_quant_sizing(
+            &mut next_round_sol,
+            "mined_sol_impulse_taker",
+            250,
+            true,
+            after_expiry_ms
+        ));
+        assert_eq!(
+            next_round_sol.size,
+            dec!(20),
+            "expired prior-round correlated peer must not discount the next round"
         );
     }
 }
