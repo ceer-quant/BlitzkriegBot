@@ -5,7 +5,7 @@
 //! `manifest.json` (with exact SHA-256 checksum and Shadow-Evolution `tunables`),
 //! `blueprint.json` (v2 schema), `README.md`, and `mining_provenance.json`.
 
-use crate::genome::{AssetFilter, StrategyGenome};
+use crate::genome::{AssetFilter, ExecutionMode, StrategyGenome};
 use crate::screener::ScreenMetrics;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -102,6 +102,99 @@ pub fn render_strategy_lua(g: &StrategyGenome, decimal_lib: &str) -> String {
     let reason = g.id.replace('_', "-");
     let desc = g.describe();
     let decimal_block = decimal_lib.trim_end();
+    let offset_ticks_default = g.maker_offset_ticks.unwrap_or(1).clamp(1, 3);
+    let thesis_rev_default = g.thesis_death_reversal_bps.unwrap_or(6.0).clamp(3.0, 15.0);
+
+    let thesis_death_block = if g.execution_mode.has_thesis_death() {
+        format!(
+            r#"-- Spot-reversal thesis-death guard for Taker impulse entries.
+function bk_thesis_death(pos, _ctx)
+    if type(pos) ~= "table" or type(pos.token_id) ~= "string" or type(pos.condition_id) ~= "string" then
+        return false
+    end
+    local round = bk.round()
+    if round == nil or type(round.time_left_sec) ~= "number" or round.time_left_sec < 25 then
+        return false
+    end
+    local now_ms = (bk.now_ms and bk.now_ms()) or tonumber(round.now_ms) or 0
+    if now_ms <= 0 then return false end
+    local params = bk.params() or {{}}
+    local rev_bps = num_param(params, "thesis_death_reversal_bps", {thesis_rev_default:.1})
+    local markets = bk.markets() or {{}}
+    local asset, dir_sign = nil, nil
+    for _, m in ipairs(markets) do
+        if m.condition_id == pos.condition_id then
+            asset = m.asset
+            if m.up_token == pos.token_id then
+                dir_sign = 1.0
+            elseif m.down_token == pos.token_id then
+                dir_sign = -1.0
+            end
+            break
+        end
+    end
+    if asset == nil or dir_sign == nil then return false end
+    local sp = record_spot(asset, now_ms)
+    if sp == nil then return false end
+    local sr15 = spot_ret_bps(asset, sp, now_ms, 15000) * dir_sign
+    local sr5 = spot_ret_bps(asset, sp, now_ms, 5000) * dir_sign
+    return sr15 <= -rev_bps and sr5 <= -(rev_bps * 0.5)
+end"#
+        )
+    } else {
+        "-- Pure 0%-fee Maker-Entry + Hold-to-Settlement:\n-- thesis-death is explicitly opted out so binary contracts settle at $1.00/$0.00\n-- without taker exit fees or mid-round noise stop-outs.\nfunction bk_thesis_death(_pos, _ctx)\n    return false\nend".to_string()
+    };
+
+    let mode_param_line = match g.execution_mode {
+        ExecutionMode::MakerStepDownPassive => format!(
+            "    local maker_offset_ticks = int_param(params, \"maker_offset_ticks\", {offset_ticks_default})"
+        ),
+        ExecutionMode::MakerHoldToSettlement | ExecutionMode::TakerImpulseHold => String::new(),
+    };
+
+    let px_bound_expr = match g.execution_mode {
+        ExecutionMode::TakerImpulseHold => "ask >= min_px and ask <= max_px",
+        ExecutionMode::MakerHoldToSettlement | ExecutionMode::MakerStepDownPassive => {
+            "bid >= min_px and bid <= max_px"
+        }
+    };
+
+    let entry_emit_block = match g.execution_mode {
+        ExecutionMode::MakerHoldToSettlement => format!(
+            r#"                                if ({signal_expr}) and bid >= 0.02 and bid < ask then
+                                    round_entries[cond] = used + 1
+                                    out.entries[#out.entries + 1] = {{
+                                        token = tok,
+                                        price = fmt_px(bid),
+                                        reason = "{reason}",
+                                    }}
+                                    break
+                                end"#
+        ),
+        ExecutionMode::MakerStepDownPassive => format!(
+            r#"                                local limit_px = bid - maker_offset_ticks * 0.01
+                                if ({signal_expr}) and limit_px >= 0.02 and limit_px < ask then
+                                    round_entries[cond] = used + 1
+                                    out.entries[#out.entries + 1] = {{
+                                        token = tok,
+                                        price = fmt_px(limit_px),
+                                        reason = "{reason}",
+                                    }}
+                                    break
+                                end"#
+        ),
+        ExecutionMode::TakerImpulseHold => format!(
+            r#"                                if ({signal_expr}) and ask >= 0.02 and ask <= 0.98 then
+                                    round_entries[cond] = used + 1
+                                    out.entries[#out.entries + 1] = {{
+                                        token = tok,
+                                        price = fmt_px(ask),
+                                        reason = "{reason}",
+                                    }}
+                                    break
+                                end"#
+        ),
+    };
 
     format!(
         r#"-- {id} — {title}
@@ -112,12 +205,7 @@ pub fn render_strategy_lua(g: &StrategyGenome, decimal_lib: &str) -> String {
 {decimal_block}
 -- END common/decimal.lua
 
--- Pure 0%-fee Maker-Entry + Hold-to-Settlement:
--- thesis-death is explicitly opted out so binary contracts settle at $1.00/$0.00
--- without taker exit fees or mid-round noise stop-outs.
-function bk_thesis_death(_pos, _ctx)
-    return false
-end
+{thesis_death_block}
 
 local mid_hist = {{}}
 local spot_hist = {{}}
@@ -276,6 +364,7 @@ function bk_evaluate()
     local max_tl = int_param(params, "max_time_left", {max_tl})
     local max_spread = num_param(params, "max_spread", {max_spread:.2})
     local max_entries = int_param(params, "max_entries_per_round", {max_entries})
+{mode_param_line}
 
     -- Always record spot & mid across the entire round before time-window filtering
     local markets = bk.markets()
@@ -321,7 +410,7 @@ function bk_evaluate()
                         local ask = tonumber(book.best_ask)
                         local mid = tonumber(book.mid)
                         local obi = tonumber(book.obi) or 0
-                        if bid ~= nil and ask ~= nil and mid ~= nil and bid >= min_px and bid <= max_px then
+                        if bid ~= nil and ask ~= nil and mid ~= nil and {px_bound_expr} then
                             local spread = ask - bid
                             if spread >= 0 and spread <= max_spread then
                                 local dir_sign = is_up and 1 or -1
@@ -338,15 +427,7 @@ function bk_evaluate()
                                 local drop25 = (hi25 ~= nil) and (hi25 - mid) or 0
                                 local range25 = (hi25 ~= nil and lo25 ~= nil) and (hi25 - lo25) or 0
                                 local aligned_fav_cnt = is_up and up_fav_cnt or dn_fav_cnt
-                                if ({signal_expr}) and bid >= 0.02 and bid < ask then
-                                    round_entries[cond] = used + 1
-                                    out.entries[#out.entries + 1] = {{
-                                        token = tok,
-                                        price = fmt_px(bid),
-                                        reason = "{reason}",
-                                    }}
-                                    break
-                                end
+{entry_emit_block}
                             end
                         end
                     end
@@ -362,14 +443,16 @@ end
         gen = g.generation,
         desc = desc,
         decimal_block = decimal_block,
+        thesis_death_block = thesis_death_block,
         min_px = g.min_px,
         max_px = g.max_px,
         min_tl = g.min_time_left,
         max_tl = g.max_time_left,
         max_spread = g.max_spread,
         max_entries = g.max_entries_per_round,
-        signal_expr = signal_expr,
-        reason = reason,
+        mode_param_line = mode_param_line,
+        px_bound_expr = px_bound_expr,
+        entry_emit_block = entry_emit_block,
     )
 }
 
@@ -396,6 +479,50 @@ pub fn emit_strategy_package(
     fs::write(dir.join("strategy.lua"), &lua_src)?;
 
     let timing_floor = g.min_time_left.clamp(10, 30);
+    let entry_maker = g.execution_mode.is_maker();
+    let thesis_death = g.execution_mode.has_thesis_death();
+    let mut tunables = serde_json::Map::new();
+    tunables.insert(
+        "min_px".to_string(),
+        serde_json::json!({ "type": "decimal", "default": format!("{:.2}", g.min_px), "min": "0.02", "max": "0.95" }),
+    );
+    tunables.insert(
+        "max_px".to_string(),
+        serde_json::json!({ "type": "decimal", "default": format!("{:.2}", g.max_px), "min": "0.05", "max": "0.98" }),
+    );
+    tunables.insert(
+        "min_time_left".to_string(),
+        serde_json::json!({ "type": "int", "default": g.min_time_left.to_string(), "min": "10", "max": "280" }),
+    );
+    tunables.insert(
+        "max_time_left".to_string(),
+        serde_json::json!({ "type": "int", "default": g.max_time_left.to_string(), "min": "30", "max": "295" }),
+    );
+    tunables.insert(
+        "max_spread".to_string(),
+        serde_json::json!({ "type": "decimal", "default": format!("{:.2}", g.max_spread), "min": "0.01", "max": "0.15" }),
+    );
+    tunables.insert(
+        "max_entries_per_round".to_string(),
+        serde_json::json!({ "type": "int", "default": g.max_entries_per_round.to_string(), "min": "1", "max": "4" }),
+    );
+    match g.execution_mode {
+        ExecutionMode::MakerStepDownPassive => {
+            let ticks = g.maker_offset_ticks.unwrap_or(1).clamp(1, 3);
+            tunables.insert(
+                "maker_offset_ticks".to_string(),
+                serde_json::json!({ "type": "int", "default": ticks.to_string(), "min": "1", "max": "3" }),
+            );
+        }
+        ExecutionMode::TakerImpulseHold => {
+            let rev = g.thesis_death_reversal_bps.unwrap_or(6.0).clamp(3.0, 15.0);
+            tunables.insert(
+                "thesis_death_reversal_bps".to_string(),
+                serde_json::json!({ "type": "decimal", "default": format!("{rev:.1}"), "min": "3.0", "max": "15.0" }),
+            );
+        }
+        ExecutionMode::MakerHoldToSettlement => {}
+    }
     let manifest = serde_json::json!({
         "name": g.id,
         "version": format!("0.{}.0", g.generation + 1),
@@ -405,20 +532,13 @@ pub fn emit_strategy_package(
         "author": "BlitzkriegBot-StrategyMiner",
         "description": g.describe(),
         "holds_to_settlement": true,
-        "entry_maker": true,
+        "entry_maker": entry_maker,
         "gate_exemptions": {
             "timing": true,
             "momentum": true,
             "timing_min_time_left_sec": timing_floor
         },
-        "tunables": {
-            "min_px": { "type": "decimal", "default": format!("{:.2}", g.min_px), "min": "0.02", "max": "0.95" },
-            "max_px": { "type": "decimal", "default": format!("{:.2}", g.max_px), "min": "0.05", "max": "0.98" },
-            "min_time_left": { "type": "int", "default": g.min_time_left.to_string(), "min": "10", "max": "280" },
-            "max_time_left": { "type": "int", "default": g.max_time_left.to_string(), "min": "30", "max": "295" },
-            "max_spread": { "type": "decimal", "default": format!("{:.2}", g.max_spread), "min": "0.01", "max": "0.15" },
-            "max_entries_per_round": { "type": "int", "default": g.max_entries_per_round.to_string(), "min": "1", "max": "4" }
-        }
+        "tunables": tunables
     });
     fs::write(
         dir.join("manifest.json"),
@@ -431,9 +551,9 @@ pub fn emit_strategy_package(
         "meta": {
             "description": g.describe(),
             "holds_to_settlement": true,
-            "entry_maker": true,
+            "entry_maker": entry_maker,
             "once_per_round": true,
-            "thesis_death": false
+            "thesis_death": thesis_death
         },
         "nodes": [
             { "id": "c_tl_min", "type": "condition", "params": { "field": "tick.time_left_sec", "op": ">=", "value": g.min_time_left } },

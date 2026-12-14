@@ -70,11 +70,39 @@ pub enum AssetFilter {
 }
 
 /// Execution style for emitted Lua strategies.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ExecutionMode {
-    /// Pure 0%-fee Maker entry + 0%-fee hold-to-settlement (no stop-loss whipsaw).
+    /// Pure 0%-fee Maker entry at best bid + hold-to-settlement.
+    #[default]
     MakerHoldToSettlement,
+    /// Passive 0%-fee Maker resting `maker_offset_ticks` below best bid to capture
+    /// adverse-selection cushion and dip-rebound payoff skew.
+    MakerStepDownPassive,
+    /// Aggressive Taker crossing best ask on short-lived spot/cross-asset impulse
+    /// spillover, guarded by a spot-reversal `bk_thesis_death` exit.
+    TakerImpulseHold,
+}
+
+impl ExecutionMode {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::MakerHoldToSettlement => "Pure-Maker Hold-to-Settlement",
+            Self::MakerStepDownPassive => "Passive Step-Down Maker Hold-to-Settlement",
+            Self::TakerImpulseHold => "Taker Impulse Hold (Spot-Reversal Guard)",
+        }
+    }
+
+    pub fn is_maker(self) -> bool {
+        matches!(
+            self,
+            Self::MakerHoldToSettlement | Self::MakerStepDownPassive
+        )
+    }
+
+    pub fn has_thesis_death(self) -> bool {
+        matches!(self, Self::TakerImpulseHold)
+    }
 }
 
 /// Declarative, evolvable strategy genome that compiles deterministically into
@@ -84,6 +112,7 @@ pub struct StrategyGenome {
     pub id: String,
     pub title: String,
     pub regime: MarketRegime,
+    #[serde(default)]
     pub execution_mode: ExecutionMode,
     pub asset_filter: AssetFilter,
     pub min_px: f64,
@@ -92,6 +121,12 @@ pub struct StrategyGenome {
     pub max_time_left: i64,
     pub max_spread: f64,
     pub max_entries_per_round: i64,
+
+    // Mode-specific execution parameters (optional for backwards compatibility)
+    #[serde(default)]
+    pub maker_offset_ticks: Option<i64>,
+    #[serde(default)]
+    pub thesis_death_reversal_bps: Option<f64>,
 
     // Spot volatility & momentum predicates (optional thresholds)
     pub min_vol60_bps: Option<f64>,
@@ -145,6 +180,8 @@ impl StrategyGenome {
             max_time_left: window.max_time_left,
             max_spread: window.max_spread,
             max_entries_per_round: 1,
+            maker_offset_ticks: None,
+            thesis_death_reversal_bps: None,
             min_vol60_bps: None,
             max_vol60_bps: None,
             min_sr5_bps: None,
@@ -216,9 +253,16 @@ impl StrategyGenome {
         if let Some(v) = self.min_aligned_fav_cnt {
             parts.push(format!("aligned_fav >= {v}"));
         }
+        if let Some(t) = self.maker_offset_ticks {
+            parts.push(format!("offset_ticks={t}"));
+        }
+        if let Some(r) = self.thesis_death_reversal_bps {
+            parts.push(format!("thesis_rev>={r:.1} bps"));
+        }
         format!(
-            "[{}] Pure-Maker Hold-to-Settlement ({})",
+            "[{}] {} ({})",
             self.regime.label(),
+            self.execution_mode.label(),
             parts.join(", ")
         )
     }
@@ -682,6 +726,81 @@ pub fn seed_genomes() -> Vec<StrategyGenome> {
     g.min_sr15_bps = Some(6.0);
     seeds.push(g);
 
+    // 9. Multi-mechanism execution seeds (Taker impulse + Passive step-down maker)
+    let mut g = StrategyGenome::base(
+        "mined_taker_btc_lead_spillover",
+        "BTC-to-Alt Taker Impulse Spillover",
+        MarketRegime::CrossAssetSync,
+        PriceTimeWindow {
+            min_px: 0.35,
+            max_px: 0.68,
+            min_time_left: 35,
+            max_time_left: 240,
+            max_spread: 0.02,
+        },
+    );
+    g.execution_mode = ExecutionMode::TakerImpulseHold;
+    g.asset_filter = AssetFilter::AltsOnly;
+    g.min_btc_sr15_bps = Some(10.0);
+    g.min_sr5_bps = Some(3.0);
+    g.thesis_death_reversal_bps = Some(6.0);
+    seeds.push(g);
+
+    let mut g = StrategyGenome::base(
+        "mined_taker_panic_impulse",
+        "Panic Spot-Impulse Taker",
+        MarketRegime::PanicExtremeVol,
+        PriceTimeWindow {
+            min_px: 0.45,
+            max_px: 0.78,
+            min_time_left: 30,
+            max_time_left: 220,
+            max_spread: 0.03,
+        },
+    );
+    g.execution_mode = ExecutionMode::TakerImpulseHold;
+    g.min_vol60_bps = Some(24.0);
+    g.min_sr15_bps = Some(10.0);
+    g.min_s_open_bps = Some(10.0);
+    g.thesis_death_reversal_bps = Some(8.0);
+    seeds.push(g);
+
+    let mut g = StrategyGenome::base(
+        "mined_passive_dip_cushion",
+        "Step-Down Passive Dip-Rebound Maker",
+        MarketRegime::OpeningMicrostructure,
+        PriceTimeWindow {
+            min_px: 0.45,
+            max_px: 0.84,
+            min_time_left: 30,
+            max_time_left: 260,
+            max_spread: 0.04,
+        },
+    );
+    g.execution_mode = ExecutionMode::MakerStepDownPassive;
+    g.maker_offset_ticks = Some(1);
+    g.min_drop25 = Some(0.03);
+    g.min_s_open_bps = Some(6.0);
+    seeds.push(g);
+
+    let mut g = StrategyGenome::base(
+        "mined_passive_panic_vacuum",
+        "Panic Liquidity-Vacuum Step-Down Maker",
+        MarketRegime::PanicExtremeVol,
+        PriceTimeWindow {
+            min_px: 0.40,
+            max_px: 0.85,
+            min_time_left: 25,
+            max_time_left: 240,
+            max_spread: 0.06,
+        },
+    );
+    g.execution_mode = ExecutionMode::MakerStepDownPassive;
+    g.maker_offset_ticks = Some(2);
+    g.min_vol60_bps = Some(22.0);
+    g.min_drop25 = Some(0.04);
+    seeds.push(g);
+
     seeds
 }
 
@@ -769,6 +888,43 @@ pub fn mutate_genome(
         let nv = (v + rng.range_f64(-3.0, 4.0)).round().clamp(10.0, 35.0);
         child.min_vol60_bps = Some(nv);
         notes.push(format!("vol>={nv:.0}"));
+    }
+    // Occasionally explore an adjacent execution mechanism so evolution can
+    // compare passive maker, step-down maker, and impulse taker empirically.
+    if rng.next_f64() < 0.15 {
+        let has_impulse = child.min_sr15_bps.is_some()
+            || child.min_sr5_bps.is_some()
+            || child.min_btc_sr15_bps.is_some();
+        child.execution_mode = match parent.execution_mode {
+            ExecutionMode::MakerHoldToSettlement if has_impulse && rng.next_f64() < 0.5 => {
+                ExecutionMode::TakerImpulseHold
+            }
+            ExecutionMode::MakerHoldToSettlement => ExecutionMode::MakerStepDownPassive,
+            ExecutionMode::MakerStepDownPassive => ExecutionMode::MakerHoldToSettlement,
+            ExecutionMode::TakerImpulseHold => ExecutionMode::MakerHoldToSettlement,
+        };
+        notes.push(format!("mode={:?}", child.execution_mode));
+    }
+    match child.execution_mode {
+        ExecutionMode::MakerHoldToSettlement => {
+            child.maker_offset_ticks = None;
+            child.thesis_death_reversal_bps = None;
+        }
+        ExecutionMode::MakerStepDownPassive => {
+            let base = child.maker_offset_ticks.unwrap_or(1);
+            let delta = if rng.next_f64() < 0.5 { -1 } else { 1 };
+            let nt = (base + delta).clamp(1, 3);
+            child.maker_offset_ticks = Some(nt);
+            child.thesis_death_reversal_bps = None;
+            notes.push(format!("offset_ticks={nt}"));
+        }
+        ExecutionMode::TakerImpulseHold => {
+            let base = child.thesis_death_reversal_bps.unwrap_or(6.0);
+            let nr = (base + rng.range_f64(-2.0, 2.0)).round().clamp(3.0, 15.0);
+            child.thesis_death_reversal_bps = Some(nr);
+            child.maker_offset_ticks = None;
+            notes.push(format!("thesis_rev>={nr:.0}"));
+        }
     }
     child.mutation_note = notes.join(", ");
     child

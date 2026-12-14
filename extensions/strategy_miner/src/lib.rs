@@ -477,4 +477,137 @@ mod tests {
         );
         let _ = fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn multi_execution_mode_seeds_emit_and_screen_honestly() {
+        use crate::corpus::{CorpusProfile, MicroSnapshot, ParsedCorpus};
+        use crate::genome::{ExecutionMode, PriceTimeWindow, StrategyGenome};
+        use crate::screener::{screen_genome, taker_fee_per_share};
+        use std::collections::{HashMap, HashSet};
+
+        let seeds = seed_genomes();
+        let modes: HashSet<ExecutionMode> = seeds.iter().map(|g| g.execution_mode).collect();
+        assert!(modes.contains(&ExecutionMode::MakerHoldToSettlement));
+        assert!(modes.contains(&ExecutionMode::MakerStepDownPassive));
+        assert!(modes.contains(&ExecutionMode::TakerImpulseHold));
+
+        let dir = std::env::temp_dir().join(format!("bk_miner_modes_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        // Verify emitted Lua, manifest, and blueprint for TakerImpulseHold and MakerStepDownPassive.
+        let taker_seed = seeds
+            .iter()
+            .find(|g| g.execution_mode == ExecutionMode::TakerImpulseHold)
+            .unwrap();
+        let taker_pkg =
+            emit_strategy_package(taker_seed, &dir, "-- test decimal", None, 999).unwrap();
+        let taker_lua = fs::read_to_string(taker_pkg.dir.join("strategy.lua")).unwrap();
+        assert!(taker_lua.contains("price = fmt_px(ask)"));
+        assert!(taker_lua.contains("thesis_death_reversal_bps"));
+        assert_eq!(sha256_hex(taker_lua.as_bytes()), taker_pkg.sha256);
+        let taker_manifest: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(taker_pkg.dir.join("manifest.json")).unwrap())
+                .unwrap();
+        assert_eq!(taker_manifest["entry_maker"], serde_json::json!(false));
+        assert!(taker_manifest["tunables"]["thesis_death_reversal_bps"].is_object());
+        let taker_bp: serde_json::Value = serde_json::from_str(
+            &fs::read_to_string(taker_pkg.dir.join("blueprint.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(taker_bp["meta"]["entry_maker"], serde_json::json!(false));
+        assert_eq!(taker_bp["meta"]["thesis_death"], serde_json::json!(true));
+
+        let passive_seed = seeds
+            .iter()
+            .find(|g| g.execution_mode == ExecutionMode::MakerStepDownPassive)
+            .unwrap();
+        let passive_pkg =
+            emit_strategy_package(passive_seed, &dir, "-- test decimal", None, 999).unwrap();
+        let passive_lua = fs::read_to_string(passive_pkg.dir.join("strategy.lua")).unwrap();
+        assert!(passive_lua.contains("maker_offset_ticks"));
+        assert!(passive_lua.contains("price = fmt_px(limit_px)"));
+        let passive_manifest: serde_json::Value = serde_json::from_str(
+            &fs::read_to_string(passive_pkg.dir.join("manifest.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(passive_manifest["entry_maker"], serde_json::json!(true));
+        assert!(passive_manifest["tunables"]["maker_offset_ticks"].is_object());
+
+        // Verify screener deducts taker fee for TakerImpulseHold and enforces drop25 for MakerStepDownPassive.
+        let mut outcomes = HashMap::new();
+        outcomes.insert("tok_up".to_string(), 1.0);
+        let snap = MicroSnapshot {
+            slot: 1,
+            time_left_sec: 90.0,
+            asset: "ETH".to_string(),
+            condition_id: "cond_1".to_string(),
+            token_id: "tok_up".to_string(),
+            is_up: true,
+            best_bid: 0.50,
+            best_ask: 0.51,
+            mid: 0.505,
+            obi: 0.1,
+            sr5_bps: 5.0,
+            sr15_bps: 12.0,
+            sr30_bps: 15.0,
+            s_open_bps: 12.0,
+            vol60_bps: 20.0,
+            drop25: 0.02,
+            range25: 0.03,
+            avg25: 0.50,
+            btc_sr15_bps: 12.0,
+            eth_sr15_bps: 12.0,
+            sol_sr15_bps: 10.0,
+            btc_open_bps: 10.0,
+            aligned_fav_cnt: 2,
+        };
+        let corpus = ParsedCorpus {
+            profile: CorpusProfile {
+                corpus_path: "test".to_string(),
+                total_events: 1,
+                rounds: 1,
+                tokens: 1,
+                settled_tokens: 1,
+                snapshots: 1,
+                regime_ticks: std::collections::BTreeMap::new(),
+            },
+            snapshots: vec![snap],
+            outcomes,
+        };
+        let win = PriceTimeWindow {
+            min_px: 0.40,
+            max_px: 0.70,
+            min_time_left: 30,
+            max_time_left: 200,
+            max_spread: 0.03,
+        };
+        let maker_g = StrategyGenome::base("m_base", "M", MarketRegime::MidRoundTrend, win);
+        let mut taker_g = StrategyGenome::base("t_base", "T", MarketRegime::MidRoundTrend, win);
+        taker_g.execution_mode = ExecutionMode::TakerImpulseHold;
+        let mut passive_g = StrategyGenome::base("p_base", "P", MarketRegime::MidRoundTrend, win);
+        passive_g.execution_mode = ExecutionMode::MakerStepDownPassive;
+        passive_g.maker_offset_ticks = Some(2);
+
+        let m_res = screen_genome(&maker_g, &corpus, 10.0);
+        let t_res = screen_genome(&taker_g, &corpus, 10.0);
+        let p_res = screen_genome(&passive_g, &corpus, 10.0);
+        assert_eq!(m_res.trades, 1);
+        assert_eq!(t_res.trades, 1);
+        assert_eq!(p_res.trades, 1);
+        assert!(taker_fee_per_share(0.51) > 0.0);
+        assert!(
+            t_res.net_pnl_usd < m_res.net_pnl_usd,
+            "taker net PnL {} must be below 0%-fee maker {} due to spread + taker fee",
+            t_res.net_pnl_usd,
+            m_res.net_pnl_usd
+        );
+        assert!(
+            p_res.net_pnl_usd > m_res.net_pnl_usd,
+            "step-down passive maker net PnL {} must exceed top-of-book maker {} when filled",
+            p_res.net_pnl_usd,
+            m_res.net_pnl_usd
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
