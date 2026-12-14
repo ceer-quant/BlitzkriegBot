@@ -22,7 +22,7 @@
 
 默认 dry 模拟，策略安装后默认关闭。实盘涉及真实资金风险，需要充分验证与明确授权；本项目不构成投资建议。
 
-仓库 [`user_layer/strategies_lua/`](./user_layer/strategies_lua/) 已完整开源 **64 套与智能路由（`SpotPanicGuard`）100% 兼容的 Lua 策略包**（每个策略目录均公开完整 `strategy.lua`、`manifest.json` 全部可调参数与 `blueprint.json`），面向 **5 分钟（`300s`）轮次**设计，配合 v0.4.5 度量与选拔层（`Probation` 观察期、统一 EV 归因与 95% Bootstrap 统计门）及 **Stone 官方回测引擎（`blitzkrieg-core --backtest`）** 进行样本外验真。离线回测不代表实盘承诺，`DRY_RUN` 出厂默认 `true`。详见 [西蒙斯策略挖掘引擎与 64 策略池](./docs/strategy-miner.md) 与 [智能路由](./docs/regime-detector.md)。
+仓库 [`user_layer/strategies_lua/`](./user_layer/strategies_lua/) 已完整开源 **24 套与智能路由（`SpotPanicGuard` + `MarketPattern` 六大微观形态）100% 兼容的正交 Lua 策略包**（每个策略目录均公开完整 `strategy.lua`、`manifest.json` 全部可调参数与 `blueprint.json`），面向 **5 分钟（`300s`）轮次**设计，配合度量与选拔层（`Probation` 观察期、统一 EV 归因与 95% Bootstrap 统计门）及 **Stone 官方回测引擎（`blitzkrieg-core --backtest`）** 进行样本外验真。离线回测不代表实盘承诺，`DRY_RUN` 出厂默认 `true`。详见 [策略库总览（24 套现役策略池）](./docs/strategies/index.md)、[西蒙斯策略挖掘引擎](./docs/strategy-miner.md) 与 [智能路由](./docs/regime-detector.md)。
 
 ## TradingOS 的分层
 
