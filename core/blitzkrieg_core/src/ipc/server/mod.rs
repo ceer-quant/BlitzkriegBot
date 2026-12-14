@@ -797,6 +797,7 @@ async fn handle_line(
         }
         method::STRATEGY_AUTO_ROUTE_STATUS => handlers::se::handle_se(method, core, params).await,
         method::STRATEGY_AUTO_ROUTE_SET => handlers::se::handle_se(method, core, params).await,
+        method::QUANT_TELEMETRY => handlers::se::handle_se(method, core, params).await,
         method::ENGINE_ROUND => {
             handlers::engine::handle_engine(method, core, registry, session, params).await
         }

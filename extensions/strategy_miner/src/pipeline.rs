@@ -17,10 +17,13 @@ use crate::genome::{
     seed_genomes,
 };
 use crate::ipc_bridge::{KernelIpcClient, LiveKernelTelemetry, RegistrationOutcome};
-use crate::screener::{ScreenMetrics, select_diverse_candidates};
+use crate::screener::{
+    ExecutionFrictionCalibration, ScreenMetrics, select_diverse_candidates_with_friction,
+};
 use crate::stone_verifier::{
-    AcceptanceGate, StoneMetrics, StoneVerifyJob, apply_multiple_testing_correction,
-    deduplicate_correlated_winners, prune_failed_candidates, verify_candidates_with_stone,
+    AcceptanceGate, StoneMetrics, StoneVerifyJob, apply_execution_friction_calibration,
+    apply_multiple_testing_correction, deduplicate_correlated_winners, prune_failed_candidates,
+    verify_candidates_with_stone,
 };
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -67,6 +70,12 @@ pub struct MiningConfig {
     pub skip_stone_verify: bool,
     /// Optional loop interval in seconds (`None` = single cycle).
     pub loop_interval_sec: Option<u64>,
+    /// Optional conservative floor (price units/share) for Taker slippage calibration.
+    #[serde(default)]
+    pub min_taker_slippage_px: f64,
+    /// Optional conservative floor (price units/share) for 5s Maker adverse markout calibration.
+    #[serde(default)]
+    pub min_maker_adverse_cost_px: f64,
 }
 
 /// Complete audit report emitted at the end of every mining & evolution cycle.
@@ -76,6 +85,9 @@ pub struct MiningCycleReport {
     pub timestamp_ms: i64,
     pub corpus_profile: CorpusProfile,
     pub live_telemetry: Option<LiveKernelTelemetry>,
+    /// Live/shadow-calibrated Taker slippage & 5s Maker adverse-selection markout applied this cycle.
+    #[serde(default)]
+    pub execution_friction: Option<ExecutionFrictionCalibration>,
     pub genomes_evaluated: usize,
     /// Cumulative strategy hypotheses evaluated across all cycles (multiple-testing `M`).
     #[serde(default)]
@@ -301,13 +313,22 @@ pub async fn run_mining_cycle(cfg: &MiningConfig) -> Result<MiningCycleReport> {
     genealogy.total_cycles += 1;
     let cycle_seq = genealogy.total_cycles;
 
-    // 1. Live telemetry (if kernel socket is configured and reachable)
-    let live_telemetry = if let Some(sock) = &cfg.kernel_socket {
+    // 1. Live telemetry & execution-friction calibration (if kernel socket is reachable)
+    let (live_telemetry, live_friction) = if let Some(sock) = &cfg.kernel_socket {
         let mut client = KernelIpcClient::new(sock);
-        client.fetch_telemetry().await.ok()
+        let telemetry = client.fetch_telemetry().await.ok();
+        let friction = client
+            .call("quant.telemetry", serde_json::json!({}))
+            .await
+            .ok()
+            .map(|v| ExecutionFrictionCalibration::from_quant_telemetry_json(&v))
+            .unwrap_or_default();
+        (telemetry, friction)
     } else {
-        None
+        (None, ExecutionFrictionCalibration::default())
     };
+    let execution_friction =
+        live_friction.with_floors(cfg.min_taker_slippage_px, cfg.min_maker_adverse_cost_px);
 
     // 2. Corpus ingestion & rolling-forward chronological Train/OOS fold split
     let corpus_path = resolve_corpus_path(cfg)?;
@@ -364,13 +385,14 @@ pub async fn run_mining_cycle(cfg: &MiningConfig) -> Result<MiningCycleReport> {
         .cumulative_trials
         .saturating_add(genomes_evaluated);
     let cumulative_trials = genealogy.cumulative_trials;
-    let screened = select_diverse_candidates(
+    let screened = select_diverse_candidates_with_friction(
         &pool,
         &parsed,
         cfg.gate.min_trades.min(2),
         0.0,
         cfg.max_per_regime,
         cfg.max_candidates,
+        &execution_friction,
     );
     let pre_screened: Vec<ScreenMetrics> = screened.iter().map(|(_, m)| m.clone()).collect();
 
@@ -402,6 +424,17 @@ pub async fn run_mining_cycle(cfg: &MiningConfig) -> Result<MiningCycleReport> {
             gate: &cfg.gate,
         })
         .await?;
+        let mode_by_strategy: std::collections::HashMap<String, crate::genome::ExecutionMode> =
+            genome_by_name
+                .iter()
+                .map(|(k, g)| (k.clone(), g.execution_mode))
+                .collect();
+        apply_execution_friction_calibration(
+            &mut metrics,
+            &mode_by_strategy,
+            &execution_friction,
+            &cfg.gate,
+        );
         apply_multiple_testing_correction(&mut metrics, cumulative_trials, &cfg.gate);
         deduplicate_correlated_winners(&mut metrics, &cfg.gate);
         let pruned = prune_failed_candidates(&cfg.lua_strategy_dir, &metrics)?;
@@ -466,6 +499,7 @@ pub async fn run_mining_cycle(cfg: &MiningConfig) -> Result<MiningCycleReport> {
         timestamp_ms: now_ms,
         corpus_profile: parsed.profile,
         live_telemetry,
+        execution_friction: execution_friction.is_active().then_some(execution_friction),
         genomes_evaluated,
         cumulative_trials,
         oos_fold_rounds,

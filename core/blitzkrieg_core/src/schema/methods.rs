@@ -208,6 +208,10 @@ pub mod method {
     pub const SE_HISTORY: &str = "shadow_evolution.history";
     pub const SE_ROLLBACK: &str = "shadow_evolution.rollback";
     pub const SE_APPLY: &str = "shadow_evolution.apply";
+    /// Consolidated quantitative feedback-loop telemetry (Fair-Value Brier
+    /// calibration, EV exits, per-strategy realized Taker slippage & 5s Maker
+    /// adverse-selection markout, and dynamic bulkhead weights). Read-only.
+    pub const QUANT_TELEMETRY: &str = "quant.telemetry";
     /// E13 proposal workflow: every known proposal's latest state (the UIs'
     /// 对比表), the operator's verdict on one proposal, and the auto-evolve
     /// switch (`params.enabled: bool`, persisted across restarts).

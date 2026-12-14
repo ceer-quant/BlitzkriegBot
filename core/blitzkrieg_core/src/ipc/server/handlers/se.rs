@@ -325,6 +325,16 @@ pub(crate) async fn handle_se(
                 }))
             }
         },
+        method::QUANT_TELEMETRY => {
+            let snap = core.lock().await.quant_telemetry_snapshot();
+            serde_json::to_value(snap).map_err(|e| {
+                (
+                    Failure::APPLICATION,
+                    format!("encode quant telemetry: {e}"),
+                    None,
+                )
+            })
+        }
         // Routed here only from `handle_line`'s dispatch, which sends exactly
         // this family's verbs; `&str` matching needs the exhaustive arm.
         _ => unreachable!("family handler called with a verb of another family"),

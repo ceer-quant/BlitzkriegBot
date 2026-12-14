@@ -202,6 +202,7 @@ pub const METHODS: &[MethodSpec] = &[
     read(method::SE_STATUS),
     read(method::SE_HISTORY),
     read(method::SE_PROPOSALS),
+    read(method::QUANT_TELEMETRY),
     read(method::KLINE_HISTORY),
     read(method::INTENT_AUDIT_TAIL),
     read(method::ACCOUNT_LIST),

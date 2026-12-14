@@ -532,3 +532,53 @@ fn dry_still_simulates_and_opens_a_position() {
         "a filled BUY holds no reserve"
     );
 }
+
+#[tokio::test]
+async fn quant_telemetry_exposes_realized_slippage_and_maker_markout_over_ipc() {
+    let mut c = read_only_core();
+    for _ in 0..5 {
+        c.realized_slippage
+            .record_buy_fill("taker_alpha", dec!(0.50), dec!(0.52));
+        c.maker_markout
+            .record_maker_markout("maker_beta", dec!(0.55), dec!(0.53));
+    }
+    let core = Arc::new(AsyncMutex::new(c));
+    let registry = crate::market::registry::MarketPluginRegistry::new();
+    let peer = PeerAuth::SameUid { uid: own_uid() };
+
+    let reply = rpc(
+        &core,
+        &registry,
+        &peer,
+        r#"{"jsonrpc":"2.0","id":7,"method":"quant.telemetry","params":{}}"#.to_string(),
+    )
+    .await;
+    assert!(
+        reply.get("error").is_none(),
+        "quant.telemetry must succeed in read-only mode: {reply}"
+    );
+    let rows = reply["result"]["executionFriction"]
+        .as_array()
+        .expect("executionFriction array");
+    assert_eq!(rows.len(), 2);
+
+    let maker = rows
+        .iter()
+        .find(|r| r["strategy"] == "maker_beta")
+        .expect("maker_beta row");
+    assert_eq!(maker["makerSamples"], 5);
+    assert!(
+        (maker["expectedMakerAdverseCost"].as_f64().unwrap_or(0.0) - 0.02).abs() < 1e-9,
+        "unexpected maker adverse cost: {maker}"
+    );
+
+    let taker = rows
+        .iter()
+        .find(|r| r["strategy"] == "taker_alpha")
+        .expect("taker_alpha row");
+    assert_eq!(taker["takerSamples"], 5);
+    assert!(
+        (taker["expectedTakerSlippage"].as_f64().unwrap_or(0.0) - 0.02).abs() < 1e-9,
+        "unexpected taker slippage: {taker}"
+    );
+}

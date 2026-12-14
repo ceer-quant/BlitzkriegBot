@@ -28,6 +28,8 @@ OPTIONS:
   --min-ev <usd>               Minimum Stone EV/trade in USD (default: 0.005)
   --min-pf <ratio>             Minimum Stone Profit Factor (default: 1.05)
   --max-dd <usd>               Maximum Stone Max Drawdown in USD (default: 50.0)
+  --min-taker-slippage <px>    Floor for live-calibrated Taker slippage per share (default: 0.0)
+  --min-maker-adverse <px>     Floor for live-calibrated 5s Maker adverse markout per share (default: 0.0)
   --auto-enable                Automatically enable verified +EV strategies via kernel IPC
   --enable-shadow-evolution    Activate Shadow Evolution auto-evolve via kernel IPC
   --skip-stone-verify          Dry-run: skip Stone subprocess verification (screen + emit only)
@@ -64,6 +66,8 @@ async fn main() -> Result<()> {
         enable_shadow_evolution: false,
         skip_stone_verify: false,
         loop_interval_sec: None,
+        min_taker_slippage_px: 0.0,
+        min_maker_adverse_cost_px: 0.0,
     };
 
     let mut args = std::env::args().skip(1);
@@ -101,6 +105,12 @@ async fn main() -> Result<()> {
             }
             "--min-pf" => cfg.gate.min_profit_factor = args.next().unwrap_or_default().parse()?,
             "--max-dd" => cfg.gate.max_drawdown_usd = args.next().unwrap_or_default().parse()?,
+            "--min-taker-slippage" => {
+                cfg.min_taker_slippage_px = args.next().unwrap_or_default().parse()?
+            }
+            "--min-maker-adverse" => {
+                cfg.min_maker_adverse_cost_px = args.next().unwrap_or_default().parse()?
+            }
             "--auto-enable" => cfg.auto_enable_in_kernel = true,
             "--enable-shadow-evolution" => cfg.enable_shadow_evolution = true,
             "--skip-stone-verify" => cfg.skip_stone_verify = true,

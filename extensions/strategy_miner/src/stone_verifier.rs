@@ -4,6 +4,8 @@
 //! parses Stone's JSON report, enforces strict `+EV` acceptance thresholds, and
 //! prunes any candidate that fails verification.
 
+use crate::genome::ExecutionMode;
+use crate::screener::ExecutionFrictionCalibration;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -113,6 +115,12 @@ pub struct StoneMetrics {
     /// Maximum traded-condition Jaccard overlap against higher-ranked accepted winners.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_peer_overlap: Option<f64>,
+    /// Unadjusted Stone OOS net PnL before live execution-friction calibration.
+    #[serde(default)]
+    pub raw_net_pnl_usd: f64,
+    /// Live-calibrated execution friction (price units/share) deducted per trade.
+    #[serde(default)]
+    pub applied_friction_per_share: f64,
     pub fees_usd: f64,
     pub orders_rejected: usize,
     pub passed_gate: bool,
@@ -120,6 +128,17 @@ pub struct StoneMetrics {
     /// In-memory per-`conditionId` realized OOS PnL map for cross-candidate deduplication.
     #[serde(skip)]
     pub oos_condition_pnl: BTreeMap<String, f64>,
+    /// In-memory per-trade Stone OOS lines for live execution-friction stress testing.
+    #[serde(skip)]
+    pub oos_trade_lines: Vec<StoneTradeLine>,
+}
+
+/// Minimal per-trade Stone OOS record retained in memory for friction calibration.
+#[derive(Debug, Clone)]
+pub struct StoneTradeLine {
+    pub condition_id: String,
+    pub net_pnl_usd: f64,
+    pub shares: f64,
 }
 
 fn parse_json_f64(v: Option<&Value>) -> Option<f64> {
@@ -135,6 +154,7 @@ pub fn parse_stone_report(report_path: &Path, gate: &AcceptanceGate) -> Result<V
     let v: Value = serde_json::from_str(&raw)?;
 
     let mut tl_by_s: HashMap<String, Vec<f64>> = HashMap::new();
+    let mut trade_lines_by_s: HashMap<String, Vec<StoneTradeLine>> = HashMap::new();
     let mut cond_pnl_by_s: HashMap<String, BTreeMap<String, f64>> = HashMap::new();
     if let Some(lines) = v.get("tradeLines").and_then(|x| x.as_array()) {
         for t in lines {
@@ -142,14 +162,33 @@ pub fn parse_stone_report(report_path: &Path, gate: &AcceptanceGate) -> Result<V
                 t.get("strategy").and_then(|x| x.as_str()),
                 parse_json_f64(t.get("netPnlUsd")),
             ) {
+                let entry_px = parse_json_f64(t.get("entryPrice")).unwrap_or(0.0);
+                let pnl_pct = parse_json_f64(t.get("netPnlPct")).unwrap_or(0.0);
+                let est_shares = if entry_px > 1e-6 && pnl_pct.abs() > 1e-6 {
+                    let cost_basis = (pnl / (pnl_pct / 100.0)).abs();
+                    (cost_basis / entry_px).clamp(1.0, 10_000.0)
+                } else {
+                    10.0
+                };
+                let cid = t
+                    .get("conditionId")
+                    .and_then(|x| x.as_str())
+                    .unwrap_or("")
+                    .to_string();
                 tl_by_s.entry(s.to_string()).or_default().push(pnl);
-                if let Some(cid) = t.get("conditionId").and_then(|x| x.as_str())
-                    && !cid.is_empty()
-                {
+                trade_lines_by_s
+                    .entry(s.to_string())
+                    .or_default()
+                    .push(StoneTradeLine {
+                        condition_id: cid.clone(),
+                        net_pnl_usd: pnl,
+                        shares: est_shares,
+                    });
+                if !cid.is_empty() {
                     *cond_pnl_by_s
                         .entry(s.to_string())
                         .or_default()
-                        .entry(cid.to_string())
+                        .entry(cid)
                         .or_insert(0.0) += pnl;
                 }
             }
@@ -253,6 +292,7 @@ pub fn parse_stone_report(report_path: &Path, gate: &AcceptanceGate) -> Result<V
             };
 
             let oos_condition_pnl = cond_pnl_by_s.remove(&name).unwrap_or_default();
+            let oos_trade_lines = trade_lines_by_s.remove(&name).unwrap_or_default();
             out.push(StoneMetrics {
                 strategy: name,
                 closed_trades: closed,
@@ -282,11 +322,14 @@ pub fn parse_stone_report(report_path: &Path, gate: &AcceptanceGate) -> Result<V
                 },
                 max_peer_corr: None,
                 max_peer_overlap: None,
+                raw_net_pnl_usd: net,
+                applied_friction_per_share: 0.0,
                 fees_usd: fees,
                 orders_rejected: rej,
                 passed_gate: reject_reason.is_none(),
                 reject_reason,
                 oos_condition_pnl,
+                oos_trade_lines,
             });
         }
     }
@@ -770,6 +813,178 @@ pub fn deduplicate_correlated_winners(metrics: &mut [StoneMetrics], gate: &Accep
     }
 }
 
+/// Apply live/shadow-calibrated realized taker slippage and 5s maker adverse-selection
+/// markout friction to Stone OOS trade lines BEFORE multiple-testing and deduplication.
+///
+/// Any candidate whose OOS edge collapses below `AcceptanceGate` after paying real-world
+/// venue friction is rejected fail-closed before promotion.
+pub fn apply_execution_friction_calibration(
+    metrics: &mut [StoneMetrics],
+    mode_by_strategy: &HashMap<String, ExecutionMode>,
+    calibration: &ExecutionFrictionCalibration,
+    gate: &AcceptanceGate,
+) {
+    for m in metrics.iter_mut() {
+        m.raw_net_pnl_usd = m.net_pnl_usd;
+        let mode = mode_by_strategy
+            .get(&m.strategy)
+            .copied()
+            .unwrap_or(ExecutionMode::MakerHoldToSettlement);
+        let friction_px = calibration.friction_for(&m.strategy, mode);
+        m.applied_friction_per_share = friction_px;
+        if friction_px <= 0.0 {
+            continue;
+        }
+
+        if !m.oos_trade_lines.is_empty() {
+            let mut adj_pnls = Vec::with_capacity(m.oos_trade_lines.len());
+            let mut new_cond_pnl: BTreeMap<String, f64> = BTreeMap::new();
+            let mut wins = 0usize;
+            let mut losses = 0usize;
+            let mut gp = 0.0f64;
+            let mut gl = 0.0f64;
+            let mut eq = 0.0f64;
+            let mut peak = 0.0f64;
+            let mut dd = 0.0f64;
+
+            for line in &m.oos_trade_lines {
+                let adj = line.net_pnl_usd - line.shares * friction_px;
+                adj_pnls.push(adj);
+                if !line.condition_id.is_empty() {
+                    *new_cond_pnl.entry(line.condition_id.clone()).or_insert(0.0) += adj;
+                }
+                if adj > 0.0 {
+                    wins += 1;
+                    gp += adj;
+                } else if adj < 0.0 {
+                    losses += 1;
+                    gl += adj.abs();
+                }
+                eq += adj;
+                if eq > peak {
+                    peak = eq;
+                }
+                if peak - eq > dd {
+                    dd = peak - eq;
+                }
+            }
+
+            let closed = adj_pnls.len();
+            let net = gp - gl;
+            let ev = if closed > 0 { net / closed as f64 } else { 0.0 };
+            let wr = if closed > 0 {
+                wins as f64 / closed as f64 * 100.0
+            } else {
+                0.0
+            };
+            let pf = if gl > 0.0 {
+                gp / gl
+            } else if gp > 0.0 {
+                99.0
+            } else {
+                0.0
+            };
+            let (t_stat, sharpe_per_trade, pnl_skewness, pnl_kurtosis) = if adj_pnls.len() >= 2 {
+                let n = adj_pnls.len() as f64;
+                let mean = adj_pnls.iter().sum::<f64>() / n;
+                let var = adj_pnls.iter().map(|x| (x - mean).powi(2)).sum::<f64>() / (n - 1.0);
+                let std = var.sqrt();
+                if std > 1e-12 {
+                    let sr = mean / std;
+                    let m3 = adj_pnls
+                        .iter()
+                        .map(|x| ((x - mean) / std).powi(3))
+                        .sum::<f64>()
+                        / n;
+                    let m4 = adj_pnls
+                        .iter()
+                        .map(|x| ((x - mean) / std).powi(4))
+                        .sum::<f64>()
+                        / n;
+                    (sr * n.sqrt(), sr, m3, m4)
+                } else if mean > 0.0 {
+                    (99.0, 99.0 / n.sqrt(), 0.0, 3.0)
+                } else {
+                    (0.0, 0.0, 0.0, 3.0)
+                }
+            } else {
+                (0.0, 0.0, 0.0, 3.0)
+            };
+
+            m.closed_trades = closed;
+            m.wins = wins;
+            m.losses = losses;
+            m.win_rate_pct = wr;
+            m.net_pnl_usd = net;
+            m.ev_per_trade_usd = ev;
+            m.profit_factor = pf;
+            m.max_drawdown_usd = dd;
+            m.t_stat = t_stat;
+            m.sharpe_per_trade = sharpe_per_trade;
+            m.pnl_skewness = pnl_skewness;
+            m.pnl_kurtosis = pnl_kurtosis;
+            m.dsr_prob = deflated_sharpe_probability(
+                sharpe_per_trade,
+                closed,
+                pnl_skewness,
+                pnl_kurtosis,
+                1,
+                0.0,
+            );
+            m.bh_fdr_q = if t_stat > 0.0 {
+                two_sided_p_value_from_t(t_stat)
+            } else {
+                1.0
+            };
+            m.oos_condition_pnl = new_cond_pnl;
+        } else if m.closed_trades > 0 {
+            let drag = m.closed_trades as f64 * 10.0 * friction_px;
+            m.net_pnl_usd -= drag;
+            m.ev_per_trade_usd = m.net_pnl_usd / m.closed_trades as f64;
+        }
+
+        if m.passed_gate {
+            let fail_reason = if m.closed_trades < gate.min_trades {
+                Some(format!(
+                    "trades {} < min {}",
+                    m.closed_trades, gate.min_trades
+                ))
+            } else if m.net_pnl_usd < gate.min_net_pnl_usd {
+                Some(format!(
+                    "live_friction_calibration: net_pnl {:+.3} < min {:.3} (raw {:+.3}, friction {:.4}/sh)",
+                    m.net_pnl_usd, gate.min_net_pnl_usd, m.raw_net_pnl_usd, friction_px
+                ))
+            } else if m.ev_per_trade_usd < gate.min_ev_per_trade_usd {
+                Some(format!(
+                    "live_friction_calibration: ev {:+.4} < min {:.4} (raw_net {:+.3}, friction {:.4}/sh)",
+                    m.ev_per_trade_usd, gate.min_ev_per_trade_usd, m.raw_net_pnl_usd, friction_px
+                ))
+            } else if m.profit_factor < gate.min_profit_factor {
+                Some(format!(
+                    "live_friction_calibration: pf {:.2} < min {:.2} (friction {:.4}/sh)",
+                    m.profit_factor, gate.min_profit_factor, friction_px
+                ))
+            } else if m.max_drawdown_usd > gate.max_drawdown_usd {
+                Some(format!(
+                    "live_friction_calibration: max_dd {:.3} > max {:.3} (friction {:.4}/sh)",
+                    m.max_drawdown_usd, gate.max_drawdown_usd, friction_px
+                ))
+            } else if gate.min_t_stat > 0.0 && m.t_stat < gate.min_t_stat {
+                Some(format!(
+                    "live_friction_calibration: t_stat {:.2} < min {:.2} (friction {:.4}/sh)",
+                    m.t_stat, gate.min_t_stat, friction_px
+                ))
+            } else {
+                None
+            };
+            if let Some(reason) = fail_reason {
+                m.passed_gate = false;
+                m.reject_reason = Some(reason);
+            }
+        }
+    }
+}
+
 /// Remove emitted candidate directories that failed Stone `+EV` verification.
 pub fn prune_failed_candidates(
     lua_strategy_dir: &Path,
@@ -816,6 +1031,8 @@ mod tests {
             bh_fdr_q: 0.001,
             max_peer_corr: None,
             max_peer_overlap: None,
+            raw_net_pnl_usd: net_pnl,
+            applied_friction_per_share: 0.0,
             fees_usd: 0.0,
             orders_rejected: 0,
             passed_gate: true,
@@ -823,6 +1040,14 @@ mod tests {
             oos_condition_pnl: cond_pnl
                 .iter()
                 .map(|(k, v)| ((*k).to_string(), *v))
+                .collect(),
+            oos_trade_lines: cond_pnl
+                .iter()
+                .map(|(k, v)| StoneTradeLine {
+                    condition_id: (*k).to_string(),
+                    net_pnl_usd: *v,
+                    shares: 10.0,
+                })
                 .collect(),
         }
     }
@@ -956,5 +1181,83 @@ mod tests {
                 .unwrap_or("")
                 .contains("oos_overlap_duplicate")
         );
+    }
+
+    #[test]
+    fn execution_friction_calibration_rejects_fragile_paper_alpha_and_preserves_resilient_winner() {
+        let fragile_maker = dummy_winner(
+            "fragile_maker",
+            0.70,
+            1.20,
+            &[
+                ("c1", 0.25),
+                ("c2", 0.20),
+                ("c3", 0.15),
+                ("c4", 0.25),
+                ("c5", 0.20),
+                ("c6", 0.15),
+            ],
+        );
+        let resilient_taker = dummy_winner(
+            "resilient_taker",
+            0.90,
+            12.0,
+            &[
+                ("c1", 2.5),
+                ("c2", 1.8),
+                ("c3", 2.2),
+                ("c4", 1.9),
+                ("c5", 2.1),
+                ("c6", 1.5),
+            ],
+        );
+
+        let mut metrics = vec![fragile_maker, resilient_taker];
+        let mut modes = HashMap::new();
+        modes.insert(
+            "fragile_maker".to_string(),
+            ExecutionMode::MakerHoldToSettlement,
+        );
+        modes.insert(
+            "resilient_taker".to_string(),
+            ExecutionMode::TakerImpulseHold,
+        );
+
+        let cal = ExecutionFrictionCalibration {
+            taker_slippage_px: 0.02,
+            maker_adverse_cost_px: 0.03,
+            taker_total_samples: 20,
+            maker_total_samples: 20,
+            source: "kernel_ipc".to_string(),
+            by_strategy: BTreeMap::new(),
+        };
+        let gate = AcceptanceGate {
+            min_trades: 6,
+            ..AcceptanceGate::default()
+        };
+
+        apply_execution_friction_calibration(&mut metrics, &modes, &cal, &gate);
+
+        let by_name: HashMap<&str, &StoneMetrics> =
+            metrics.iter().map(|m| (m.strategy.as_str(), m)).collect();
+
+        // fragile_maker: 6 trades * 10 shares * 0.03 = $1.80 drag -> net drops from +$1.20 to -$0.60
+        let fm = by_name["fragile_maker"];
+        assert!(!fm.passed_gate);
+        assert!((fm.raw_net_pnl_usd - 1.20).abs() < 1e-9);
+        assert!((fm.net_pnl_usd - (-0.60)).abs() < 1e-9);
+        assert!(
+            fm.reject_reason
+                .as_deref()
+                .unwrap_or("")
+                .contains("live_friction_calibration")
+        );
+
+        // resilient_taker: 6 trades * 10 shares * 0.02 = $1.20 drag -> net drops from +$12.00 to +$10.80
+        let rt = by_name["resilient_taker"];
+        assert!(rt.passed_gate);
+        assert!((rt.raw_net_pnl_usd - 12.0).abs() < 1e-9);
+        assert!((rt.net_pnl_usd - 10.80).abs() < 1e-9);
+        assert!((rt.applied_friction_per_share - 0.02).abs() < 1e-9);
     }
 }

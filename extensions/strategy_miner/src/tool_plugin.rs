@@ -279,6 +279,14 @@ impl ToolPlugin for StrategyMinerToolPlugin {
                             .and_then(Value::as_bool)
                             .unwrap_or(ctx.dry_run),
                         loop_interval_sec: None,
+                        min_taker_slippage_px: p
+                            .get("minTakerSlippagePx")
+                            .and_then(Value::as_f64)
+                            .unwrap_or(0.0),
+                        min_maker_adverse_cost_px: p
+                            .get("minMakerAdverseCostPx")
+                            .and_then(Value::as_f64)
+                            .unwrap_or(0.0),
                     };
                     let report = run_mining_cycle(&cfg)
                         .await
