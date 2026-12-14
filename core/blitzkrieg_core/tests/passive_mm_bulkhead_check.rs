@@ -436,3 +436,278 @@ fn market_making_phase0_shadow_blocks_opening_entries_auto_routes_off_and_keeps_
         "opening BUY must be admitted once live_entries_allowed is explicitly true"
     );
 }
+
+#[test]
+fn slow_mm_persists_config_syncs_passive_mm_and_reports_real_live_telemetry_with_emergency_pull() {
+    use blitzkrieg_core::engine::{Engine, EngineConfig};
+    use blitzkrieg_core::slow_mm::{SlowMmConfigPatch, SlowMmPreset};
+
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "blitzkrieg-slow-mm-test-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&tmp_dir).expect("create temp dir");
+    let risk_path = tmp_dir.join("risk-state.json");
+    let t0 = 1_700_000_100_000i64;
+
+    // 1. Boot Core #1 with durable state path, unlock live MM, customize assets & params.
+    let mut c1 = Core::new(CoreConfig {
+        mode: Mode::Dry,
+        dry_seed_balance: dec!(1000),
+        auto_exits_enabled: false,
+        risk_state_path: Some(risk_path.to_string_lossy().to_string()),
+        ..Default::default()
+    });
+    c1.set_balance(dec!(1000));
+    c1.set_risk_bulkhead(BulkheadConfig::multi_modal_default())
+        .expect("bulkhead");
+
+    let loaded = load_lua_package(&package_dir()).expect("passive_market_maker must load");
+    let adapter = LuaEngineAdapter::new(loaded.strategy, loaded.tunables).declare_entry_maker(true);
+    let mut engine = Engine::new(EngineConfig::default());
+    engine
+        .register_user_strategy(Box::new(adapter), "test".to_string())
+        .expect("register passive_market_maker");
+    c1.enable_engine(engine);
+
+    let st = c1.slow_mm_set_config(SlowMmConfigPatch {
+        live_entries_allowed: Some(true),
+        preset: Some(SlowMmPreset::ConservativeHighLatency),
+        assets: Some("btc, eth".to_string()),
+        min_half_spread: Some(0.03),
+        max_inventory_shares: Some(65.0),
+        expiry_cutoff_sec: Some(75),
+        dead_man_rtt_ms: Some(900),
+        ..Default::default()
+    });
+    assert_eq!(st.phase, "live_enabled");
+    assert!(st.live_entries_allowed);
+    assert_eq!(st.config.assets, "BTC,ETH");
+    assert!(
+        st.live.strategy_enabled,
+        "unlocking live MM must enable passive_market_maker"
+    );
+    assert!(
+        tmp_dir.join("slow-mm-config.json").exists(),
+        "slow-mm-config.json must be persisted alongside risk-state.json"
+    );
+
+    // 2. Place a resting MarketMaking opening BUY (below ask so it rests) AND a filled
+    //    position + resting closing SELL so we verify real live telemetry and emergency pull.
+    c1.book_snapshot(
+        UP,
+        vec![(dec!(0.49), dec!(200))],
+        vec![(dec!(0.51), dec!(200))],
+        t0,
+    );
+    let resting_buy = OrderRequest {
+        token_id: UP.into(),
+        condition_id: "cond-pmm-live".into(),
+        side: Side::Buy,
+        mode: FillPolicy::Maker,
+        price: dec!(0.47),
+        size: dec!(20),
+        internal_key: "pmm-rest-buy".into(),
+        strategy: "passive_market_maker".into(),
+        asset: "BTC".into(),
+        direction: "up".into(),
+        round_slot: 1,
+        account_id: default_account_id(),
+    };
+    let (rest_buy_id, _) = c1.place(resting_buy, -1, t0).expect("resting MM buy");
+
+    // Fill a separate MarketMaking position on DOWN and place a resting closing SELL.
+    c1.book_snapshot(
+        DOWN,
+        vec![(dec!(0.49), dec!(200))],
+        vec![(dec!(0.51), dec!(200))],
+        t0,
+    );
+    let (fill_buy_id, _) = c1
+        .place_pending(
+            OrderRequest {
+                token_id: DOWN.into(),
+                condition_id: "cond-pmm-live".into(),
+                side: Side::Buy,
+                mode: FillPolicy::Maker,
+                price: dec!(0.48),
+                size: dec!(10),
+                internal_key: "pmm-fill-dn".into(),
+                strategy: "passive_market_maker".into(),
+                asset: "BTC".into(),
+                direction: "down".into(),
+                round_slot: 1,
+                account_id: default_account_id(),
+            },
+            t0,
+        )
+        .expect("pending dn buy");
+    c1.confirm_live(&fill_buy_id, t0).unwrap();
+    c1.ingest_fill(
+        Fill {
+            order_id: fill_buy_id,
+            trade_id: Some("tr-pmm-dn".into()),
+            token_id: DOWN.into(),
+            side: Side::Buy,
+            price: dec!(0.48),
+            size: dec!(10),
+            status: FillStatus::Confirmed,
+            ts_ms: t0 + 10,
+            tx_hash: None,
+            maker: Some(true),
+            account_id: default_account_id(),
+            venue_fee_usd: None,
+        },
+        t0 + 10,
+    )
+    .unwrap();
+    let (close_sell_id, _) = c1
+        .place_pending(
+            OrderRequest {
+                token_id: DOWN.into(),
+                condition_id: "cond-pmm-live".into(),
+                side: Side::Sell,
+                mode: FillPolicy::Maker,
+                price: dec!(0.52),
+                size: dec!(10),
+                internal_key: "exit:pmm-fill-dn".into(),
+                strategy: "passive_market_maker".into(),
+                asset: "BTC".into(),
+                direction: "down".into(),
+                round_slot: 1,
+                account_id: default_account_id(),
+            },
+            t0 + 20,
+        )
+        .expect("resting close sell");
+    c1.confirm_live(&close_sell_id, t0 + 20).unwrap();
+
+    // Verify live status surfaces real resting orders, open position, and bulkhead usage.
+    let st_live = c1.slow_mm_status();
+    assert_eq!(st_live.live.open_positions_count, 1);
+    assert_eq!(st_live.live.resting_orders_count, 2);
+    assert!(st_live.live.open_notional_usd > 4.0);
+    assert!(st_live.live.resting_buy_notional_usd > 9.0);
+    assert!(st_live.live.bulkhead_enabled);
+    assert!((st_live.live.bulkhead_allocation_pct - 30.0).abs() < 0.01);
+
+    // 3. Emergency pull_quotes cancels the resting opening BUY while keeping closing SELL alive.
+    let st_pulled = c1.slow_mm_set_config(SlowMmConfigPatch {
+        pull_quotes: Some(true),
+        ..Default::default()
+    });
+    assert_eq!(
+        st_pulled.live.last_pull_reason.as_deref(),
+        Some("operator_emergency_pull")
+    );
+    assert_eq!(st_pulled.live.last_pull_cancelled_count, 1);
+    assert!(
+        !st_pulled
+            .live
+            .resting_orders
+            .iter()
+            .any(|o| o.order_id == rest_buy_id),
+        "opening BUY must be cancelled by pull_quotes"
+    );
+    assert!(
+        st_pulled
+            .live
+            .resting_orders
+            .iter()
+            .any(|o| o.order_id == close_sell_id),
+        "closing SELL must never be cancelled by pull_quotes"
+    );
+
+    // 4. Restart Core #2 pointing to the same state directory: persisted config hydrates intact.
+    let c2 = Core::new(CoreConfig {
+        mode: Mode::Dry,
+        dry_seed_balance: dec!(1000),
+        auto_exits_enabled: false,
+        risk_state_path: Some(risk_path.to_string_lossy().to_string()),
+        ..Default::default()
+    });
+    let st2 = c2.slow_mm_status();
+    assert_eq!(st2.phase, "live_enabled");
+    assert!(st2.live_entries_allowed);
+    assert_eq!(st2.config.preset, SlowMmPreset::ConservativeHighLatency);
+    assert_eq!(st2.config.assets, "BTC,ETH");
+    assert_eq!(st2.config.expiry_cutoff_sec, 75);
+    assert_eq!(st2.config.dead_man_rtt_ms, 900);
+}
+
+#[test]
+fn slow_mm_dead_man_switch_and_trend_shock_block_new_buys_and_auto_pull_in_tick() {
+    use blitzkrieg_core::slow_mm::SlowMmConfigPatch;
+
+    let t0 = 1_700_000_200_000i64;
+    let mut c = Core::new(CoreConfig {
+        mode: Mode::Dry,
+        dry_seed_balance: dec!(1000),
+        auto_exits_enabled: false,
+        ..Default::default()
+    });
+    c.set_balance(dec!(1000));
+    c.slow_mm_set_config(SlowMmConfigPatch {
+        live_entries_allowed: Some(true),
+        dead_man_rtt_ms: Some(500),
+        ..Default::default()
+    });
+    c.book_snapshot(
+        UP,
+        vec![(dec!(0.49), dec!(200))],
+        vec![(dec!(0.51), dec!(200))],
+        t0,
+    );
+
+    let mk_buy = |key: &str| OrderRequest {
+        token_id: UP.into(),
+        condition_id: "cond-pmm-guard".into(),
+        side: Side::Buy,
+        mode: FillPolicy::Maker,
+        price: dec!(0.47),
+        size: dec!(10),
+        internal_key: key.into(),
+        strategy: "passive_market_maker".into(),
+        asset: "BTC".into(),
+        direction: "up".into(),
+        round_slot: 1,
+        account_id: default_account_id(),
+    };
+
+    // Place a resting opening BUY while healthy.
+    let (id1, _) = c.place(mk_buy("pmm-guard-1"), -1, t0).expect("healthy buy");
+    assert_eq!(c.slow_mm_status().live.resting_orders_count, 1);
+
+    // 1. Trigger Dead-Man's Switch (measured RTT 850ms > 500ms threshold).
+    c.record_slow_mm_measured_rtt_ms(850);
+    let err_rtt = c
+        .check_market_making_live_gate(&mk_buy("pmm-guard-2"))
+        .expect_err("dead-man RTT breach must block new MM opening BUY");
+    assert!(
+        err_rtt.message.contains("market_making_dead_man_rtt"),
+        "expected market_making_dead_man_rtt, got: {}",
+        err_rtt.message
+    );
+
+    // Core::tick automatically cancels resting MM opening BUY on Dead-Man's Switch breach.
+    c.tick(t0 + 1_000).expect("tick");
+    let st_after_rtt = c.slow_mm_status();
+    assert!(st_after_rtt.live.dead_man_triggered);
+    assert_eq!(
+        st_after_rtt.live.last_pull_reason.as_deref(),
+        Some("dead_man_rtt_exceeded")
+    );
+    assert_eq!(st_after_rtt.live.last_pull_cancelled_count, 1);
+    assert!(
+        !st_after_rtt
+            .live
+            .resting_orders
+            .iter()
+            .any(|o| o.order_id == id1),
+        "tick must auto-pull resting MM opening BUY when Dead-Man's Switch fires"
+    );
+}

@@ -897,6 +897,9 @@ impl Core {
             hedge_config.regime_gate_enabled,
             hedge_config.regime_cooldown_sec,
         );
+        let slow_mm_persisted = crate::store::slow_mm_config::load_slow_mm_config(
+            crate::service::slow_mm_control::slow_mm_config_path_from_core_cfg(&config).as_deref(),
+        );
         let mut boot_strategy_accounting: HashMap<String, StrategyAccounting> = HashMap::new();
         let mut boot_recent_verified_trades: HashMap<
             String,
@@ -1127,7 +1130,10 @@ impl Core {
             arb_leg_config,
             hedge_config,
             hedge_regime_guard,
-            slow_mm: crate::slow_mm::SlowMmShadowManager::new(now_ms()),
+            slow_mm: crate::slow_mm::SlowMmShadowManager::from_persisted(
+                slow_mm_persisted,
+                now_ms(),
+            ),
             // RFC 568 阶段一：配对簿随进程启动为空账（不持久化 —— 事实事件
             // 重放经同一事件流重建，#559 3c 的口径见 pair 模块注释）。
             pair_book: crate::pair::PairBook::default(),

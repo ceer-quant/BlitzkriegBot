@@ -2363,11 +2363,13 @@ impl Core {
         compute_dynamic_bulkhead_weights(&self.risk.config().bulkhead, &perf)
     }
 
-    /// Fail-closed Market-Making governance gate: while Slow-MM is in Phase 0
-    /// shadow/learning mode (`!self.slow_mm.live_entries_allowed()`), refuse all
-    /// opening BUY entries from `StrategyCategory::MarketMaking` strategies
-    /// (such as `passive_market_maker`). Closing / exit SELL intents are never
-    /// blocked so existing inventory can unwind cleanly.
+    /// Fail-closed Market-Making governance gate:
+    /// 1. While Slow-MM is in Phase 0 shadow/learning mode (`!live_entries_allowed`),
+    ///    refuse all opening BUY entries from `StrategyCategory::MarketMaking`.
+    /// 2. When live entries ARE unlocked, also refuse opening BUYs fail-closed
+    ///    during `HedgeMarketRegime::TrendShock` or Dead-Man's Switch RTT breach.
+    ///
+    /// Closing / exit SELL intents are never blocked so existing inventory can unwind cleanly.
     pub fn check_market_making_live_gate(&self, req: &OrderRequest) -> CoreResult<()> {
         if req.side != Side::Buy || crate::risk::is_close_intent(&req.internal_key) {
             return Ok(());
@@ -2377,16 +2379,36 @@ impl Core {
         {
             return Ok(());
         }
-        if self.slow_mm.live_entries_allowed() {
-            return Ok(());
+        if !self.slow_mm.live_entries_allowed() {
+            return Err(CoreError::new(
+                CoreErrorCode::RiskRejected,
+                format!(
+                    "market_making_shadow_only: Slow-MM is in Phase 0 shadow learning mode — opening BUY refused for strategy `{}`",
+                    req.strategy
+                ),
+            ));
         }
-        Err(CoreError::new(
-            CoreErrorCode::RiskRejected,
-            format!(
-                "market_making_shadow_only: Slow-MM is in Phase 0 shadow learning mode — opening BUY refused for strategy `{}`",
-                req.strategy
-            ),
-        ))
+        if self.hedge_regime_guard.state() == crate::service::HedgeMarketRegime::TrendShock {
+            return Err(CoreError::new(
+                CoreErrorCode::RiskRejected,
+                format!(
+                    "market_making_trend_shock: HedgeRegimeGuard is in TrendShock — opening BUY refused for strategy `{}`",
+                    req.strategy
+                ),
+            ));
+        }
+        if self.slow_mm.dead_man_triggered() {
+            let (_, _, p95) = self.slow_mm.measured_rtt_summary();
+            return Err(CoreError::new(
+                CoreErrorCode::RiskRejected,
+                format!(
+                    "market_making_dead_man_rtt: measured RTT p95 ({p95}ms) exceeds dead_man_rtt_ms ({}ms) — opening BUY refused for strategy `{}`",
+                    self.slow_mm.config().dead_man_rtt_ms,
+                    req.strategy
+                ),
+            ));
+        }
+        Ok(())
     }
 
     /// Enforce category bulkhead capital & drawdown isolation for a candidate opening BUY.

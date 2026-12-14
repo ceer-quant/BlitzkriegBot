@@ -15,6 +15,7 @@
 
 pub mod episode_sink;
 pub(crate) mod hedge_config;
+pub(crate) mod slow_mm_config;
 mod sqlite;
 
 pub use sqlite::{DEFAULTS_ACCOUNT_ID, SqliteStore};

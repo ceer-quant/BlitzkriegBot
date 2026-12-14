@@ -47,10 +47,32 @@ pub enum SlowMmPreset {
     RewardHarvester,
 }
 
+fn default_mm_assets() -> String {
+    "BTC,ETH,SOL,XRP".to_string()
+}
+
+pub(crate) fn normalize_mm_assets(raw: &str) -> String {
+    let mut out = Vec::new();
+    for part in raw.split(',') {
+        let s = part.trim().to_ascii_uppercase();
+        if !s.is_empty() && !out.contains(&s) {
+            out.push(s);
+        }
+    }
+    if out.is_empty() {
+        default_mm_assets()
+    } else {
+        out.join(",")
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SlowMmConfig {
     pub preset: SlowMmPreset,
+    /// Comma-separated asset allow-list synced to `passive_market_maker` (e.g. `"BTC,ETH,SOL,XRP"`).
+    #[serde(default = "default_mm_assets")]
+    pub assets: String,
     /// Minimum half-spread floor in probability points (e.g. `0.02` = 2¢).
     pub min_half_spread: f64,
     /// Maximum half-spread cap so quotes remain meaningful.
@@ -88,6 +110,7 @@ impl SlowMmConfig {
         match preset {
             SlowMmPreset::ConservativeHighLatency => Self {
                 preset,
+                assets: default_mm_assets(),
                 min_half_spread: 0.03,
                 max_half_spread: 0.14,
                 latency_cushion_k: 2.2,
@@ -105,6 +128,7 @@ impl SlowMmConfig {
             },
             SlowMmPreset::BalancedMidLatency => Self {
                 preset,
+                assets: default_mm_assets(),
                 min_half_spread: 0.02,
                 max_half_spread: 0.12,
                 latency_cushion_k: 1.6,
@@ -122,6 +146,7 @@ impl SlowMmConfig {
             },
             SlowMmPreset::RewardHarvester => Self {
                 preset,
+                assets: default_mm_assets(),
                 min_half_spread: 0.015,
                 max_half_spread: 0.10,
                 latency_cushion_k: 1.8,
@@ -139,11 +164,75 @@ impl SlowMmConfig {
             },
         }
     }
+
+    pub fn sanitized(mut self) -> Self {
+        self.assets = normalize_mm_assets(&self.assets);
+        self.min_half_spread = self.min_half_spread.clamp(0.005, 0.25);
+        self.max_half_spread = self.max_half_spread.clamp(self.min_half_spread, 0.40);
+        self.latency_cushion_k = self.latency_cushion_k.clamp(0.2, 6.0);
+        self.gamma = self.gamma.clamp(0.05, 2.0);
+        self.requote_deadband = self.requote_deadband.clamp(0.005, 0.10);
+        self.max_quote_ttl_ms = self.max_quote_ttl_ms.clamp(2_000, 120_000);
+        self.base_order_shares = self.base_order_shares.clamp(1.0, 500.0);
+        self.max_inventory_shares = self.max_inventory_shares.clamp(5.0, 5_000.0);
+        self.expiry_cutoff_sec = self.expiry_cutoff_sec.clamp(10, 300);
+        self.dead_man_rtt_ms = self.dead_man_rtt_ms.clamp(200, 5_000);
+        self
+    }
 }
 
 impl Default for SlowMmConfig {
     fn default() -> Self {
         Self::from_preset(SlowMmPreset::BalancedMidLatency)
+    }
+}
+
+fn default_slow_mm_version() -> u32 {
+    1
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_simulated_rtt_ms() -> u64 {
+    DEFAULT_SIMULATED_RTT_MS
+}
+
+/// Durable on-disk Slow-MM configuration snapshot (`slow-mm-config.json`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SlowMmPersistedConfig {
+    #[serde(default = "default_slow_mm_version")]
+    pub version: u32,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub live_entries_allowed: bool,
+    #[serde(default = "default_simulated_rtt_ms")]
+    pub simulated_rtt_ms: u64,
+    #[serde(default)]
+    pub config: SlowMmConfig,
+}
+
+impl Default for SlowMmPersistedConfig {
+    fn default() -> Self {
+        Self {
+            version: 1,
+            enabled: true,
+            live_entries_allowed: false,
+            simulated_rtt_ms: DEFAULT_SIMULATED_RTT_MS,
+            config: SlowMmConfig::default(),
+        }
+    }
+}
+
+impl SlowMmPersistedConfig {
+    pub fn sanitized(mut self) -> Self {
+        self.version = 1;
+        self.simulated_rtt_ms = self.simulated_rtt_ms.clamp(50, 3_000);
+        self.config = self.config.sanitized();
+        self
     }
 }
 
@@ -864,13 +953,14 @@ fn round4(v: f64) -> f64 {
     (v * 10_000.0).round() / 10_000.0
 }
 
-/// Operator-supplied runtime configuration patch for Phase 0 Slow-MM shadow mode.
+/// Operator-supplied runtime configuration patch for Slow-MM mode.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct SlowMmConfigPatch {
     pub enabled: Option<bool>,
     pub live_entries_allowed: Option<bool>,
     pub preset: Option<SlowMmPreset>,
+    pub assets: Option<String>,
     pub simulated_rtt_ms: Option<u64>,
     pub min_half_spread: Option<f64>,
     pub latency_cushion_k: Option<f64>,
@@ -880,6 +970,75 @@ pub struct SlowMmConfigPatch {
     pub expiry_cutoff_sec: Option<i64>,
     pub dead_man_rtt_ms: Option<u64>,
     pub long_only_inventory: Option<bool>,
+    /// One-shot emergency action: cancel all live resting MarketMaking opening BUY quotes.
+    pub pull_quotes: Option<bool>,
+}
+
+/// Real live open position belonging to a MarketMaking strategy.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SlowMmLivePositionView {
+    pub account_id: String,
+    pub strategy: String,
+    pub asset: String,
+    pub token_id: String,
+    pub direction: String,
+    pub shares: f64,
+    pub entry_price: f64,
+    pub current_price: f64,
+    pub cost_usd: f64,
+    pub unrealized_pnl_usd: f64,
+    pub entered_at_ms: i64,
+}
+
+/// Real live resting order belonging to a MarketMaking strategy.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SlowMmLiveOrderView {
+    pub order_id: String,
+    pub account_id: String,
+    pub strategy: String,
+    pub asset: String,
+    pub token_id: String,
+    pub side: String,
+    pub direction: String,
+    pub price: f64,
+    pub size: f64,
+    pub filled_size: f64,
+    pub status: String,
+    pub submitted_at_ms: i64,
+}
+
+/// Authoritative live Market-Making execution, risk bulkhead, and safety telemetry.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SlowMmLiveSummaryView {
+    pub strategy_enabled: bool,
+    pub dead_man_triggered: bool,
+    pub trend_shock_active: bool,
+    pub measured_rtt_samples: usize,
+    pub measured_rtt_p50_ms: u64,
+    pub measured_rtt_p95_ms: u64,
+    pub open_positions_count: usize,
+    pub resting_orders_count: usize,
+    pub open_notional_usd: f64,
+    pub resting_buy_notional_usd: f64,
+    pub live_realized_pnl_usd: f64,
+    pub live_closed_trades: u64,
+    pub live_wins: u64,
+    pub live_losses: u64,
+    pub bulkhead_enabled: bool,
+    pub bulkhead_allocation_pct: f64,
+    pub bulkhead_cap_usd: f64,
+    pub bulkhead_used_usd: f64,
+    pub bulkhead_realized_pnl_usd: f64,
+    pub bulkhead_max_loss_usd: f64,
+    pub bulkhead_halted: bool,
+    pub last_pull_reason: Option<String>,
+    pub last_pull_cancelled_count: usize,
+    pub last_pull_at_ms: i64,
+    pub open_positions: Vec<SlowMmLivePositionView>,
+    pub resting_orders: Vec<SlowMmLiveOrderView>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -941,6 +1100,8 @@ pub struct SlowMmStatusView {
     pub go_no_go_passed: bool,
     pub go_no_go_summary: String,
     pub markets: Vec<SlowMmMarketView>,
+    #[serde(default)]
+    pub live: SlowMmLiveSummaryView,
 }
 
 #[derive(Debug, Clone)]
@@ -1013,7 +1174,7 @@ impl MarketShadowSlot {
     }
 }
 
-/// Multi-market live-orderbook Phase 0 shadow manager embedded inside `Core`.
+/// Multi-market live-orderbook Slow-MM shadow & live-governance manager embedded inside `Core`.
 #[derive(Debug, Clone)]
 pub struct SlowMmShadowManager {
     enabled: bool,
@@ -1022,20 +1183,45 @@ pub struct SlowMmShadowManager {
     simulated_rtt_ms: u64,
     measured_rtt: RttTracker,
     started_at_ms: i64,
+    last_pull_reason: Option<String>,
+    last_pull_cancelled_count: usize,
+    last_pull_at_ms: i64,
     markets: BTreeMap<String, MarketShadowSlot>,
 }
 
 impl SlowMmShadowManager {
     pub fn new(now_ms: i64) -> Self {
+        Self::from_persisted(SlowMmPersistedConfig::default(), now_ms)
+    }
+
+    pub fn from_persisted(persisted: SlowMmPersistedConfig, now_ms: i64) -> Self {
+        let p = persisted.sanitized();
         Self {
-            enabled: true,
-            live_entries_allowed: false,
-            config: SlowMmConfig::default(),
-            simulated_rtt_ms: DEFAULT_SIMULATED_RTT_MS,
+            enabled: p.enabled,
+            live_entries_allowed: p.live_entries_allowed,
+            config: p.config,
+            simulated_rtt_ms: p.simulated_rtt_ms,
             measured_rtt: RttTracker::new(),
             started_at_ms: now_ms,
+            last_pull_reason: None,
+            last_pull_cancelled_count: 0,
+            last_pull_at_ms: 0,
             markets: BTreeMap::new(),
         }
+    }
+
+    pub fn persisted_config(&self) -> SlowMmPersistedConfig {
+        SlowMmPersistedConfig {
+            version: 1,
+            enabled: self.enabled,
+            live_entries_allowed: self.live_entries_allowed,
+            simulated_rtt_ms: self.simulated_rtt_ms,
+            config: self.config.clone(),
+        }
+    }
+
+    pub fn config(&self) -> &SlowMmConfig {
+        &self.config
     }
 
     pub fn is_enabled(&self) -> bool {
@@ -1053,9 +1239,37 @@ impl SlowMmShadowManager {
     }
 
     /// Record real live venue order round-trip latency (ms) so Slow-MM shadow
-    /// quoting tracks actual network RTT instead of relying purely on a static value.
+    /// quoting and Dead-Man's Switch track actual network RTT.
     pub fn record_measured_rtt_ms(&mut self, rtt_ms: u64) {
         self.measured_rtt.record(rtt_ms.clamp(1, 15_000));
+    }
+
+    /// Dead-Man's Switch: true when real measured venue `RTT_p95` exceeds the
+    /// configured `dead_man_rtt_ms` threshold.
+    pub fn dead_man_triggered(&self) -> bool {
+        !self.measured_rtt.is_empty() && self.measured_rtt.p95_ms() > self.config.dead_man_rtt_ms
+    }
+
+    pub fn measured_rtt_summary(&self) -> (usize, u64, u64) {
+        (
+            self.measured_rtt.len(),
+            self.measured_rtt.p50_ms(),
+            self.measured_rtt.p95_ms(),
+        )
+    }
+
+    pub fn note_live_pull(&mut self, reason: String, cancelled: usize, at_ms: i64) {
+        self.last_pull_reason = Some(reason);
+        self.last_pull_cancelled_count = cancelled;
+        self.last_pull_at_ms = at_ms;
+    }
+
+    pub fn last_live_pull(&self) -> (Option<String>, usize, i64) {
+        (
+            self.last_pull_reason.clone(),
+            self.last_pull_cancelled_count,
+            self.last_pull_at_ms,
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1157,8 +1371,13 @@ impl SlowMmShadowManager {
             self.live_entries_allowed = live;
         }
         if let Some(preset) = patch.preset {
+            let prev_assets = self.config.assets.clone();
             self.config = SlowMmConfig::from_preset(preset);
+            self.config.assets = prev_assets;
             rebuild_sims = true;
+        }
+        if let Some(assets) = patch.assets {
+            self.config.assets = normalize_mm_assets(&assets);
         }
         if let Some(rtt) = patch.simulated_rtt_ms {
             self.simulated_rtt_ms = rtt.clamp(50, 3_000);
@@ -1312,6 +1531,7 @@ impl SlowMmShadowManager {
             )
         };
         let elapsed_sec = now_ms.saturating_sub(self.started_at_ms).max(0) / 1_000;
+        let (measured_samples, measured_p50, measured_p95) = self.measured_rtt_summary();
 
         SlowMmStatusView {
             phase: if self.live_entries_allowed {
@@ -1345,6 +1565,17 @@ impl SlowMmShadowManager {
             go_no_go_passed,
             go_no_go_summary,
             markets: rows,
+            live: SlowMmLiveSummaryView {
+                dead_man_triggered: self.dead_man_triggered(),
+                trend_shock_active: regime == HedgeMarketRegime::TrendShock,
+                measured_rtt_samples: measured_samples,
+                measured_rtt_p50_ms: measured_p50,
+                measured_rtt_p95_ms: measured_p95,
+                last_pull_reason: self.last_pull_reason.clone(),
+                last_pull_cancelled_count: self.last_pull_cancelled_count,
+                last_pull_at_ms: self.last_pull_at_ms,
+                ..Default::default()
+            },
         }
     }
 }

@@ -52,6 +52,7 @@ mod pricing;
 mod risk_admission;
 mod round_duration;
 mod settlement_orders;
+mod slow_mm_control;
 mod strategies;
 mod trading_exit;
 mod trading_reset;
@@ -963,81 +964,6 @@ impl Core {
         for strategy in names {
             self.sync_shadow_execution_friction(&strategy);
         }
-    }
-
-    pub fn slow_mm_status(&self) -> crate::slow_mm::SlowMmStatusView {
-        self.slow_mm
-            .status_view(self.hedge_regime_guard.state(), now_ms())
-    }
-
-    pub fn slow_mm_set_config(
-        &mut self,
-        patch: crate::slow_mm::SlowMmConfigPatch,
-    ) -> crate::slow_mm::SlowMmStatusView {
-        let ts = now_ms();
-        self.slow_mm.set_config(patch, ts);
-        self.slow_mm
-            .status_view(self.hedge_regime_guard.state(), ts)
-    }
-
-    pub fn slow_mm_reset(&mut self) -> crate::slow_mm::SlowMmStatusView {
-        let ts = now_ms();
-        self.slow_mm.reset(ts);
-        self.slow_mm
-            .status_view(self.hedge_regime_guard.state(), ts)
-    }
-
-    pub(crate) fn feed_slow_mm_book(
-        &mut self,
-        asset: &str,
-        token_id: &str,
-        best_bid: Decimal,
-        best_ask: Decimal,
-        event_ms: i64,
-    ) {
-        if !self.slow_mm.is_enabled() {
-            return;
-        }
-        let market_info = self
-            .engine
-            .as_ref()
-            .and_then(|e| e.market_for_token(token_id))
-            .map(|m| {
-                let is_up = m.up_token_id == token_id;
-                let dur = if m.round_duration_sec > 0 {
-                    m.round_duration_sec
-                } else {
-                    self.config.default_round_duration_sec
-                };
-                let tl = if m.expires_at_ms > 0 {
-                    m.expires_at_ms.saturating_sub(event_ms).max(0) / 1_000
-                } else {
-                    dur.max(300)
-                };
-                (is_up, m.round_slot, dur, tl)
-            });
-        let (is_up, round_slot, round_duration_sec, time_left_sec) =
-            market_info.unwrap_or((true, 0, 300, 300));
-        // Slow-MM RFC market-selection discipline: skip ultra-tight 1c spread 5m
-        // markets where non-colocated makers suffer structural adverse selection.
-        if round_duration_sec <= 300 && best_ask - best_bid <= rust_decimal_macros::dec!(0.01) {
-            return;
-        }
-        let fair_prob = self
-            .fair_value_engine
-            .estimate_fair_prob(asset, is_up, round_slot, time_left_sec, event_ms)
-            .and_then(|fv| rust_decimal::prelude::ToPrimitive::to_f64(&fv.fair_prob));
-        let regime = self.hedge_regime_guard.state();
-        self.slow_mm.on_book_with_fair_prob(
-            asset,
-            token_id,
-            best_bid,
-            best_ask,
-            time_left_sec,
-            regime,
-            event_ms,
-            fair_prob,
-        );
     }
 }
 

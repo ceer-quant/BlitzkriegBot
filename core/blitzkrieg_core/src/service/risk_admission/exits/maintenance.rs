@@ -304,6 +304,17 @@ impl Core {
                     );
                 }
             }
+            // Live Market-Making real-time safety pull: immediately cancel all
+            // resting MarketMaking opening BUY quotes on TrendShock or Dead-Man's
+            // Switch RTT breach (closing SELL exits are never touched).
+            if !self.replay_sched() && self.has_live_market_making_opening_buys() {
+                if self.hedge_regime_guard.state() == crate::service::HedgeMarketRegime::TrendShock
+                {
+                    self.pull_live_market_making_quotes("regime_trend_shock", now_ms);
+                } else if self.slow_mm.dead_man_triggered() {
+                    self.pull_live_market_making_quotes("dead_man_rtt_exceeded", now_ms);
+                }
+            }
 
             // Regime-linked early Taker rescue: when a single pair_* leg has
             // been unpaired for >= 10s AND moved adversely (both held bid drop
