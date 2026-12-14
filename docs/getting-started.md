@@ -137,7 +137,7 @@ blitzkrieg net-check       # 只读探测各条网络路径
 
 ::: info 网络连通与策略回测前提
 - 连接 Polymarket / Kalshi / Binance 行情与下单接口需要可达的网络环境（如需代理请将 `HTTP_PROXY` / `HTTPS_PROXY` 写入 `.env`），请先运行 `blitzkrieg net-check` 确认全部路径通过。
-- 评估仓库 `user_layer/strategies_lua/` 下的 64 套 5m 策略时，请务必使用官方 **Stone 回测引擎（`blitzkrieg-core --backtest`）** 与真实 **5 分钟（`300s`）** 盘口归档，不要在缺少 Rust/内核环境的情况下拿过期 15m 测试夹具或手写脚本替代内核回测。详见 [西蒙斯策略挖掘引擎与 64 策略池](/strategy-miner)。
+- 评估仓库 `user_layer/strategies_lua/` 下的现役 24 套 5m 策略时，请务必使用官方 **Stone 回测引擎（`blitzkrieg-core --backtest`）** 与真实 **5 分钟（`300s`）** 盘口归档，不要在缺少 Rust/内核环境的情况下拿过期 15m 测试夹具或手写脚本替代内核回测。详见 [策略库总览（24 套现役策略池）](/strategies/) 与 [西蒙斯策略挖掘引擎](/strategy-miner)。
 :::
 
 ## 6. Windows（仅 WSL2）
