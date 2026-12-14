@@ -688,9 +688,44 @@ impl Core {
         {
             return None;
         }
+        let is_emergency_stop = matches!(
+            job.reason,
+            ExitReason::StopLoss | ExitReason::ThesisDeathExit | ExitReason::ForceExit
+        );
+        // Math guard on emergency hedge-exits: never buy an expensive opposite
+        // leg to "stop out" a low-price convexity entry (<= $0.40) whose max
+        // downside is already capped at entry_price while upside to $1.00 is
+        // >= $0.60.
+        if is_emergency_stop && pos.entry_price <= Decimal::new(40, 2) {
+            tracing::debug!(
+                target: "exit",
+                position_id = %job.position_id,
+                entry_price = %pos.entry_price,
+                reason = ?job.reason,
+                "hedge-exit skipped for low-price convexity entry (<= 0.40)"
+            );
+            return None;
+        }
         let (opp_vwap, opp_worst_ask) =
             opp_book.walk_marketable(Side::Buy, Decimal::new(99, 2), size)?;
         if opp_worst_ask <= Decimal::ZERO || opp_worst_ask >= Decimal::ONE {
+            return None;
+        }
+        // Never pay >= $0.85 on the opposite leg for an emergency stop: that
+        // locks in >= 85% of the opposite leg plus taker fee to recover <= $0.15
+        // while destroying remaining convex rebound value.
+        let max_emergency_opp_px = Decimal::new(85, 2);
+        if is_emergency_stop
+            && (opp_vwap >= max_emergency_opp_px || opp_worst_ask >= max_emergency_opp_px)
+        {
+            tracing::debug!(
+                target: "exit",
+                position_id = %job.position_id,
+                opp_vwap = %opp_vwap.round_dp(4),
+                opp_worst_ask = %opp_worst_ask,
+                reason = ?job.reason,
+                "hedge-exit skipped: opposite leg ask >= 0.85"
+            );
             return None;
         }
         let fees = crate::exit_policy::fee_schedule();
@@ -707,10 +742,6 @@ impl Core {
             .get(&job.token)
             .and_then(|b| b.sell_sweep_vwap(size))
             .map(|(sell_vwap, _)| sell_vwap - fees.fee_per_share(sell_vwap));
-        let is_emergency_stop = matches!(
-            job.reason,
-            ExitReason::StopLoss | ExitReason::ThesisDeathExit | ExitReason::ForceExit
-        );
         if let Some(direct_sell_net) = sell_net {
             // Emergency stops route to opposite-leg BUY on a tie (>=) for
             // immediate risk-off fill certainty during live bid-pulling.
@@ -1713,6 +1744,82 @@ mod hedge_exit_tests {
         assert_eq!(
             total_orders, 1,
             "rapid 15ms flicker must not churn exit-hedge-maker orders inside 2s cooldown"
+        );
+    }
+
+    #[test]
+    fn hedge_exit_refuses_low_price_convexity_entry_on_stop_loss() {
+        let mut core = make_dry_core_with_balance(dec!(100), true);
+        let pos = core.positions.open(
+            OpenParams {
+                strategy: "mid_snapback_5m_maker".into(),
+                asset: "BTC".into(),
+                direction: SignalDirection::Up,
+                token_id: "tok_up".into(),
+                condition_id: "cond_btc_5m".into(),
+                entry_price: dec!(0.29),
+                was_maker: true,
+                target_exit_price: None,
+                expires_at_ms: 300_000,
+                account_id: crate::model::default_account_id(),
+                venue: String::new(),
+                partner_token_id: "tok_dn".into(),
+                round_duration_sec: 300,
+                round_slot: 100,
+            },
+            1_000,
+        );
+        core.positions.apply_entry_fill(
+            &pos.id,
+            dec!(50),
+            dec!(0.29),
+            Decimal::ZERO,
+            OrderRole::Maker,
+        );
+        // Held leg dipped to 0.11, opposite leg ask is 0.80 (still < 0.85, so
+        // only the entry_price <= 0.40 convexity guard blocks this).
+        core.book_snapshot(
+            "tok_up",
+            vec![(dec!(0.11), dec!(50))],
+            vec![(dec!(0.13), dec!(50))],
+            10_000,
+        );
+        core.book_snapshot(
+            "tok_dn",
+            vec![(dec!(0.78), dec!(50))],
+            vec![(dec!(0.80), dec!(50))],
+            10_000,
+        );
+        let job = make_stop_job(&pos.id);
+        assert!(
+            core.try_build_hedge_exit_order(&job, dec!(50), 10_000)
+                .is_none(),
+            "low-price convexity entry (<= 0.40) must never route to emergency hedge-exit BUY"
+        );
+    }
+
+    #[test]
+    fn hedge_exit_refuses_expensive_opposite_ask_at_or_above_085_on_stop_loss() {
+        let mut core = make_dry_core_with_balance(dec!(100), true);
+        let pos_id = seed_open_up_position(&mut core, dec!(20)); // entry = 0.50
+        // Held leg crashed to 0.08, opposite leg ask is 0.89 (>= 0.85).
+        core.book_snapshot(
+            "tok_up",
+            vec![(dec!(0.08), dec!(50))],
+            vec![(dec!(0.10), dec!(50))],
+            10_000,
+        );
+        core.book_snapshot(
+            "tok_dn",
+            vec![(dec!(0.87), dec!(50))],
+            vec![(dec!(0.89), dec!(50))],
+            10_000,
+        );
+        let job = make_stop_job(&pos_id);
+        assert!(
+            core.try_build_hedge_exit_order(&job, dec!(20), 10_000)
+                .is_none(),
+            "emergency hedge-exit must refuse opposite-leg asks >= 0.85"
         );
     }
 }

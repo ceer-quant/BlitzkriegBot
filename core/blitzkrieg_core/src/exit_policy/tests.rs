@@ -1668,3 +1668,46 @@ fn conditional_stop_loss_guard_blocks_last_minute_and_wide_spread() {
         );
     }
 }
+
+#[test]
+fn holder_view_protects_low_price_convexity_entry_from_pct_stop() {
+    let hv = ExitConfig::default().holder_view();
+    assert_eq!(hv.stop_loss_pct, dec!(60));
+    assert_eq!(hv.floor_stop_price, Decimal::ZERO);
+
+    // Cheap convexity entry at $0.29 dropping to $0.11 (-62%): must hold to
+    // 0%-fee settlement instead of cutting at -$0.18 + taker fee.
+    let st_low = ExitState::new(dec!(0.29), 0);
+    let b_dip = book(0.11, 0.12);
+    assert!(
+        decide_exit(ExitTickInput {
+            entry_price: dec!(0.29),
+            book: Some(&b_dip),
+            fallback_price: None,
+            time_left_sec: 120,
+            hold_sec: 30,
+            state: &st_low,
+            now_ms: 30_000,
+            cfg: &hv,
+        })
+        .is_none(),
+        "holder_view must not stop out < $0.40 convexity entries on percentage stop"
+    );
+
+    // Mid/high-price entries (>= $0.40) retain full 60% holder stop protection.
+    let st_mid = ExitState::new(dec!(0.50), 0);
+    let b_crash = book(0.19, 0.21); // -62%
+    let d = decide_exit(ExitTickInput {
+        entry_price: dec!(0.50),
+        book: Some(&b_crash),
+        fallback_price: None,
+        time_left_sec: 120,
+        hold_sec: 30,
+        state: &st_mid,
+        now_ms: 30_000,
+        cfg: &hv,
+    })
+    .expect("holder_view must still stop out >= $0.40 entries at -60%");
+    assert_eq!(d.reason, ExitReason::StopLoss);
+    assert!(!d.use_maker);
+}

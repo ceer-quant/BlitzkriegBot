@@ -7,7 +7,7 @@
   "author": "BlitzkriegBot",
   "description": "Cross-Asset Basket Overextension Fade 5m: crosses tight ask in 0.20-0.48 during 45-220s left when >= 3 of 4 major coins extended >= 6 bps over 30s and 5s spot inflects back (>= +2 bps).",
   "holds_to_settlement": true,
-  "entry_maker": false,
+  "entry_maker": true,
   "passive_reprice": true,
   "gate_exemptions": {
     "timing": true,
@@ -25,7 +25,7 @@
     },
     "min_px": {
       "type": "decimal",
-      "default": "0.20",
+      "default": "0.30",
       "min": "0.10",
       "max": "0.50"
     },

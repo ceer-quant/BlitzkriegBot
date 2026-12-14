@@ -7,7 +7,7 @@
   "author": "BlitzkriegBot",
   "description": "Panic-Regime Overshoot Rebound 5m: crosses tight ask in 0.18-0.48 during 35-230s left when 180s vol >= 22 bps, token flushed >= 12c from round peak, and 5s spot rebounds >= +3 bps.",
   "holds_to_settlement": true,
-  "entry_maker": false,
+  "entry_maker": true,
   "passive_reprice": true,
   "gate_exemptions": {
     "timing": true,
@@ -25,7 +25,7 @@
     },
     "min_px": {
       "type": "decimal",
-      "default": "0.18",
+      "default": "0.25",
       "min": "0.05",
       "max": "0.92"
     },

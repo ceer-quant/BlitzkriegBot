@@ -7,7 +7,7 @@
   "author": "BlitzkriegBot",
   "description": "V-Snapback Inflection 5m: catches short-term spot exhaustion (20s move >= 5 bps reversing >= 2.5 bps in 5s) by crossing tight ask in 0.24-0.54 convexity zone.",
   "holds_to_settlement": true,
-  "entry_maker": false,
+  "entry_maker": true,
   "passive_reprice": true,
   "gate_exemptions": {
     "timing": true,
@@ -25,7 +25,7 @@
     },
     "min_px": {
       "type": "decimal",
-      "default": "0.24",
+      "default": "0.30",
       "min": "0.05",
       "max": "0.92"
     },
