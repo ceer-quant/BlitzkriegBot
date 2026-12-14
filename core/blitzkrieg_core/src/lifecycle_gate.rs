@@ -471,6 +471,12 @@ pub fn evaluate_lifecycle_gate(
     }
 }
 
+/// Returns true for autonomous strategies emitted by `strategy_miner` (`mined_*`),
+/// which must always fail-closed into `Probation` sizing until statistically promoted.
+pub fn is_mined_strategy(strategy: &str) -> bool {
+    strategy.starts_with("mined_")
+}
+
 /// StoreApi `account_settings` key for persisting 48h graveyard timers and archived records.
 pub const LIFECYCLE_PERSISTENCE_SETTING: &str = "quant.lifecycle_graveyard.v1";
 
@@ -559,24 +565,31 @@ impl StrategyLifecycleRegistry {
             .unwrap_or(LifecycleState::Probation)
     }
 
+    fn effective_probation_size_scale(&self, strategy: &str) -> Decimal {
+        self.overrides
+            .get(strategy)
+            .map_or_else(
+                || self.config.probation_size_scale,
+                |ov| ov.apply_tighten_only(&self.config).probation_size_scale,
+            )
+            .clamp(Decimal::ZERO, Decimal::ONE)
+    }
+
     /// Position-size multiplier for an explicitly tracked strategy:
     /// - `Active` -> `1.0`
     /// - `Probation` -> effective `probation_size_scale` (default `0.25`, respecting tighten-only override)
     /// - `Retired` -> `0.0`
-    /// - Unregistered strategy (no lifecycle record yet) -> `1.0` so synthetic/legacy
-    ///   fixtures outside lifecycle admission are unaffected until admitted.
+    /// - Unregistered `mined_*` strategy -> fail-closed `probation_size_scale` so newly
+    ///   mined strategies never bypass Probation before their first closed trade.
+    /// - Other unregistered strategies -> `1.0` so synthetic/legacy fixtures outside
+    ///   lifecycle admission remain unaffected until admitted.
     pub fn active_size_scale(&self, strategy: &str) -> Decimal {
         match self.states.get(strategy).copied() {
-            None | Some(LifecycleState::Active) => Decimal::ONE,
+            Some(LifecycleState::Active) => Decimal::ONE,
             Some(LifecycleState::Retired) => Decimal::ZERO,
-            Some(LifecycleState::Probation) => self
-                .overrides
-                .get(strategy)
-                .map_or_else(
-                    || self.config.probation_size_scale,
-                    |ov| ov.apply_tighten_only(&self.config).probation_size_scale,
-                )
-                .clamp(Decimal::ZERO, Decimal::ONE),
+            Some(LifecycleState::Probation) => self.effective_probation_size_scale(strategy),
+            None if is_mined_strategy(strategy) => self.effective_probation_size_scale(strategy),
+            None => Decimal::ONE,
         }
     }
 
@@ -927,5 +940,35 @@ mod tests {
         assert_eq!(d.size_scale, dec!(0.25));
         assert!(d.full_bootstrap_ci.is_none());
         assert!(d.reason.contains("probation_insufficient_round_clusters"));
+    }
+
+    #[test]
+    fn mined_strategy_fails_closed_to_probation_scale_before_first_trade() {
+        let mut reg = StrategyLifecycleRegistry::new(LifecycleGateConfig::default());
+        // Even before explicit admit() or first closed trade, mined_* strategies
+        // must fail-closed to probation_size_scale (0.25x), never 1.0x full size.
+        assert_eq!(reg.active_size_scale("mined_calm_late_lockin"), dec!(0.25));
+        // Tighten-only operator override applies immediately on unseen mined_* strategies.
+        reg.set_operator_override(
+            "mined_calm_late_lockin",
+            OperatorGateOverride {
+                probation_size_scale: Some(dec!(0.10)),
+                ..Default::default()
+            },
+        );
+        assert_eq!(reg.active_size_scale("mined_calm_late_lockin"), dec!(0.10));
+        // Once statistically promoted across multiple 5m clusters, scale unlocks to 1.0x.
+        let trades: Vec<_> = (0..60)
+            .map(|i| {
+                let pnl = if i % 5 == 0 { dec!(-0.50) } else { dec!(1.20) };
+                make_trade("mined_calm_late_lockin", i, pnl, false)
+            })
+            .collect();
+        let promoted = reg.evaluate_and_apply("mined_calm_late_lockin", &trades, 1_700_010_000_000);
+        assert_eq!(promoted.next_state, LifecycleState::Active);
+        assert_eq!(
+            reg.active_size_scale("mined_calm_late_lockin"),
+            Decimal::ONE
+        );
     }
 }

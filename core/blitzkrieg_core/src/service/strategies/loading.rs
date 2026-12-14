@@ -179,6 +179,9 @@ impl Core {
                                 self.strategy_declarations
                                     .insert(name.clone(), loaded.declared_modes.clone());
                             }
+                            if crate::lifecycle_gate::is_mined_strategy(&name) {
+                                self.lifecycle_registry.admit(&name);
+                            }
                             self.rewire_hot_params(now_ms());
                             format!(
                                 "{name}@{version} (rust-blueprint) registered into the engine dispatch (disabled{incompatible})"
@@ -242,6 +245,9 @@ impl Core {
                         if !loaded.declared_modes.is_empty() {
                             self.strategy_declarations
                                 .insert(name.clone(), loaded.declared_modes.clone());
+                        }
+                        if crate::lifecycle_gate::is_mined_strategy(&name) {
+                            self.lifecycle_registry.admit(&name);
                         }
                         self.rewire_hot_params(now_ms());
                         format!(

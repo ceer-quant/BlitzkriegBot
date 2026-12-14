@@ -258,7 +258,7 @@ mod tests {
 
         // Spawn a mock blitzkrieg-core JSON-RPC 2.0 server
         let server = tokio::spawn(async move {
-            for _ in 0..7 {
+            for _ in 0..8 {
                 let (stream, _) = listener.accept().await.unwrap();
                 let (r, mut w) = stream.into_split();
                 let mut reader = BufReader::new(r);
@@ -267,21 +267,34 @@ mod tests {
                 let req: Value = serde_json::from_str(&line).unwrap();
                 let id = req["id"].clone();
                 let method = req["method"].as_str().unwrap_or("");
-                let result = match method {
-                    "strategy.list" => serde_json::json!({
-                        "strategies": [{ "name": "consensus_favorite", "enabled": true }]
-                    }),
-                    "shadow_evolution.status" => serde_json::json!({
-                        "enabled": true, "autoEvolve": true, "pendingProposals": 1
-                    }),
-                    "execution_policy.list" => serde_json::json!({ "policies": [{}] }),
-                    "strategy.packages.reload" => serde_json::json!({ "reloaded": true }),
-                    "strategy.enable" => serde_json::json!({ "applied": true }),
-                    "shadow_evolution.enable" => serde_json::json!({ "enabled": true }),
-                    "shadow_evolution.set_auto" => serde_json::json!({ "autoEvolve": true }),
-                    _ => serde_json::json!({}),
+                let resp = if method == "strategy.enable"
+                    && req["params"]["name"].as_str() == Some("mined_retired_zombie")
+                {
+                    serde_json::json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "error": {
+                            "code": -32000,
+                            "message": "lifecycle_strategy_retired: strategy `mined_retired_zombie` is retired"
+                        }
+                    })
+                } else {
+                    let result = match method {
+                        "strategy.list" => serde_json::json!({
+                            "strategies": [{ "name": "consensus_favorite", "enabled": true }]
+                        }),
+                        "shadow_evolution.status" => serde_json::json!({
+                            "enabled": true, "autoEvolve": true, "pendingProposals": 1
+                        }),
+                        "execution_policy.list" => serde_json::json!({ "policies": [{}] }),
+                        "strategy.packages.reload" => serde_json::json!({ "reloaded": true }),
+                        "strategy.enable" => serde_json::json!({ "applied": true }),
+                        "shadow_evolution.enable" => serde_json::json!({ "enabled": true }),
+                        "shadow_evolution.set_auto" => serde_json::json!({ "autoEvolve": true }),
+                        _ => serde_json::json!({}),
+                    };
+                    serde_json::json!({ "jsonrpc": "2.0", "id": id, "result": result })
                 };
-                let resp = serde_json::json!({ "jsonrpc": "2.0", "id": id, "result": result });
                 w.write_all(format!("{}\n", resp).as_bytes()).await.unwrap();
             }
         });
@@ -296,13 +309,24 @@ mod tests {
         assert_eq!(tel.execution_policies, 1);
 
         let reg = client
-            .register_verified_strategies(&["mined_calm_late_lockin".to_string()], true, true)
+            .register_verified_strategies(
+                &[
+                    "mined_calm_late_lockin".to_string(),
+                    "mined_retired_zombie".to_string(),
+                ],
+                true,
+                true,
+            )
             .await
             .unwrap();
         assert!(reg.packages_reloaded);
         assert_eq!(
             reg.enabled_strategies,
             vec!["mined_calm_late_lockin".to_string()]
+        );
+        assert_eq!(
+            reg.retired_skipped,
+            vec!["mined_retired_zombie".to_string()]
         );
         assert!(reg.shadow_evolution_activated);
 
