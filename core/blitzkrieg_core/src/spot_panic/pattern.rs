@@ -186,7 +186,6 @@ impl SpotPanicGuard {
                     !matches!(
                         s,
                         "reversion_fade_5m_maker"
-                            | "flush_bounce_5m_maker"
                             | "squeeze_fade_5m_maker"
                             | "consensus_fade_5m_maker"
                     )
@@ -199,7 +198,6 @@ impl SpotPanicGuard {
                         || matches!(
                             s,
                             "reversion_fade_5m_maker"
-                                | "flush_bounce_5m_maker"
                                 | "mid_snapback_5m_maker"
                                 | "squeeze_fade_5m_maker"
                                 | "consensus_fade_5m_maker"
@@ -222,23 +220,13 @@ impl SpotPanicGuard {
                 .collect(),
             MarketPattern::Divergence => pool
                 .into_iter()
-                .filter(|&s| {
-                    !matches!(
-                        s,
-                        "elevated_agree_5m_maker" | "late_drift_5m_maker" | "strike_drift_5m_maker"
-                    )
-                })
+                .filter(|&s| !matches!(s, "elevated_agree_5m_maker" | "late_drift_5m_maker"))
                 .collect(),
             MarketPattern::ThinBookStress => pool
                 .into_iter()
                 .filter(|&s| {
                     s.starts_with("pair_")
-                        || matches!(
-                            s,
-                            "thin_book_anchor_5m_maker"
-                                | "flush_bounce_5m_maker"
-                                | "obi_pressure_5m_maker"
-                        )
+                        || matches!(s, "thin_book_anchor_5m_maker" | "obi_pressure_5m_maker")
                 })
                 .collect(),
         }

@@ -230,26 +230,26 @@ fn expiring_round_tokens_are_exempt_from_bid_depth_vacuum() {
 }
 
 #[test]
-fn managed_strategies_pool_reaches_26_without_duplicates() {
+fn managed_strategies_pool_reaches_24_without_duplicates() {
     let mut g = SpotPanicGuard::default();
     let managed = g.managed_strategies();
     assert_eq!(
         managed.len(),
-        26,
-        "managed_strategies should contain 26 canonical asset-agnostic strategies"
+        24,
+        "managed_strategies should contain 24 canonical asset-agnostic strategies"
     );
     let unique: HashSet<&str> = managed.iter().copied().collect();
     assert_eq!(
         unique.len(),
-        26,
+        24,
         "managed_strategies must not contain duplicates"
     );
     assert!(unique.contains("passive_market_maker"));
 
-    // Normal regime: 13 Orthogonal Alpha + 3 Pair = 16 (passive_market_maker
+    // Normal regime: 11 Orthogonal Alpha + 3 Pair = 14 (passive_market_maker
     // stays in managed_strategies so auto-routing disables it during Phase 0 shadow)
-    assert_eq!(g.recommended_strategies().len(), 16);
-    assert_eq!(g.eligible_pool_for_regime().len(), 16);
+    assert_eq!(g.recommended_strategies().len(), 14);
+    assert_eq!(g.eligible_pool_for_regime().len(), 14);
     assert!(
         !g.eligible_pool_for_regime()
             .contains(&"passive_market_maker")
@@ -265,13 +265,13 @@ fn managed_strategies_pool_reaches_26_without_duplicates() {
         );
     }
 
-    // Elevated regime (> 2.5% 1h move without panic drop): 4 Elevated + 13 Orthogonal Alpha + 3 Pair = 20
+    // Elevated regime (> 2.5% 1h move without panic drop): 4 Elevated + 11 Orthogonal Alpha + 3 Pair = 18
     let t0 = 1_700_000_000_000i64;
     g.on_spot("BTC", dec!(60000), t0);
     g.on_spot("BTC", dec!(61600), t0 + 120_000);
     assert_eq!(g.level(), SpotPanicLevel::Elevated);
-    assert_eq!(g.recommended_strategies().len(), 20);
-    assert_eq!(g.eligible_pool_for_regime().len(), 20);
+    assert_eq!(g.recommended_strategies().len(), 18);
+    assert_eq!(g.eligible_pool_for_regime().len(), 18);
     for s in g
         .recommended_strategies()
         .into_iter()
@@ -975,12 +975,10 @@ fn market_pattern_recognition_classifies_all_microstructures_and_enforces_dwell(
     assert!(g_trend.take_pattern_changed());
     let trend_pool = g_trend.smart_route_target_pool(t_trend);
     assert!(!trend_pool.contains(&"reversion_fade_5m_maker"));
-    assert!(!trend_pool.contains(&"flush_bounce_5m_maker"));
     assert!(!trend_pool.contains(&"squeeze_fade_5m_maker"));
     assert!(!trend_pool.contains(&"consensus_fade_5m_maker"));
     assert!(trend_pool.contains(&"trend_pullback_5m_maker"));
     assert!(trend_pool.contains(&"late_drift_5m_maker"));
-    assert!(trend_pool.contains(&"strike_drift_5m_maker"));
     assert!(trend_pool.contains(&"btc_lead_lag_5m_taker"));
     assert!(trend_pool.contains(&"pair_tight_5m_maker"));
 
@@ -1003,7 +1001,6 @@ fn market_pattern_recognition_classifies_all_microstructures_and_enforces_dwell(
     assert_eq!(g_trend.market_pattern(), MarketPattern::ChopWhipsaw);
     let chop_pool = g_trend.smart_route_target_pool(t_chop);
     assert!(chop_pool.contains(&"reversion_fade_5m_maker"));
-    assert!(chop_pool.contains(&"flush_bounce_5m_maker"));
     assert!(chop_pool.contains(&"mid_snapback_5m_maker"));
     assert!(chop_pool.contains(&"squeeze_fade_5m_maker"));
     assert!(chop_pool.contains(&"consensus_fade_5m_maker"));
@@ -1013,7 +1010,7 @@ fn market_pattern_recognition_classifies_all_microstructures_and_enforces_dwell(
     assert!(!chop_pool.contains(&"btc_lead_lag_5m_taker"));
 
     // 3. Divergence: BTC surges +20 bps while ETH/SOL/XRP drop -15 bps
-    //    -> disables `late_drift_5m_maker` & `strike_drift_5m_maker`, keeps `beta_diverge_5m_maker` & `consensus_fade_5m_maker`.
+    //    -> disables `late_drift_5m_maker`, keeps `beta_diverge_5m_maker` & `consensus_fade_5m_maker`.
     let mut g_div = SpotPanicGuard::default();
     let t_div0 = base_slot_ms;
     for step in 0..=6 {
@@ -1029,7 +1026,6 @@ fn market_pattern_recognition_classifies_all_microstructures_and_enforces_dwell(
     assert_eq!(g_div.market_pattern(), MarketPattern::Divergence);
     let div_pool = g_div.smart_route_target_pool(t_div);
     assert!(!div_pool.contains(&"late_drift_5m_maker"));
-    assert!(!div_pool.contains(&"strike_drift_5m_maker"));
     assert!(div_pool.contains(&"beta_diverge_5m_maker"));
     assert!(div_pool.contains(&"consensus_fade_5m_maker"));
     assert!(div_pool.contains(&"btc_lead_lag_5m_taker"));
@@ -1060,7 +1056,7 @@ fn market_pattern_recognition_classifies_all_microstructures_and_enforces_dwell(
     assert!(!sq_pool.contains(&"late_drift_5m_maker"));
 
     // 5. ThinBookStress: 2 drained tokens (< 4 global Panic threshold)
-    //    -> routes `thin_book_anchor_5m_maker`, `flush_bounce_5m_maker`, `obi_pressure_5m_maker`, `pair_*`.
+    //    -> routes `thin_book_anchor_5m_maker`, `obi_pressure_5m_maker`, `pair_*`.
     let mut g_thin = SpotPanicGuard::default();
     g_thin.on_spot("BTC", dec!(60000), base_slot_ms);
     for tok in ["tok-a", "tok-b"] {
@@ -1080,7 +1076,6 @@ fn market_pattern_recognition_classifies_all_microstructures_and_enforces_dwell(
     assert_eq!(snap.metrics.drained_tokens, 2);
     let thin_pool = g_thin.smart_route_target_pool(t_thin + 600);
     assert!(thin_pool.contains(&"thin_book_anchor_5m_maker"));
-    assert!(thin_pool.contains(&"flush_bounce_5m_maker"));
     assert!(thin_pool.contains(&"obi_pressure_5m_maker"));
     assert!(thin_pool.contains(&"pair_tight_5m_maker"));
     assert!(!thin_pool.contains(&"late_drift_5m_maker"));
