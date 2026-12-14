@@ -55,12 +55,26 @@ impl Core {
     /// switch off. To keep a strategy off across restarts, remove it from
     /// every account's set (the panel's 启用按钮 / `account.strategies.set`).
     pub fn set_strategy_enabled(&mut self, name: &str, enabled: bool) -> bool {
+        if enabled
+            && self.lifecycle_registry.state_of(name)
+                == crate::lifecycle_gate::LifecycleState::Retired
+        {
+            tracing::warn!(
+                target: "risk",
+                strategy = %name,
+                "lifecycle_strategy_retired: refusing to re-enable retired strategy"
+            );
+            return false;
+        }
         let ok = self
             .engine
             .as_mut()
             .map(|e| e.set_strategy_enabled(name, enabled))
             .unwrap_or(false);
         if ok {
+            if enabled && crate::lifecycle_gate::is_mined_strategy(name) {
+                self.lifecycle_registry.admit(name);
+            }
             self.rewire_hot_params(now_ms());
             // Record the operator's intent: the next boot replays this set.
             // `None` (backtests, most tests) writes nothing.
@@ -147,6 +161,17 @@ impl Core {
                 ),
             ));
         }
+        if enabled
+            && self.lifecycle_registry.state_of(trimmed)
+                == crate::lifecycle_gate::LifecycleState::Retired
+        {
+            return Err(CoreError::new(
+                CoreErrorCode::RiskRejected,
+                format!(
+                    "lifecycle_strategy_retired: strategy `{trimmed}` is retired in the lifecycle graveyard and cannot be re-enabled"
+                ),
+            ));
+        }
         // The account's current enablement set (the book is the truth), then
         // the toggle.
         let mut set: Vec<String> = self
@@ -219,6 +244,9 @@ impl Core {
             .map(|p| p.strategy.clone())
             .collect();
         let kept_exits_only = self.rebuild_account_scopes(id, &set, &held);
+        if enabled && crate::lifecycle_gate::is_mined_strategy(trimmed) {
+            self.lifecycle_registry.admit(trimmed);
+        }
         tracing::info!(
             target: "risk",
             actor = %actor,
@@ -1261,5 +1289,64 @@ mod auto_route_tests {
         let targets = core.preview_auto_route_targets(t0);
         assert!(targets.contains(&"late_drift_5m_maker".to_string()));
         assert!(!targets.contains(&"trend_pullback_5m_maker".to_string()));
+    }
+
+    #[test]
+    fn mined_strategy_auto_admits_to_probation_and_retired_cannot_be_reenabled() {
+        let cfg = CoreConfig {
+            dry_seed_balance: dec!(1000),
+            engine_enabled: true,
+            ..Default::default()
+        };
+        let mut core = Core::new(cfg.clone());
+        cfg.install_engine(&mut core).expect("engine install");
+        {
+            let engine = core.engine.as_mut().expect("engine installed");
+            engine
+                .register_user_strategy(
+                    Box::new(DummyStrategy {
+                        name: "mined_probe_candidate",
+                    }),
+                    "test".to_string(),
+                )
+                .expect("register mined strategy");
+        }
+
+        assert!(core.set_strategy_enabled("mined_probe_candidate", true));
+        assert_eq!(
+            core.lifecycle_registry.state_of("mined_probe_candidate"),
+            crate::lifecycle_gate::LifecycleState::Probation
+        );
+        assert_eq!(
+            core.lifecycle_registry
+                .active_size_scale("mined_probe_candidate"),
+            dec!(0.25)
+        );
+        assert!(
+            core.lifecycle_registry
+                .strategies_in_state(crate::lifecycle_gate::LifecycleState::Probation)
+                .contains(&"mined_probe_candidate".to_string())
+        );
+
+        // Force-retire via tighten-only override and verify re-enabling is refused fail-closed.
+        core.lifecycle_registry.set_operator_override(
+            "mined_probe_candidate",
+            crate::lifecycle_gate::OperatorGateOverride {
+                force_retire: true,
+                reason: Some("graveyard_test".to_string()),
+                ..Default::default()
+            },
+        );
+        core.lifecycle_registry
+            .evaluate_and_apply("mined_probe_candidate", &[], 1_700_000_000_000);
+        assert_eq!(
+            core.lifecycle_registry.state_of("mined_probe_candidate"),
+            crate::lifecycle_gate::LifecycleState::Retired
+        );
+        assert!(core.set_strategy_enabled("mined_probe_candidate", false));
+        assert!(
+            !core.set_strategy_enabled("mined_probe_candidate", true),
+            "retired strategy must not be re-enabled"
+        );
     }
 }
