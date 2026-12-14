@@ -7,7 +7,7 @@
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 use tokio::process::Command;
@@ -22,6 +22,14 @@ fn default_fdr_q() -> f64 {
 
 fn default_min_dsr() -> f64 {
     0.95
+}
+
+fn default_max_oos_corr() -> f64 {
+    0.75
+}
+
+fn default_max_condition_overlap() -> f64 {
+    0.85
 }
 
 /// Acceptance criteria for promoting a mined strategy from candidate to verified `+EV`.
@@ -43,6 +51,14 @@ pub struct AcceptanceGate {
     /// accounting for cumulative trials `M` and return skewness/kurtosis (`0.95`).
     #[serde(default = "default_min_dsr")]
     pub min_dsr: f64,
+    /// Maximum Pearson correlation of condition-aligned OOS PnL against a higher-ranked
+    /// surviving winner (`<= 0.0` disables correlation deduplication).
+    #[serde(default = "default_max_oos_corr")]
+    pub max_oos_corr: f64,
+    /// Maximum Jaccard overlap of traded `conditionId`s with same-sign agreement
+    /// against a higher-ranked winner (catches zero-variance clones; `<= 0.0` disables).
+    #[serde(default = "default_max_condition_overlap")]
+    pub max_condition_overlap: f64,
 }
 
 impl Default for AcceptanceGate {
@@ -56,6 +72,8 @@ impl Default for AcceptanceGate {
             min_t_stat: default_min_t_stat(),
             fdr_q: default_fdr_q(),
             min_dsr: default_min_dsr(),
+            max_oos_corr: default_max_oos_corr(),
+            max_condition_overlap: default_max_condition_overlap(),
         }
     }
 }
@@ -89,10 +107,25 @@ pub struct StoneMetrics {
     /// Benjamini-Hochberg FDR-adjusted q-value across evaluated hypotheses.
     #[serde(default)]
     pub bh_fdr_q: f64,
+    /// Maximum condition-aligned OOS PnL correlation against higher-ranked accepted winners.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_peer_corr: Option<f64>,
+    /// Maximum traded-condition Jaccard overlap against higher-ranked accepted winners.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_peer_overlap: Option<f64>,
     pub fees_usd: f64,
     pub orders_rejected: usize,
     pub passed_gate: bool,
     pub reject_reason: Option<String>,
+    /// In-memory per-`conditionId` realized OOS PnL map for cross-candidate deduplication.
+    #[serde(skip)]
+    pub oos_condition_pnl: BTreeMap<String, f64>,
+}
+
+fn parse_json_f64(v: Option<&Value>) -> Option<f64> {
+    let val = v?;
+    val.as_f64()
+        .or_else(|| val.as_str().and_then(|s| s.trim().parse::<f64>().ok()))
 }
 
 /// Parse one Stone `--backtest-report` JSON file into per-strategy `StoneMetrics`.
@@ -102,13 +135,23 @@ pub fn parse_stone_report(report_path: &Path, gate: &AcceptanceGate) -> Result<V
     let v: Value = serde_json::from_str(&raw)?;
 
     let mut tl_by_s: HashMap<String, Vec<f64>> = HashMap::new();
+    let mut cond_pnl_by_s: HashMap<String, BTreeMap<String, f64>> = HashMap::new();
     if let Some(lines) = v.get("tradeLines").and_then(|x| x.as_array()) {
         for t in lines {
             if let (Some(s), Some(pnl)) = (
                 t.get("strategy").and_then(|x| x.as_str()),
-                t.get("netPnlUsd").and_then(|x| x.as_f64()),
+                parse_json_f64(t.get("netPnlUsd")),
             ) {
                 tl_by_s.entry(s.to_string()).or_default().push(pnl);
+                if let Some(cid) = t.get("conditionId").and_then(|x| x.as_str())
+                    && !cid.is_empty()
+                {
+                    *cond_pnl_by_s
+                        .entry(s.to_string())
+                        .or_default()
+                        .entry(cid.to_string())
+                        .or_insert(0.0) += pnl;
+                }
             }
         }
     }
@@ -209,6 +252,7 @@ pub fn parse_stone_report(report_path: &Path, gate: &AcceptanceGate) -> Result<V
                 None
             };
 
+            let oos_condition_pnl = cond_pnl_by_s.remove(&name).unwrap_or_default();
             out.push(StoneMetrics {
                 strategy: name,
                 closed_trades: closed,
@@ -236,10 +280,13 @@ pub fn parse_stone_report(report_path: &Path, gate: &AcceptanceGate) -> Result<V
                 } else {
                     1.0
                 },
+                max_peer_corr: None,
+                max_peer_overlap: None,
                 fees_usd: fees,
                 orders_rejected: rej,
                 passed_gate: reject_reason.is_none(),
                 reject_reason,
+                oos_condition_pnl,
             });
         }
     }
@@ -549,6 +596,180 @@ pub fn apply_multiple_testing_correction(
     }
 }
 
+/// Pairwise condition-aligned OOS PnL similarity between two verified candidates.
+///
+/// Returns `(pearson_corr, jaccard_overlap, shared_conditions, signed_agreement)`:
+/// - `pearson_corr`: Pearson `r` over the union of traded `conditionId`s (missing
+///   conditions filled with `0.0`, capturing both co-timing and co-directionality),
+///   `None` when fewer than 5 union conditions exist or either series has zero variance.
+/// - `jaccard_overlap`: `|A ∩ B| / |A ∪ B|` in `[0, 1]`.
+/// - `shared_conditions`: `|A ∩ B|`.
+/// - `signed_agreement`: fraction of shared conditions where both PnLs have the same sign.
+pub fn condition_pnl_similarity(
+    a: &BTreeMap<String, f64>,
+    b: &BTreeMap<String, f64>,
+) -> (Option<f64>, f64, usize, f64) {
+    if a.is_empty() || b.is_empty() {
+        return (None, 0.0, 0, 0.0);
+    }
+    let mut union_keys: BTreeSet<&str> = BTreeSet::new();
+    for k in a.keys() {
+        union_keys.insert(k.as_str());
+    }
+    for k in b.keys() {
+        union_keys.insert(k.as_str());
+    }
+    let union_n = union_keys.len();
+    if union_n == 0 {
+        return (None, 0.0, 0, 0.0);
+    }
+
+    let mut shared = 0usize;
+    let mut same_sign = 0usize;
+    let mut xs = Vec::with_capacity(union_n);
+    let mut ys = Vec::with_capacity(union_n);
+    for k in &union_keys {
+        let va = a.get(*k).copied();
+        let vb = b.get(*k).copied();
+        if let (Some(xa), Some(xb)) = (va, vb) {
+            shared += 1;
+            if (xa >= 0.0 && xb >= 0.0) || (xa < 0.0 && xb < 0.0) {
+                same_sign += 1;
+            }
+        }
+        xs.push(va.unwrap_or(0.0));
+        ys.push(vb.unwrap_or(0.0));
+    }
+    let jaccard = shared as f64 / union_n as f64;
+    let signed_agreement = if shared > 0 {
+        same_sign as f64 / shared as f64
+    } else {
+        0.0
+    };
+
+    let corr = if union_n >= 5 && shared >= 3 {
+        let n = union_n as f64;
+        let mean_x = xs.iter().sum::<f64>() / n;
+        let mean_y = ys.iter().sum::<f64>() / n;
+        let mut cov = 0.0f64;
+        let mut var_x = 0.0f64;
+        let mut var_y = 0.0f64;
+        for (x, y) in xs.iter().zip(ys.iter()) {
+            let dx = x - mean_x;
+            let dy = y - mean_y;
+            cov += dx * dy;
+            var_x += dx * dx;
+            var_y += dy * dy;
+        }
+        let denom = (var_x * var_y).sqrt();
+        if denom > 1e-12 {
+            Some((cov / denom).clamp(-1.0, 1.0))
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    (corr, jaccard, shared, signed_agreement)
+}
+
+/// Deduplicate correlated OOS winners so mutated clones of the same underlying
+/// signal cannot occupy multiple live/genealogy slots.
+///
+/// Ranks currently passing candidates by `(sharpe_per_trade, net_pnl_usd)` descending
+/// and greedily accepts orthogonal winners. A lower-ranked candidate is rejected when:
+/// 1. Its condition-aligned OOS PnL Pearson correlation with an accepted winner exceeds
+///    `gate.max_oos_corr` (with at least 3 shared conditions), or
+/// 2. Its condition Jaccard overlap exceeds `gate.max_condition_overlap` across at least
+///    5 shared conditions with >= 75% same-sign PnL agreement (catching constant-PnL clones).
+///
+/// Negatively correlated strategies (`r < 0`, e.g., opposite-side hedges) are never rejected.
+pub fn deduplicate_correlated_winners(metrics: &mut [StoneMetrics], gate: &AcceptanceGate) {
+    if metrics.len() < 2 || (gate.max_oos_corr <= 0.0 && gate.max_condition_overlap <= 0.0) {
+        return;
+    }
+    let mut order: Vec<usize> = metrics
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, m)| m.passed_gate.then_some(idx))
+        .collect();
+    order.sort_by(|&a, &b| {
+        metrics[b]
+            .sharpe_per_trade
+            .partial_cmp(&metrics[a].sharpe_per_trade)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| {
+                metrics[b]
+                    .net_pnl_usd
+                    .partial_cmp(&metrics[a].net_pnl_usd)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
+            .then_with(|| metrics[a].strategy.cmp(&metrics[b].strategy))
+    });
+
+    let mut accepted: Vec<usize> = Vec::with_capacity(order.len());
+    for idx in order {
+        let mut best_corr: Option<f64> = None;
+        let mut best_corr_peer: Option<String> = None;
+        let mut best_overlap: Option<f64> = None;
+        let mut overlap_reject_peer: Option<(String, f64, f64)> = None;
+
+        for &peer_idx in &accepted {
+            let (corr, jaccard, shared, signed_agree) = condition_pnl_similarity(
+                &metrics[idx].oos_condition_pnl,
+                &metrics[peer_idx].oos_condition_pnl,
+            );
+            if jaccard > 0.0 && best_overlap.map(|prev| jaccard > prev).unwrap_or(true) {
+                best_overlap = Some(jaccard);
+            }
+            if let Some(r) = corr
+                && best_corr.map(|prev| r > prev).unwrap_or(true)
+            {
+                best_corr = Some(r);
+                best_corr_peer = Some(metrics[peer_idx].strategy.clone());
+            }
+            if gate.max_condition_overlap > 0.0
+                && shared >= 5
+                && jaccard > gate.max_condition_overlap
+                && signed_agree >= 0.75
+                && overlap_reject_peer
+                    .as_ref()
+                    .map(|(_, prev_j, _)| jaccard > *prev_j)
+                    .unwrap_or(true)
+            {
+                overlap_reject_peer =
+                    Some((metrics[peer_idx].strategy.clone(), jaccard, signed_agree));
+            }
+        }
+
+        metrics[idx].max_peer_corr = best_corr.map(|r| (r * 10_000.0).round() / 10_000.0);
+        metrics[idx].max_peer_overlap = best_overlap.map(|j| (j * 10_000.0).round() / 10_000.0);
+
+        if gate.max_oos_corr > 0.0
+            && let (Some(r), Some(peer)) = (best_corr, best_corr_peer)
+            && r > gate.max_oos_corr
+        {
+            metrics[idx].passed_gate = false;
+            metrics[idx].reject_reason = Some(format!(
+                "oos_correlation_duplicate: corr {r:.3} > max {:.2} with '{peer}'",
+                gate.max_oos_corr
+            ));
+            continue;
+        }
+        if let Some((peer, jaccard, signed_agree)) = overlap_reject_peer {
+            metrics[idx].passed_gate = false;
+            metrics[idx].reject_reason = Some(format!(
+                "oos_overlap_duplicate: overlap {jaccard:.2} > max {:.2} (sign_agree {:.0}%) with '{peer}'",
+                gate.max_condition_overlap,
+                signed_agree * 100.0
+            ));
+            continue;
+        }
+        accepted.push(idx);
+    }
+}
+
 /// Remove emitted candidate directories that failed Stone `+EV` verification.
 pub fn prune_failed_candidates(
     lua_strategy_dir: &Path,
@@ -565,4 +786,175 @@ pub fn prune_failed_candidates(
         }
     }
     Ok(pruned)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn dummy_winner(
+        name: &str,
+        sharpe: f64,
+        net_pnl: f64,
+        cond_pnl: &[(&str, f64)],
+    ) -> StoneMetrics {
+        StoneMetrics {
+            strategy: name.to_string(),
+            closed_trades: cond_pnl.len(),
+            wins: cond_pnl.iter().filter(|(_, p)| *p > 0.0).count(),
+            losses: cond_pnl.iter().filter(|(_, p)| *p <= 0.0).count(),
+            win_rate_pct: 60.0,
+            net_pnl_usd: net_pnl,
+            ev_per_trade_usd: net_pnl / cond_pnl.len().max(1) as f64,
+            profit_factor: 2.0,
+            max_drawdown_usd: 1.0,
+            t_stat: 3.5,
+            sharpe_per_trade: sharpe,
+            pnl_skewness: 0.0,
+            pnl_kurtosis: 3.0,
+            dsr_prob: 0.99,
+            bh_fdr_q: 0.001,
+            max_peer_corr: None,
+            max_peer_overlap: None,
+            fees_usd: 0.0,
+            orders_rejected: 0,
+            passed_gate: true,
+            reject_reason: None,
+            oos_condition_pnl: cond_pnl
+                .iter()
+                .map(|(k, v)| ((*k).to_string(), *v))
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn deduplicates_correlated_clone_while_preserving_orthogonal_and_hedging_winners() {
+        let alpha_a = dummy_winner(
+            "alpha_primary",
+            0.85,
+            12.0,
+            &[
+                ("c1", 2.0),
+                ("c2", -1.0),
+                ("c3", 3.0),
+                ("c4", 1.5),
+                ("c5", -0.5),
+                ("c6", 2.5),
+            ],
+        );
+        // Near-identical mutated clone of alpha_primary (slightly lower Sharpe).
+        let alpha_clone = dummy_winner(
+            "alpha_clone",
+            0.80,
+            11.0,
+            &[
+                ("c1", 1.9),
+                ("c2", -1.1),
+                ("c3", 2.9),
+                ("c4", 1.4),
+                ("c5", -0.4),
+                ("c6", 2.4),
+            ],
+        );
+        // Orthogonal strategy trading disjoint conditions.
+        let alpha_ortho = dummy_winner(
+            "alpha_ortho",
+            0.70,
+            9.0,
+            &[
+                ("c10", 2.0),
+                ("c11", -0.5),
+                ("c12", 2.5),
+                ("c13", 1.0),
+                ("c14", 2.0),
+                ("c15", 2.0),
+            ],
+        );
+        // Opposite-direction hedge on the same conditions (r ≈ -1.0) must NOT be pruned.
+        let alpha_hedge = dummy_winner(
+            "alpha_hedge",
+            0.65,
+            8.0,
+            &[
+                ("c1", -1.5),
+                ("c2", 2.0),
+                ("c3", -2.0),
+                ("c4", -1.0),
+                ("c5", 2.5),
+                ("c6", -1.5),
+            ],
+        );
+
+        let mut metrics = vec![alpha_clone, alpha_ortho, alpha_hedge, alpha_a];
+        let gate = AcceptanceGate::default();
+        deduplicate_correlated_winners(&mut metrics, &gate);
+
+        let by_name: HashMap<&str, &StoneMetrics> =
+            metrics.iter().map(|m| (m.strategy.as_str(), m)).collect();
+        assert!(by_name["alpha_primary"].passed_gate);
+        assert!(!by_name["alpha_clone"].passed_gate);
+        assert!(
+            by_name["alpha_clone"]
+                .reject_reason
+                .as_deref()
+                .unwrap_or("")
+                .contains("oos_correlation_duplicate")
+        );
+        assert!(by_name["alpha_clone"].max_peer_corr.unwrap_or(0.0) > 0.95);
+        assert!(by_name["alpha_ortho"].passed_gate);
+        assert!(by_name["alpha_hedge"].passed_gate);
+    }
+
+    #[test]
+    fn deduplicates_zero_variance_clone_via_jaccard_overlap_and_parses_string_decimals() {
+        let tmp =
+            std::env::temp_dir().join(format!("bk_stone_dedup_test_{}.json", std::process::id()));
+        let report = serde_json::json!({
+            "strategies": [
+                {"name": "const_a", "enabled": true, "closedTrades": 6, "wins": 6, "losses": 0, "netPnlUsd": 6.0, "feesUsd": 0.0, "ordersRejected": 0},
+                {"name": "const_b", "enabled": true, "closedTrades": 6, "wins": 6, "losses": 0, "netPnlUsd": 6.0, "feesUsd": 0.0, "ordersRejected": 0}
+            ],
+            "tradeLines": [
+                {"strategy": "const_a", "conditionId": "m1", "netPnlUsd": "1.0"},
+                {"strategy": "const_a", "conditionId": "m2", "netPnlUsd": "1.0"},
+                {"strategy": "const_a", "conditionId": "m3", "netPnlUsd": "1.0"},
+                {"strategy": "const_a", "conditionId": "m4", "netPnlUsd": "1.0"},
+                {"strategy": "const_a", "conditionId": "m5", "netPnlUsd": "1.0"},
+                {"strategy": "const_a", "conditionId": "m6", "netPnlUsd": "1.0"},
+                {"strategy": "const_b", "conditionId": "m1", "netPnlUsd": "1.0"},
+                {"strategy": "const_b", "conditionId": "m2", "netPnlUsd": "1.0"},
+                {"strategy": "const_b", "conditionId": "m3", "netPnlUsd": "1.0"},
+                {"strategy": "const_b", "conditionId": "m4", "netPnlUsd": "1.0"},
+                {"strategy": "const_b", "conditionId": "m5", "netPnlUsd": "1.0"},
+                {"strategy": "const_b", "conditionId": "m6", "netPnlUsd": "1.0"}
+            ]
+        });
+        fs::write(&tmp, serde_json::to_string(&report).unwrap()).unwrap();
+        let gate = AcceptanceGate {
+            min_trades: 5,
+            ..AcceptanceGate::default()
+        };
+        let mut metrics = parse_stone_report(&tmp, &gate).unwrap();
+        let _ = fs::remove_file(&tmp);
+        assert_eq!(metrics.len(), 2);
+        assert!(metrics.iter().all(|m| m.passed_gate));
+
+        deduplicate_correlated_winners(&mut metrics, &gate);
+        let passed: Vec<&str> = metrics
+            .iter()
+            .filter(|m| m.passed_gate)
+            .map(|m| m.strategy.as_str())
+            .collect();
+        let rejected: Vec<&StoneMetrics> = metrics.iter().filter(|m| !m.passed_gate).collect();
+        assert_eq!(passed, vec!["const_a"]);
+        assert_eq!(rejected.len(), 1);
+        assert_eq!(rejected[0].strategy, "const_b");
+        assert!(
+            rejected[0]
+                .reject_reason
+                .as_deref()
+                .unwrap_or("")
+                .contains("oos_overlap_duplicate")
+        );
+    }
 }
