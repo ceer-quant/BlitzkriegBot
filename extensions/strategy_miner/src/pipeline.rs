@@ -20,7 +20,7 @@ use crate::ipc_bridge::{KernelIpcClient, LiveKernelTelemetry, RegistrationOutcom
 use crate::screener::{ScreenMetrics, select_diverse_candidates};
 use crate::stone_verifier::{
     AcceptanceGate, StoneMetrics, StoneVerifyJob, apply_multiple_testing_correction,
-    prune_failed_candidates, verify_candidates_with_stone,
+    deduplicate_correlated_winners, prune_failed_candidates, verify_candidates_with_stone,
 };
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -403,6 +403,7 @@ pub async fn run_mining_cycle(cfg: &MiningConfig) -> Result<MiningCycleReport> {
         })
         .await?;
         apply_multiple_testing_correction(&mut metrics, cumulative_trials, &cfg.gate);
+        deduplicate_correlated_winners(&mut metrics, &cfg.gate);
         let pruned = prune_failed_candidates(&cfg.lua_strategy_dir, &metrics)?;
         (metrics, pruned)
     };
