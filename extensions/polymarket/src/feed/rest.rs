@@ -88,7 +88,6 @@ pub(super) async fn poly_rest_loop_with_ws(
         }
     };
 
-    const MAX_VENUE_BOOK_LAG_MS: i64 = 5_000;
     let tier_ms = |rx: &Option<tokio::sync::watch::Receiver<PollUrgency>>,
                    ws_rx: &Option<tokio::sync::watch::Receiver<bool>>| {
         if ws_rx.as_ref().is_some_and(|w| *w.borrow()) {
@@ -179,25 +178,15 @@ pub(super) async fn poly_rest_loop_with_ws(
                 let now = now_ms();
                 let mut batch: Vec<BatchBook> = Vec::with_capacity(books.len());
                 let mut venue_ms: Vec<i64> = Vec::with_capacity(books.len());
-                // Use the true /time-calibrated clock offset (never derive clock
-                // skew from `book.timestamp`, which lags by seconds in quiet
-                // markets and falsely trips the live signing guard).
-                let calibrated_offset_ms = crate::clock_guard::CLOCK_GUARD.last_offset_ms();
+                // Never drop REST `POST /books` snapshots on `book.timestamp` age:
+                // Polymarket's `book.timestamp` is the last orderbook mutation
+                // time, not server wall-clock time. On quiet books with no order
+                // change for >5s, the freshly fetched HTTP snapshot is still the
+                // authoritative live book; freshness is bounded by
+                // `REQUEST_TIMEOUT_MS` and local-clock stamping below.
                 for book in books {
                     let b_ts = book.timestamp.timestamp_millis();
                     venue_ms.push(b_ts);
-                    if let Some(offset) = calibrated_offset_ms {
-                        let lag_ms = (now - b_ts) - offset;
-                        if lag_ms > MAX_VENUE_BOOK_LAG_MS {
-                            tracing::warn!(
-                                token = %book.asset_id,
-                                lag_ms,
-                                max_lag_ms = MAX_VENUE_BOOK_LAG_MS,
-                                "dropping stale venue book snapshot (venue_ts lag exceeded budget)"
-                            );
-                            continue;
-                        }
-                    }
                     let bids: Vec<(Decimal, Decimal)> =
                         book.bids.iter().map(|l| (l.price, l.size)).collect();
                     let asks: Vec<(Decimal, Decimal)> =
