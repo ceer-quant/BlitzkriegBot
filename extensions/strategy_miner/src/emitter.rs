@@ -70,6 +70,12 @@ fn build_signal_expr(g: &StrategyGenome) -> String {
     if let Some(v) = g.min_obi {
         conds.push(format!("obi >= {v:.3}"));
     }
+    if let Some(v) = g.min_obi_delta15 {
+        conds.push(format!("obi_delta15 >= {v:.3}"));
+    }
+    if let Some(v) = g.min_mom_div_bps {
+        conds.push(format!("mom_div >= {v:.2}"));
+    }
     if let Some(v) = g.min_btc_sr15_bps {
         conds.push(format!("btc_sr15 >= {v:.2}"));
     }
@@ -208,6 +214,7 @@ end"#
 {thesis_death_block}
 
 local mid_hist = {{}}
+local obi_hist = {{}}
 local spot_hist = {{}}
 local open_spot = {{}}
 local round_entries = {{}}
@@ -313,6 +320,34 @@ local function mid_stats(token, now_ms, win_ms)
     return lo, hi, sum / cnt
 end
 
+local function record_obi(token, obi, now_ms)
+    if now_ms == nil or now_ms <= 0 or obi == nil then return end
+    local h = obi_hist[token]
+    if h == nil then h = {{}}; obi_hist[token] = h end
+    local last = h[#h]
+    if last ~= nil and now_ms < last.t then return end
+    if last == nil or (now_ms - last.t) >= 500 then
+        h[#h + 1] = {{ t = now_ms, v = obi }}
+        while #h > 1 and (now_ms - h[1].t) > 25000 do
+            table.remove(h, 1)
+        end
+    end
+end
+
+local function obi_delta(token, cur_obi, now_ms, win_ms)
+    local h = obi_hist[token]
+    if h == nil or #h < 2 or cur_obi == nil then return 0 end
+    local ref = h[1].v
+    for i = #h, 1, -1 do
+        if (now_ms - h[i].t) >= win_ms then
+            ref = h[i].v
+            break
+        end
+    end
+    if ref == nil then return 0 end
+    return cur_obi - ref
+end
+
 local function held_index()
     local map = {{}}
     local hs = bk.holdings and bk.holdings() or {{}}
@@ -329,6 +364,7 @@ end
 function bk_on_round(round)
     if round ~= nil and round.slot ~= nil and round.slot ~= slot_seen then
         mid_hist = {{}}
+        obi_hist = {{}}
         open_spot = {{}}
         round_entries = {{}}
         slot_seen = round.slot
@@ -350,6 +386,7 @@ function bk_evaluate()
     if round == nil or round.slot == nil or round.time_left_sec == nil then return out end
     if slot_seen ~= round.slot then
         mid_hist = {{}}
+        obi_hist = {{}}
         open_spot = {{}}
         round_entries = {{}}
         slot_seen = round.slot
@@ -376,10 +413,12 @@ function bk_evaluate()
         local db = m.down_token and bk.book(m.down_token) or nil
         if ub and ub.fresh and tonumber(ub.mid) then
             record_mid(m.up_token, tonumber(ub.mid), now_ms)
+            record_obi(m.up_token, tonumber(ub.obi) or 0, now_ms)
             if tonumber(ub.best_bid) and tonumber(ub.best_bid) >= 0.62 then up_fav_cnt = up_fav_cnt + 1 end
         end
         if db and db.fresh and tonumber(db.mid) then
             record_mid(m.down_token, tonumber(db.mid), now_ms)
+            record_obi(m.down_token, tonumber(db.obi) or 0, now_ms)
             if tonumber(db.best_bid) and tonumber(db.best_bid) >= 0.62 then dn_fav_cnt = dn_fav_cnt + 1 end
         end
     end
@@ -417,6 +456,7 @@ function bk_evaluate()
                                 local sr5 = spot_ret_bps(market.asset, sp, now_ms, 5000) * dir_sign
                                 local sr15 = spot_ret_bps(market.asset, sp, now_ms, 15000) * dir_sign
                                 local sr30 = spot_ret_bps(market.asset, sp, now_ms, 30000) * dir_sign
+                                local mom_div = sr5 - 0.5 * sr30
                                 local s_open = spot_open_ret_bps(market.asset, sp) * dir_sign
                                 local vol60 = spot_vol_bps(market.asset, now_ms, 60000)
                                 local btc_sr15 = spot_ret_bps("BTC", spot_now["BTC"], now_ms, 15000) * dir_sign
@@ -427,6 +467,7 @@ function bk_evaluate()
                                 local drop25 = (hi25 ~= nil) and (hi25 - mid) or 0
                                 local range25 = (hi25 ~= nil and lo25 ~= nil) and (hi25 - lo25) or 0
                                 local aligned_fav_cnt = is_up and up_fav_cnt or dn_fav_cnt
+                                local obi_delta15 = obi_delta(tok, obi, now_ms, 15000)
 {entry_emit_block}
                             end
                         end

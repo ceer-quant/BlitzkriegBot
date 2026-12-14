@@ -287,6 +287,10 @@ impl ToolPlugin for StrategyMinerToolPlugin {
                             .get("minMakerAdverseCostPx")
                             .and_then(Value::as_f64)
                             .unwrap_or(0.0),
+                        min_active_strategies: p
+                            .get("minActiveStrategies")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0) as usize,
                     };
                     let report = run_mining_cycle(&cfg)
                         .await
