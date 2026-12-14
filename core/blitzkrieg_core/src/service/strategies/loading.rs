@@ -203,6 +203,8 @@ impl Core {
                 let atomic = loaded.atomic_batch;
                 let trailing = loaded.trailing_exit;
                 let entry_maker = loaded.entry_maker;
+                let entry_maker_timeout_ms = loaded.entry_maker_timeout_ms;
+                let passive_reprice = loaded.passive_reprice;
                 // E27 (§8.2): the SAME handshake verdict BEFORE registration.
                 let refusal =
                     Self::modes_refusal(&self.plugin_modes, &name, &loaded.declared_modes);
@@ -227,6 +229,8 @@ impl Core {
                     .declare_atomic_batch(atomic)
                     .declare_trailing_exit(trailing)
                     .declare_entry_maker(entry_maker)
+                    .declare_entry_maker_timeout_ms(entry_maker_timeout_ms)
+                    .declare_passive_reprice(passive_reprice)
                     // RFC-645 A-1: the ONE arbiter package declares the
                     // pair-book statistics surface (决议②: the loader answers
                     // for the Lua side); every other package keeps the

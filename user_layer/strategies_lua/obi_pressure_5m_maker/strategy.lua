@@ -379,7 +379,7 @@ function bk_evaluate()
                                 then
                                     local score = (obi - opp_obi) * 100.0 + math.min(bid_d, 2000.0) * 0.01
                                     if best == nil or score > best.score then
-                                        best = { token = tok, price = fmt_px(ba), score = score }
+                                        best = { token = tok, price = fmt_px(((ba - bb) >= 0.0199) and (ba - 0.01) or bb), score = score }
                                     end
                                 end
                             end

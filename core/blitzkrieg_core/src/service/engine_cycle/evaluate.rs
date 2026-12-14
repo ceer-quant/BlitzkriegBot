@@ -819,6 +819,16 @@ impl Core {
                 self.stats.note_place_rejected(req.account_id.as_str());
                 continue;
             }
+            // Passive maker repricing guard: clamp opening passive BUY limits
+            // strictly below live best_ask when the strategy opts into
+            // passive_reprice so a 1-tick downward move does not fire tick-0
+            // WouldCross Taker escalation.
+            if req.side == crate::model::Side::Buy
+                && !crate::risk::is_close_intent(&req.internal_key)
+                && !req_is_hedge
+            {
+                self.apply_passive_reprice(&mut req);
+            }
             // Smart Routing anti-adverse-selection execution upgrade:
             // on high-probability (>= 0.80) tight-spread (<= 0.02) directional
             // favorites, Polymarket taker fee is 0.08-0.40c while passive Maker
@@ -1112,18 +1122,7 @@ impl Core {
             // `escalation_delay_ms`); an unfilled quote rests to the round's
             // own end-of-life. An explicit Taker request (e.g. gap-fill-taker
             // stop-loss hedge) executes immediately with `maker_timeout = 0`.
-            let maker_timeout = if req.mode == crate::model::FillPolicy::Taker {
-                0
-            } else if req.mode == crate::model::FillPolicy::Maker
-                || self
-                    .engine
-                    .as_ref()
-                    .is_some_and(|e| e.strategy_entry_maker(&name))
-            {
-                -1
-            } else {
-                self.config.entry_maker_timeout_ms
-            };
+            let maker_timeout = self.resolve_entry_maker_timeout(&req);
             match self.place(req, maker_timeout, now_ms) {
                 Ok((_id, status)) => {
                     if status != OrderStatus::Rejected {
@@ -1473,6 +1472,12 @@ impl Core {
             }
             // Tiered early-entry, payoff-asymmetry, regime, total-equity drawdown,
             // lifecycle probation, and Fractional Kelly edge sizing (event-driven parity).
+            if req.side == crate::model::Side::Buy
+                && !crate::risk::is_close_intent(&req.internal_key)
+                && !req_is_hedge
+            {
+                self.apply_passive_reprice(&mut req);
+            }
             if self.spot_panic_guard.auto_route_enabled()
                 && req.side == crate::model::Side::Buy
                 && !crate::risk::is_close_intent(&req.internal_key)
@@ -1730,18 +1735,7 @@ impl Core {
             // `escalation_delay_ms`); an unfilled quote rests to the round's
             // own end-of-life. An explicit Taker request (e.g. gap-fill-taker
             // stop-loss hedge) executes immediately with `maker_timeout = 0`.
-            let maker_timeout = if req.mode == crate::model::FillPolicy::Taker {
-                0
-            } else if req.mode == crate::model::FillPolicy::Maker
-                || self
-                    .engine
-                    .as_ref()
-                    .is_some_and(|e| e.strategy_entry_maker(&name))
-            {
-                -1
-            } else {
-                self.config.entry_maker_timeout_ms
-            };
+            let maker_timeout = self.resolve_entry_maker_timeout(&req);
             match self.place(req, maker_timeout, now_ms) {
                 Ok((_id, status)) => {
                     if status != OrderStatus::Rejected {
@@ -1794,6 +1788,69 @@ impl Core {
             }
         }
         Some(placed)
+    }
+
+    /// Clamp an opening passive BUY (`Maker` / `MakerThenTaker`) strictly below
+    /// the live `best_ask` (`best_ask - 0.01`) when the strategy declared
+    /// `passive_reprice: true`, preventing a 1-tick downward move between Lua
+    /// evaluation and OME admission from triggering tick-0 `WouldCross` Taker
+    /// escalation.
+    pub(crate) fn apply_passive_reprice(&self, req: &mut crate::model::OrderRequest) {
+        if req.side != crate::model::Side::Buy
+            || req.mode == crate::model::FillPolicy::Taker
+            || !self
+                .engine
+                .as_ref()
+                .is_some_and(|e| e.strategy_passive_reprice(&req.strategy))
+        {
+            return;
+        }
+        let Some(ask) = self.books.get(&req.token_id).and_then(|b| b.best_ask()) else {
+            return;
+        };
+        let tick = rust_decimal_macros::dec!(0.01);
+        if ask > tick && req.price >= ask {
+            let passive = (ask - tick).max(tick);
+            if passive < req.price {
+                tracing::debug!(
+                    target: "strategy",
+                    strategy = %req.strategy,
+                    token = %req.token_id,
+                    orig_price = %req.price,
+                    best_ask = %ask,
+                    repriced = %passive,
+                    "passive_reprice clamped crossing buy limit strictly below live best_ask"
+                );
+                req.price = passive;
+            }
+        }
+    }
+
+    /// Resolve the MakerThenTaker escalation timeout (ms) for an entry order:
+    /// - Explicit `Taker`: `0` (immediate cross)
+    /// - Pure `Maker` (or `entry_maker: true`): `-1` (never escalate)
+    /// - Strategy-declared `entry_maker_timeout_ms` (e.g. `500` ms buffer for
+    ///   momentum strategies): uses the declared positive override
+    /// - Default: `self.config.entry_maker_timeout_ms`
+    pub(crate) fn resolve_entry_maker_timeout(&self, req: &crate::model::OrderRequest) -> i64 {
+        if req.mode == crate::model::FillPolicy::Taker {
+            0
+        } else if req.mode == crate::model::FillPolicy::Maker
+            || self
+                .engine
+                .as_ref()
+                .is_some_and(|e| e.strategy_entry_maker(&req.strategy))
+        {
+            -1
+        } else if let Some(ms) = self
+            .engine
+            .as_ref()
+            .and_then(|e| e.strategy_entry_maker_timeout_ms(&req.strategy))
+        {
+            ms
+        } else {
+            self.config.entry_maker_timeout_ms
+        }
     }
 
     /// Upgrade Smart-Routed high-probability (`>= 0.80`) directional Maker
@@ -2922,5 +2979,261 @@ mod startup_warmup_tests {
             dec!(20),
             "expired prior-round correlated peer must not discount the next round"
         );
+    }
+
+    struct PolicyStub {
+        name: &'static str,
+        timeout_ms: Option<i64>,
+        passive_reprice: bool,
+    }
+
+    impl crate::strategies::EngineStrategy for PolicyStub {
+        fn name(&self) -> &str {
+            self.name
+        }
+        fn on_book(
+            &mut self,
+            _token_id: &str,
+            _snap: &crate::model::OrderbookSnapshot,
+            _now_ms: i64,
+        ) {
+        }
+        fn on_round(&mut self, _slot: i64, _time_left_sec: i64, _now_ms: i64) {}
+        fn find_candidates(
+            &mut self,
+            _ctx: &crate::strategies::StrategyCtx<'_>,
+        ) -> Vec<crate::signal::TradeSignal> {
+            Vec::new()
+        }
+        fn entry_maker_timeout_ms(&self) -> Option<i64> {
+            self.timeout_ms
+        }
+        fn passive_reprice(&self) -> bool {
+            self.passive_reprice
+        }
+    }
+
+    #[test]
+    fn passive_reprice_clamps_crossing_buy_strictly_below_best_ask() {
+        use crate::model::{FillPolicy, Mode, OrderRequest, Side, default_account_id};
+        use rust_decimal_macros::dec;
+
+        let mut core = Core::new(CoreConfig {
+            mode: Mode::Dry,
+            dry_seed_balance: dec!(500),
+            trade_log_path: None,
+            order_log_path: None,
+            position_log_path: None,
+            ..Default::default()
+        });
+        let mut engine = crate::engine::Engine::new(crate::engine::EngineConfig::default());
+        engine
+            .register_user_strategy(
+                Box::new(PolicyStub {
+                    name: "reprice_stub",
+                    timeout_ms: None,
+                    passive_reprice: true,
+                }),
+                "test".into(),
+            )
+            .expect("register reprice_stub");
+        engine
+            .register_user_strategy(
+                Box::new(PolicyStub {
+                    name: "plain_stub",
+                    timeout_ms: None,
+                    passive_reprice: false,
+                }),
+                "test".into(),
+            )
+            .expect("register plain_stub");
+        core.enable_engine(engine);
+
+        let now_ms = 1_700_000_200_000_i64;
+        core.book_snapshot(
+            "tok-up",
+            vec![(dec!(0.50), dec!(100))],
+            vec![(dec!(0.52), dec!(100))],
+            now_ms,
+        );
+
+        // 1. passive_reprice = true clamps crossing MakerThenTaker BUY to best_ask - 0.01.
+        let mut crossing = OrderRequest {
+            strategy: "reprice_stub".into(),
+            asset: "BTC".into(),
+            direction: "up".into(),
+            token_id: "tok-up".into(),
+            condition_id: "cond-btc".into(),
+            side: Side::Buy,
+            price: dec!(0.52),
+            size: dec!(10),
+            mode: FillPolicy::MakerThenTaker,
+            internal_key: "k-cross".into(),
+            round_slot: 0,
+            account_id: default_account_id(),
+        };
+        core.apply_passive_reprice(&mut crossing);
+        assert_eq!(crossing.price, dec!(0.51));
+
+        // 2. Already passive price stays untouched.
+        let mut already_passive = crossing.clone();
+        already_passive.price = dec!(0.50);
+        core.apply_passive_reprice(&mut already_passive);
+        assert_eq!(already_passive.price, dec!(0.50));
+
+        // 3. Explicit Taker order is never clamped even if passive_reprice = true.
+        let mut taker = crossing.clone();
+        taker.mode = FillPolicy::Taker;
+        taker.price = dec!(0.52);
+        core.apply_passive_reprice(&mut taker);
+        assert_eq!(taker.price, dec!(0.52));
+
+        // 4. Undeclared strategy (passive_reprice = false) is untouched.
+        let mut plain = crossing;
+        plain.strategy = "plain_stub".into();
+        plain.price = dec!(0.52);
+        core.apply_passive_reprice(&mut plain);
+        assert_eq!(plain.price, dec!(0.52));
+    }
+
+    #[test]
+    fn momentum_500ms_maker_buffer_arms_500ms_escalation_clock() {
+        use crate::model::{FillPolicy, Mode, OrderRequest, OrderStatus, Side, default_account_id};
+        use rust_decimal_macros::dec;
+
+        let mut core = Core::new(CoreConfig {
+            mode: Mode::Dry,
+            dry_seed_balance: dec!(500),
+            entry_maker_timeout_ms: 5_000,
+            trade_log_path: None,
+            order_log_path: None,
+            position_log_path: None,
+            ..Default::default()
+        });
+        core.set_balance(dec!(500));
+        let mut engine = crate::engine::Engine::new(crate::engine::EngineConfig::default());
+        engine
+            .register_user_strategy(
+                Box::new(PolicyStub {
+                    name: "momentum_buffer_stub",
+                    timeout_ms: Some(500),
+                    passive_reprice: true,
+                }),
+                "test".into(),
+            )
+            .expect("register momentum_buffer_stub");
+        engine
+            .register_user_strategy(
+                Box::new(PolicyStub {
+                    name: "default_timeout_stub",
+                    timeout_ms: None,
+                    passive_reprice: true,
+                }),
+                "test".into(),
+            )
+            .expect("register default_timeout_stub");
+        core.enable_engine(engine);
+
+        let now_ms = 1_700_000_200_000_i64;
+        core.book_snapshot(
+            "tok-mom",
+            vec![(dec!(0.50), dec!(100))],
+            vec![(dec!(0.52), dec!(100))],
+            now_ms,
+        );
+
+        let mut req = OrderRequest {
+            strategy: "momentum_buffer_stub".into(),
+            asset: "BTC".into(),
+            direction: "up".into(),
+            token_id: "tok-mom".into(),
+            condition_id: "cond-btc".into(),
+            side: Side::Buy,
+            price: dec!(0.52),
+            size: dec!(10),
+            mode: FillPolicy::MakerThenTaker,
+            internal_key: "mom-buf-1".into(),
+            round_slot: 0,
+            account_id: default_account_id(),
+        };
+        assert_eq!(core.resolve_entry_maker_timeout(&req), 500);
+
+        // Undeclared strategy keeps kernel default (5000ms).
+        let mut default_req = req.clone();
+        default_req.strategy = "default_timeout_stub".into();
+        assert_eq!(core.resolve_entry_maker_timeout(&default_req), 5_000);
+
+        // Explicit Maker returns -1; explicit Taker returns 0.
+        let mut pure_maker = req.clone();
+        pure_maker.mode = FillPolicy::Maker;
+        assert_eq!(core.resolve_entry_maker_timeout(&pure_maker), -1);
+        let mut pure_taker = req.clone();
+        pure_taker.mode = FillPolicy::Taker;
+        assert_eq!(core.resolve_entry_maker_timeout(&pure_taker), 0);
+
+        // Repriced passive buy rests on tick 0 (zero WouldCross Taker escalation).
+        core.apply_passive_reprice(&mut req);
+        assert_eq!(req.price, dec!(0.51));
+        let timeout = core.resolve_entry_maker_timeout(&req);
+        let (order_id, status) = core.place(req, timeout, now_ms).expect("place passive");
+        assert_eq!(status, OrderStatus::Live);
+        let live = core.ome.get(&order_id).expect("resting order");
+        assert_eq!(live.escalate_at_ms, Some(now_ms + 500));
+    }
+
+    #[test]
+    fn shipped_maker_and_momentum_lua_packages_load_with_declared_policies() {
+        let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../user_layer/strategies_lua");
+
+        let mean_reversion = [
+            "reversion_fade_5m_maker",
+            "squeeze_fade_5m_maker",
+            "mid_snapback_5m_maker",
+            "consensus_fade_5m_maker",
+            "thin_book_anchor_5m_maker",
+            "panic_rebound_5m_maker",
+        ];
+        for name in mean_reversion {
+            let loaded = crate::strategy_engine::lua_loader::load_lua_package(&base.join(name))
+                .unwrap_or_else(|e| panic!("failed to load {name}: {e}"));
+            assert!(
+                loaded.passive_reprice,
+                "{name} must declare passive_reprice: true"
+            );
+            assert_eq!(
+                loaded.entry_maker_timeout_ms, None,
+                "{name} must keep default entry_maker_timeout_ms"
+            );
+        }
+
+        let momentum = [
+            "obi_pressure_5m_maker",
+            "trend_pullback_5m_maker",
+            "vol_squeeze_5m_maker",
+            "late_drift_5m_maker",
+            "beta_diverge_5m_maker",
+            "panic_lockin_5m_maker",
+        ];
+        for name in momentum {
+            let loaded = crate::strategy_engine::lua_loader::load_lua_package(&base.join(name))
+                .unwrap_or_else(|e| panic!("failed to load {name}: {e}"));
+            assert!(
+                loaded.passive_reprice,
+                "{name} must declare passive_reprice: true"
+            );
+            assert_eq!(
+                loaded.entry_maker_timeout_ms,
+                Some(500),
+                "{name} must declare 500ms Maker buffer"
+            );
+        }
+
+        let taker = crate::strategy_engine::lua_loader::load_lua_package(
+            &base.join("btc_lead_lag_5m_taker"),
+        )
+        .expect("load btc_lead_lag_5m_taker");
+        assert!(!taker.passive_reprice);
+        assert_eq!(taker.entry_maker_timeout_ms, None);
     }
 }

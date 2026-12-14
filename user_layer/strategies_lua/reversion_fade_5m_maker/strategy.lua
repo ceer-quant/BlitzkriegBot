@@ -394,7 +394,7 @@ function bk_evaluate()
                                         then
                                             local score = drop30 * 100.0 + (r5 * dir_sign)
                                             if best == nil or score > best.score then
-                                                best = { token = tok, price = fmt_px(ba), score = score }
+                                                best = { token = tok, price = fmt_px(((ba - bb) >= 0.0199) and (ba - 0.01) or bb), score = score }
                                             end
                                         end
                                     end
