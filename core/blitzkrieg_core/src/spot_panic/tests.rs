@@ -230,26 +230,26 @@ fn expiring_round_tokens_are_exempt_from_bid_depth_vacuum() {
 }
 
 #[test]
-fn managed_strategies_pool_reaches_20_without_duplicates() {
+fn managed_strategies_pool_reaches_18_without_duplicates() {
     let mut g = SpotPanicGuard::default();
     let managed = g.managed_strategies();
     assert_eq!(
         managed.len(),
-        20,
-        "managed_strategies should contain 20 canonical asset-agnostic strategies"
+        18,
+        "managed_strategies should contain 18 canonical asset-agnostic strategies"
     );
     let unique: HashSet<&str> = managed.iter().copied().collect();
     assert_eq!(
         unique.len(),
-        20,
+        18,
         "managed_strategies must not contain duplicates"
     );
     assert!(unique.contains("passive_market_maker"));
 
-    // Normal regime: 9 Orthogonal Alpha + 3 Pair = 12 (passive_market_maker
+    // Normal regime: 7 Orthogonal Alpha + 3 Pair = 10 (passive_market_maker
     // stays in managed_strategies so auto-routing disables it during Phase 0 shadow)
-    assert_eq!(g.recommended_strategies().len(), 12);
-    assert_eq!(g.eligible_pool_for_regime().len(), 12);
+    assert_eq!(g.recommended_strategies().len(), 10);
+    assert_eq!(g.eligible_pool_for_regime().len(), 10);
     assert!(
         !g.eligible_pool_for_regime()
             .contains(&"passive_market_maker")
@@ -265,13 +265,13 @@ fn managed_strategies_pool_reaches_20_without_duplicates() {
         );
     }
 
-    // Elevated regime (> 2.5% 1h move without panic drop): 4 Elevated + 9 Orthogonal Alpha + 3 Pair = 16
+    // Elevated regime (> 2.5% 1h move without panic drop): 4 Elevated + 7 Orthogonal Alpha + 3 Pair = 14
     let t0 = 1_700_000_000_000i64;
     g.on_spot("BTC", dec!(60000), t0);
     g.on_spot("BTC", dec!(61600), t0 + 120_000);
     assert_eq!(g.level(), SpotPanicLevel::Elevated);
-    assert_eq!(g.recommended_strategies().len(), 16);
-    assert_eq!(g.eligible_pool_for_regime().len(), 16);
+    assert_eq!(g.recommended_strategies().len(), 14);
+    assert_eq!(g.eligible_pool_for_regime().len(), 14);
     for s in g
         .recommended_strategies()
         .into_iter()
@@ -973,7 +973,6 @@ fn market_pattern_recognition_classifies_all_microstructures_and_enforces_dwell(
     assert!(g_trend.take_pattern_changed());
     let trend_pool = g_trend.smart_route_target_pool(t_trend);
     assert!(!trend_pool.contains(&"reversion_fade_5m_maker"));
-    assert!(!trend_pool.contains(&"range_snap_5m_maker"));
     assert!(trend_pool.contains(&"trend_pullback_5m_maker"));
     assert!(trend_pool.contains(&"late_drift_5m_maker"));
     assert!(trend_pool.contains(&"btc_lead_lag_5m_taker"));
@@ -997,7 +996,6 @@ fn market_pattern_recognition_classifies_all_microstructures_and_enforces_dwell(
     g_trend.tick(t_chop);
     assert_eq!(g_trend.market_pattern(), MarketPattern::ChopWhipsaw);
     let chop_pool = g_trend.smart_route_target_pool(t_chop);
-    assert!(chop_pool.contains(&"range_snap_5m_maker"));
     assert!(chop_pool.contains(&"reversion_fade_5m_maker"));
     assert!(chop_pool.contains(&"obi_pressure_5m_maker"));
     assert!(chop_pool.contains(&"pair_tight_5m_maker"));
@@ -1048,7 +1046,7 @@ fn market_pattern_recognition_classifies_all_microstructures_and_enforces_dwell(
     assert!(!sq_pool.contains(&"late_drift_5m_maker"));
 
     // 5. ThinBookStress: 2 drained tokens (< 4 global Panic threshold)
-    //    -> routes `thin_bid_rebound_5m_maker`, `obi_pressure_5m_maker`, `pair_*`.
+    //    -> routes `obi_pressure_5m_maker`, `pair_*`.
     let mut g_thin = SpotPanicGuard::default();
     g_thin.on_spot("BTC", dec!(60000), base_slot_ms);
     for tok in ["tok-a", "tok-b"] {
@@ -1067,7 +1065,6 @@ fn market_pattern_recognition_classifies_all_microstructures_and_enforces_dwell(
     assert_eq!(snap.pattern, "thin_book_stress");
     assert_eq!(snap.metrics.drained_tokens, 2);
     let thin_pool = g_thin.smart_route_target_pool(t_thin + 600);
-    assert!(thin_pool.contains(&"thin_bid_rebound_5m_maker"));
     assert!(thin_pool.contains(&"obi_pressure_5m_maker"));
     assert!(thin_pool.contains(&"pair_tight_5m_maker"));
     assert!(!thin_pool.contains(&"late_drift_5m_maker"));

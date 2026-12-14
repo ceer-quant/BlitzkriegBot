@@ -182,25 +182,13 @@ impl SpotPanicGuard {
             MarketPattern::Balanced => pool,
             MarketPattern::Trending => pool
                 .into_iter()
-                .filter(|&s| {
-                    !matches!(
-                        s,
-                        "reversion_fade_5m_maker"
-                            | "range_snap_5m_maker"
-                            | "thin_bid_rebound_5m_maker"
-                    )
-                })
+                .filter(|&s| s != "reversion_fade_5m_maker")
                 .collect(),
             MarketPattern::ChopWhipsaw => pool
                 .into_iter()
                 .filter(|&s| {
                     s.starts_with("pair_")
-                        || matches!(
-                            s,
-                            "range_snap_5m_maker"
-                                | "reversion_fade_5m_maker"
-                                | "obi_pressure_5m_maker"
-                        )
+                        || matches!(s, "reversion_fade_5m_maker" | "obi_pressure_5m_maker")
                 })
                 .collect(),
             MarketPattern::VolSqueeze => pool
@@ -216,10 +204,7 @@ impl SpotPanicGuard {
                 .collect(),
             MarketPattern::ThinBookStress => pool
                 .into_iter()
-                .filter(|&s| {
-                    s.starts_with("pair_")
-                        || matches!(s, "thin_bid_rebound_5m_maker" | "obi_pressure_5m_maker")
-                })
+                .filter(|&s| s.starts_with("pair_") || s == "obi_pressure_5m_maker")
                 .collect(),
         }
     }

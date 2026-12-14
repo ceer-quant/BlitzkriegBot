@@ -680,24 +680,21 @@ impl SpotPanicGuard {
 
     /// Canonical asset-agnostic strategy pool routed by regime:
     /// - 7 canonical 5m tail-harvesting Makers (4 Elevated / 3 Panic)
-    /// - 9 orthogonal pattern-specific alpha strategies (`trend_pullback_5m_maker`,
-    ///   `range_snap_5m_maker`, `late_drift_5m_maker`, `reversion_fade_5m_maker`,
-    ///   `obi_pressure_5m_maker`, `btc_lead_lag_5m_taker`, `vol_squeeze_5m_maker`,
-    ///   `beta_diverge_5m_maker`, `thin_bid_rebound_5m_maker`)
+    /// - 7 orthogonal pattern-specific alpha strategies (`trend_pullback_5m_maker`,
+    ///   `late_drift_5m_maker`, `reversion_fade_5m_maker`, `obi_pressure_5m_maker`,
+    ///   `btc_lead_lag_5m_taker`, `vol_squeeze_5m_maker`, `beta_diverge_5m_maker`)
     /// - 3 canonical directionless pair-discount merge collectors (`pair_*_5m_maker`)
     pub fn eligible_pool_for_regime(&self) -> Vec<&'static str> {
         match self.level() {
             SpotPanicLevel::Normal => vec![
-                // 9 orthogonal pattern-specific alpha strategies
+                // 7 orthogonal pattern-specific alpha strategies
                 "trend_pullback_5m_maker",
-                "range_snap_5m_maker",
                 "late_drift_5m_maker",
                 "reversion_fade_5m_maker",
                 "obi_pressure_5m_maker",
                 "btc_lead_lag_5m_taker",
                 "vol_squeeze_5m_maker",
                 "beta_diverge_5m_maker",
-                "thin_bid_rebound_5m_maker",
                 // 3 canonical Pair-Discount merge collectors
                 "pair_tight_5m_maker",
                 "pair_mid_5m_maker",
@@ -709,16 +706,14 @@ impl SpotPanicGuard {
                 "elevated_mom_5m_maker",
                 "elevated_agree_5m_maker",
                 "elevated_snr_5m_maker",
-                // 9 orthogonal pattern-specific alpha strategies
+                // 7 orthogonal pattern-specific alpha strategies
                 "trend_pullback_5m_maker",
-                "range_snap_5m_maker",
                 "late_drift_5m_maker",
                 "reversion_fade_5m_maker",
                 "obi_pressure_5m_maker",
                 "btc_lead_lag_5m_taker",
                 "vol_squeeze_5m_maker",
                 "beta_diverge_5m_maker",
-                "thin_bid_rebound_5m_maker",
                 // 3 canonical Pair-Discount merge collectors
                 "pair_tight_5m_maker",
                 "pair_mid_5m_maker",
@@ -751,16 +746,14 @@ impl SpotPanicGuard {
             "panic_crush_5m_maker",
             "panic_dual_5m_maker",
             "panic_mom_5m_maker",
-            // 9 orthogonal pattern-specific alpha strategies
+            // 7 orthogonal pattern-specific alpha strategies
             "trend_pullback_5m_maker",
-            "range_snap_5m_maker",
             "late_drift_5m_maker",
             "reversion_fade_5m_maker",
             "obi_pressure_5m_maker",
             "btc_lead_lag_5m_taker",
             "vol_squeeze_5m_maker",
             "beta_diverge_5m_maker",
-            "thin_bid_rebound_5m_maker",
             // 1 deep-water passive market maker
             "passive_market_maker",
             // 3 canonical Pair-Discount merge collectors

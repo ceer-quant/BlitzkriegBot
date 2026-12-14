@@ -1033,7 +1033,6 @@ mod auto_route_tests {
             let engine = core.engine.as_mut().expect("engine installed");
             for name in [
                 "trend_pullback_5m_maker",
-                "range_snap_5m_maker",
                 "late_drift_5m_maker",
                 "elevated_mom_5m_maker",
                 "reversion_fade_5m_maker",
@@ -1041,7 +1040,6 @@ mod auto_route_tests {
                 "btc_lead_lag_5m_taker",
                 "vol_squeeze_5m_maker",
                 "beta_diverge_5m_maker",
-                "thin_bid_rebound_5m_maker",
                 "pair_tight_5m_maker",
                 "passive_market_maker",
                 "unmanaged_custom_lab",
@@ -1059,13 +1057,11 @@ mod auto_route_tests {
         assert!(!preview_normal.contains(&"passive_market_maker".to_string()));
         assert!(!preview_normal.contains(&"unmanaged_custom_lab".to_string()));
         assert!(preview_normal.contains(&"trend_pullback_5m_maker".to_string()));
-        assert!(preview_normal.contains(&"range_snap_5m_maker".to_string()));
         assert!(preview_normal.contains(&"late_drift_5m_maker".to_string()));
         assert!(preview_normal.contains(&"reversion_fade_5m_maker".to_string()));
         assert!(preview_normal.contains(&"btc_lead_lag_5m_taker".to_string()));
         assert!(preview_normal.contains(&"vol_squeeze_5m_maker".to_string()));
         assert!(preview_normal.contains(&"beta_diverge_5m_maker".to_string()));
-        assert!(preview_normal.contains(&"thin_bid_rebound_5m_maker".to_string()));
 
         // Elevated regime (+1.2% 1m surge): preview must still match applied targets.
         core.spot_panic_guard.on_spot("BTC", dec!(60000), t0);
