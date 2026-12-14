@@ -582,3 +582,53 @@ async fn quant_telemetry_exposes_realized_slippage_and_maker_markout_over_ipc() 
         "unexpected taker slippage: {taker}"
     );
 }
+
+#[tokio::test]
+async fn quant_telemetry_exposes_lifecycle_active_probation_and_retired_over_ipc() {
+    let mut c = read_only_core();
+    c.lifecycle_registry.admit("mined_probation_strat");
+    c.lifecycle_registry.set_operator_override(
+        "mined_retired_strat",
+        crate::lifecycle_gate::OperatorGateOverride {
+            force_retire: true,
+            reason: Some("live_bleed_graveyard".to_string()),
+            ..Default::default()
+        },
+    );
+    c.lifecycle_registry
+        .evaluate_and_apply("mined_retired_strat", &[], 1_700_000_000_000);
+
+    let core = Arc::new(AsyncMutex::new(c));
+    let registry = crate::market::registry::MarketPluginRegistry::new();
+    let peer = PeerAuth::SameUid { uid: own_uid() };
+
+    let reply = rpc(
+        &core,
+        &registry,
+        &peer,
+        r#"{"jsonrpc":"2.0","id":8,"method":"quant.telemetry","params":{}}"#.to_string(),
+    )
+    .await;
+    assert!(
+        reply.get("error").is_none(),
+        "quant.telemetry must succeed in read-only mode: {reply}"
+    );
+    let probation = reply["result"]["lifecycleProbation"]
+        .as_array()
+        .expect("lifecycleProbation array");
+    let retired = reply["result"]["lifecycleRetired"]
+        .as_array()
+        .expect("lifecycleRetired array");
+    assert!(
+        probation
+            .iter()
+            .any(|v| v.as_str() == Some("mined_probation_strat")),
+        "missing probation strategy: {reply}"
+    );
+    assert!(
+        retired
+            .iter()
+            .any(|v| v.as_str() == Some("mined_retired_strat")),
+        "missing retired strategy: {reply}"
+    );
+}

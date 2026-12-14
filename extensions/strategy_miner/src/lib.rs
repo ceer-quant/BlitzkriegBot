@@ -14,7 +14,9 @@ pub mod screener;
 pub mod stone_verifier;
 pub mod tool_plugin;
 
-pub use pipeline::{MiningConfig, MiningCycleReport, run_mining_cycle, run_mining_loop};
+pub use pipeline::{
+    LiveLifecycleFeedback, MiningConfig, MiningCycleReport, run_mining_cycle, run_mining_loop,
+};
 pub use stone_verifier::{AcceptanceGate, StoneMetrics};
 pub use tool_plugin::StrategyMinerToolPlugin;
 

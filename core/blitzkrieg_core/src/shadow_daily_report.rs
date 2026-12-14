@@ -459,6 +459,12 @@ pub struct QuantTelemetrySnapshot {
     pub execution_friction: Vec<crate::sre::StrategyFrictionSummary>,
     #[serde(default)]
     pub dynamic_bulkhead_weights: Vec<crate::risk::bulkhead::DynamicWeightSnapshot>,
+    #[serde(default)]
+    pub lifecycle_active: Vec<String>,
+    #[serde(default)]
+    pub lifecycle_probation: Vec<String>,
+    #[serde(default)]
+    pub lifecycle_retired: Vec<String>,
 }
 
 /// Complete daily audit artifact (`《影子进化日报》`).
