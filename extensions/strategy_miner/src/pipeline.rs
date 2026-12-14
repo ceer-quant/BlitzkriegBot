@@ -78,6 +78,141 @@ pub struct MiningConfig {
     pub min_maker_adverse_cost_px: f64,
 }
 
+/// Live strategy lifecycle snapshot pulled from `blitzkrieg-core` (`quant.telemetry`)
+/// to close the Strategy Graveyard and live-promotion feedback loop into evolution.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LiveLifecycleFeedback {
+    #[serde(default)]
+    pub active: Vec<String>,
+    #[serde(default)]
+    pub probation: Vec<String>,
+    #[serde(default)]
+    pub retired: Vec<String>,
+}
+
+impl LiveLifecycleFeedback {
+    pub fn from_quant_telemetry_json(v: &serde_json::Value) -> Self {
+        let parse_list = |key: &str| -> Vec<String> {
+            let mut out: Vec<String> = v
+                .get(key)
+                .and_then(|x| x.as_array())
+                .into_iter()
+                .flatten()
+                .filter_map(|item| item.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string)
+                .collect();
+            out.sort();
+            out.dedup();
+            out
+        };
+        Self {
+            active: parse_list("lifecycleActive"),
+            probation: parse_list("lifecycleProbation"),
+            retired: parse_list("lifecycleRetired"),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.active.is_empty() && self.probation.is_empty() && self.retired.is_empty()
+    }
+}
+
+/// Synchronize live Strategy Graveyard retirements into the miner's genealogy ledger:
+/// - Persists retired IDs into `genealogy.retired` (sorted & deduped)
+/// - Evicts retired strategies from `genealogy.champions` so dead lineages stop mutating
+/// - Removes stale `mined_*` Lua directories on disk (never touches non-`mined_*` packages)
+pub fn sync_lifecycle_graveyard(
+    genealogy: &mut GenealogyLedger,
+    feedback: &LiveLifecycleFeedback,
+    lua_strategy_dir: &Path,
+) -> Vec<String> {
+    let mut evicted = Vec::new();
+    for strat in &feedback.retired {
+        let mut touched = false;
+        if !genealogy.retired.iter().any(|r| r == strat) {
+            genealogy.retired.push(strat.clone());
+            touched = true;
+        }
+        if genealogy.champions.remove(strat).is_some() {
+            touched = true;
+        }
+        if strat.starts_with("mined_") {
+            let pkg_dir = lua_strategy_dir.join(strat);
+            if pkg_dir.is_dir() && fs::remove_dir_all(&pkg_dir).is_ok() {
+                touched = true;
+            }
+        }
+        if touched {
+            evicted.push(strat.clone());
+        }
+    }
+    genealogy.retired.sort();
+    genealogy.retired.dedup();
+    evicted.sort();
+    evicted.dedup();
+    evicted
+}
+
+/// Build the evolutionary candidate pool for a mining cycle:
+/// - Excludes every strategy ID buried in `genealogy.retired` from both seeds and mutants
+/// - Prioritizes live-promoted `Active` champions with `+1` extra mutation slot over
+///   unpromoted/probation-only champions
+pub fn build_evolutionary_pool(
+    genealogy: &GenealogyLedger,
+    live_active: &HashSet<String>,
+    mutations_per_champion: usize,
+    rng: &mut DeterministicRng,
+) -> Vec<StrategyGenome> {
+    let retired_set: HashSet<&str> = genealogy.retired.iter().map(String::as_str).collect();
+    let mut pool: Vec<StrategyGenome> = seed_genomes()
+        .into_iter()
+        .filter(|g| !retired_set.contains(g.id.as_str()))
+        .collect();
+    let mut seen_ids: HashSet<String> = pool.iter().map(|g| g.id.clone()).collect();
+
+    let mut champs: Vec<(&String, &ChampionRecord)> = genealogy
+        .champions
+        .iter()
+        .filter(|(id, _)| !retired_set.contains(id.as_str()))
+        .collect();
+    champs.sort_by(|(id_a, rec_a), (id_b, rec_b)| {
+        let active_a = live_active.contains(*id_a);
+        let active_b = live_active.contains(*id_b);
+        active_b
+            .cmp(&active_a)
+            .then_with(|| rec_b.stone_ev_usd.total_cmp(&rec_a.stone_ev_usd))
+            .then_with(|| id_a.cmp(id_b))
+    });
+
+    for (id, champ) in champs {
+        let budget = if live_active.contains(id) {
+            mutations_per_champion.saturating_add(1)
+        } else {
+            mutations_per_champion
+        };
+        for m_idx in 0..budget {
+            let child = mutate_genome(&champ.genome, m_idx, rng);
+            if !retired_set.contains(child.id.as_str()) && seen_ids.insert(child.id.clone()) {
+                pool.push(child);
+            }
+        }
+    }
+    if genealogy.champions.is_empty() {
+        let base_seeds = pool.clone();
+        for regime in MarketRegime::ALL {
+            if let Some(parent) = base_seeds.iter().find(|g| g.regime == regime) {
+                let child = mutate_genome(parent, 1, rng);
+                if !retired_set.contains(child.id.as_str()) && seen_ids.insert(child.id.clone()) {
+                    pool.push(child);
+                }
+            }
+        }
+    }
+    pool
+}
+
 /// Complete audit report emitted at the end of every mining & evolution cycle.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MiningCycleReport {
@@ -88,6 +223,12 @@ pub struct MiningCycleReport {
     /// Live/shadow-calibrated Taker slippage & 5s Maker adverse-selection markout applied this cycle.
     #[serde(default)]
     pub execution_friction: Option<ExecutionFrictionCalibration>,
+    /// Live strategy lifecycle snapshot pulled from `blitzkrieg-core` this cycle.
+    #[serde(default)]
+    pub lifecycle_feedback: Option<LiveLifecycleFeedback>,
+    /// Graveyard strategies evicted from the champion gene pool / disk this cycle.
+    #[serde(default)]
+    pub graveyard_evicted: Vec<String>,
     pub genomes_evaluated: usize,
     /// Cumulative strategy hypotheses evaluated across all cycles (multiple-testing `M`).
     #[serde(default)]
@@ -313,22 +454,36 @@ pub async fn run_mining_cycle(cfg: &MiningConfig) -> Result<MiningCycleReport> {
     genealogy.total_cycles += 1;
     let cycle_seq = genealogy.total_cycles;
 
-    // 1. Live telemetry & execution-friction calibration (if kernel socket is reachable)
-    let (live_telemetry, live_friction) = if let Some(sock) = &cfg.kernel_socket {
+    // 1. Live telemetry, execution-friction calibration & lifecycle feedback
+    let (live_telemetry, live_friction, lifecycle_feedback) = if let Some(sock) = &cfg.kernel_socket
+    {
         let mut client = KernelIpcClient::new(sock);
         let telemetry = client.fetch_telemetry().await.ok();
-        let friction = client
+        let quant_json = client
             .call("quant.telemetry", serde_json::json!({}))
             .await
-            .ok()
-            .map(|v| ExecutionFrictionCalibration::from_quant_telemetry_json(&v))
+            .ok();
+        let friction = quant_json
+            .as_ref()
+            .map(ExecutionFrictionCalibration::from_quant_telemetry_json)
             .unwrap_or_default();
-        (telemetry, friction)
+        let lifecycle = quant_json
+            .as_ref()
+            .map(LiveLifecycleFeedback::from_quant_telemetry_json)
+            .unwrap_or_default();
+        (telemetry, friction, lifecycle)
     } else {
-        (None, ExecutionFrictionCalibration::default())
+        (
+            None,
+            ExecutionFrictionCalibration::default(),
+            LiveLifecycleFeedback::default(),
+        )
     };
     let execution_friction =
         live_friction.with_floors(cfg.min_taker_slippage_px, cfg.min_maker_adverse_cost_px);
+    let graveyard_evicted =
+        sync_lifecycle_graveyard(&mut genealogy, &lifecycle_feedback, &cfg.lua_strategy_dir);
+    let live_active_set: HashSet<String> = lifecycle_feedback.active.iter().cloned().collect();
 
     // 2. Corpus ingestion & rolling-forward chronological Train/OOS fold split
     let corpus_path = resolve_corpus_path(cfg)?;
@@ -353,31 +508,14 @@ pub async fn run_mining_cycle(cfg: &MiningConfig) -> Result<MiningCycleReport> {
     };
     let parsed = parse_corpus(screen_corpus, cfg.round_sec)?;
 
-    // 3. Evolutionary candidate pool: seed library + mutated champions
-    let mut pool: Vec<StrategyGenome> = seed_genomes();
-    let mut seen_ids: HashSet<String> = pool.iter().map(|g| g.id.clone()).collect();
+    // 3. Evolutionary candidate pool: non-retired seeds + live-prioritized mutated champions
     let mut rng = DeterministicRng::new((now_ms as u64) ^ (cycle_seq * 0x9E37_79B9));
-
-    for champ in genealogy.champions.values() {
-        for m_idx in 0..cfg.mutations_per_champion {
-            let child = mutate_genome(&champ.genome, m_idx, &mut rng);
-            if seen_ids.insert(child.id.clone()) {
-                pool.push(child);
-            }
-        }
-    }
-    // Also mutate top seeds across regimes on cycle 1 to broaden search
-    if genealogy.champions.is_empty() {
-        let base_seeds = pool.clone();
-        for regime in MarketRegime::ALL {
-            if let Some(parent) = base_seeds.iter().find(|g| g.regime == regime) {
-                let child = mutate_genome(parent, 1, &mut rng);
-                if seen_ids.insert(child.id.clone()) {
-                    pool.push(child);
-                }
-            }
-        }
-    }
+    let pool = build_evolutionary_pool(
+        &genealogy,
+        &live_active_set,
+        cfg.mutations_per_champion,
+        &mut rng,
+    );
 
     // 4. Fast empirical pre-screening
     let genomes_evaluated = pool.len();
@@ -451,9 +589,10 @@ pub async fn run_mining_cycle(cfg: &MiningConfig) -> Result<MiningCycleReport> {
             .collect()
     };
 
-    // Update persistent genealogy ledger with verified champions
+    // Update persistent genealogy ledger with verified non-retired champions
     for m in &stone_verified {
         if m.passed_gate
+            && !genealogy.retired.iter().any(|r| r == &m.strategy)
             && let Some(g) = genome_by_name.get(&m.strategy)
         {
             genealogy.champions.insert(
@@ -500,6 +639,8 @@ pub async fn run_mining_cycle(cfg: &MiningConfig) -> Result<MiningCycleReport> {
         corpus_profile: parsed.profile,
         live_telemetry,
         execution_friction: execution_friction.is_active().then_some(execution_friction),
+        lifecycle_feedback: (!lifecycle_feedback.is_empty()).then_some(lifecycle_feedback),
+        graveyard_evicted,
         genomes_evaluated,
         cumulative_trials,
         oos_fold_rounds,
@@ -553,4 +694,170 @@ pub async fn run_mining_loop(cfg: &MiningConfig) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::genome::seed_genomes;
+
+    fn sample_champion(genome: StrategyGenome, ev: f64) -> ChampionRecord {
+        ChampionRecord {
+            genome,
+            stone_trades: 40,
+            stone_wins: 28,
+            stone_net_pnl_usd: ev * 40.0,
+            stone_ev_usd: ev,
+            stone_profit_factor: 1.8,
+            stone_max_dd_usd: 4.0,
+            promoted_at_ms: 1_700_000_000_000,
+        }
+    }
+
+    #[test]
+    fn lifecycle_feedback_parses_trims_and_dedups_quant_telemetry_json() {
+        let raw = serde_json::json!({
+            "lifecycleActive": [" mined_alpha ", "mined_alpha", ""],
+            "lifecycleProbation": ["mined_beta", "mined_gamma"],
+            "lifecycleRetired": ["mined_dead_b", "mined_dead_a", "mined_dead_b"]
+        });
+        let fb = LiveLifecycleFeedback::from_quant_telemetry_json(&raw);
+        assert!(!fb.is_empty());
+        assert_eq!(fb.active, vec!["mined_alpha".to_string()]);
+        assert_eq!(
+            fb.probation,
+            vec!["mined_beta".to_string(), "mined_gamma".to_string()]
+        );
+        assert_eq!(
+            fb.retired,
+            vec!["mined_dead_a".to_string(), "mined_dead_b".to_string()]
+        );
+        assert!(
+            LiveLifecycleFeedback::from_quant_telemetry_json(&serde_json::json!({})).is_empty()
+        );
+    }
+
+    #[test]
+    fn sync_lifecycle_graveyard_evicts_champions_and_prunes_only_mined_dirs() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("bk_graveyard_sync_{nanos}"));
+        let lua_dir = dir.join("strategies_lua");
+        fs::create_dir_all(lua_dir.join("mined_dead_strat")).unwrap();
+        fs::create_dir_all(lua_dir.join("consensus_favorite")).unwrap();
+        fs::create_dir_all(lua_dir.join("mined_alive_strat")).unwrap();
+
+        let seeds = seed_genomes();
+        let mut dead_genome = seeds[0].clone();
+        dead_genome.id = "mined_dead_strat".to_string();
+        let mut alive_genome = seeds[1].clone();
+        alive_genome.id = "mined_alive_strat".to_string();
+
+        let mut genealogy = GenealogyLedger::default();
+        genealogy
+            .champions
+            .insert(dead_genome.id.clone(), sample_champion(dead_genome, 0.25));
+        genealogy
+            .champions
+            .insert(alive_genome.id.clone(), sample_champion(alive_genome, 0.30));
+
+        let fb = LiveLifecycleFeedback {
+            active: vec!["mined_alive_strat".to_string()],
+            probation: vec![],
+            retired: vec![
+                "mined_dead_strat".to_string(),
+                "consensus_favorite".to_string(),
+            ],
+        };
+        let evicted = sync_lifecycle_graveyard(&mut genealogy, &fb, &lua_dir);
+
+        assert_eq!(
+            evicted,
+            vec![
+                "consensus_favorite".to_string(),
+                "mined_dead_strat".to_string()
+            ]
+        );
+        assert!(genealogy.retired.contains(&"mined_dead_strat".to_string()));
+        assert!(
+            genealogy
+                .retired
+                .contains(&"consensus_favorite".to_string())
+        );
+        assert!(!genealogy.champions.contains_key("mined_dead_strat"));
+        assert!(genealogy.champions.contains_key("mined_alive_strat"));
+        assert!(!lua_dir.join("mined_dead_strat").exists());
+        assert!(
+            lua_dir.join("consensus_favorite").is_dir(),
+            "non-mined_* strategy directories must never be deleted on disk"
+        );
+        assert!(lua_dir.join("mined_alive_strat").is_dir());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn evolutionary_pool_excludes_retired_and_boosts_live_active_champions() {
+        let seeds = seed_genomes();
+        let retired_seed_id = seeds[0].id.clone();
+
+        let mut active_champ = seeds[1].clone();
+        active_champ.id = "mined_live_active".to_string();
+        let mut probation_champ = seeds[2].clone();
+        probation_champ.id = "mined_probation_only".to_string();
+        let mut retired_champ = seeds[3].clone();
+        retired_champ.id = "mined_retired_champ".to_string();
+
+        let mut genealogy = GenealogyLedger::default();
+        genealogy.retired.push(retired_seed_id.clone());
+        genealogy.retired.push(retired_champ.id.clone());
+        genealogy.champions.insert(
+            active_champ.id.clone(),
+            sample_champion(active_champ.clone(), 0.20),
+        );
+        genealogy.champions.insert(
+            probation_champ.id.clone(),
+            sample_champion(probation_champ.clone(), 0.40),
+        );
+        genealogy.champions.insert(
+            retired_champ.id.clone(),
+            sample_champion(retired_champ.clone(), 0.90),
+        );
+
+        let mut live_active = HashSet::new();
+        live_active.insert(active_champ.id.clone());
+
+        let mut rng = DeterministicRng::new(2026);
+        let pool = build_evolutionary_pool(&genealogy, &live_active, 2, &mut rng);
+
+        assert!(
+            !pool.iter().any(|g| g.id == retired_seed_id),
+            "retired seed must be excluded from evolutionary pool"
+        );
+        assert!(
+            !pool
+                .iter()
+                .any(|g| g.parent_id.as_deref() == Some(retired_champ.id.as_str())),
+            "retired champion must not spawn mutants"
+        );
+
+        let active_children = pool
+            .iter()
+            .filter(|g| g.parent_id.as_deref() == Some(active_champ.id.as_str()))
+            .count();
+        let probation_children = pool
+            .iter()
+            .filter(|g| g.parent_id.as_deref() == Some(probation_champ.id.as_str()))
+            .count();
+        assert_eq!(
+            active_children, 3,
+            "live-active champion should receive mutations_per_champion + 1 slots"
+        );
+        assert_eq!(
+            probation_children, 2,
+            "probation-only champion should receive base mutations_per_champion slots"
+        );
+    }
 }

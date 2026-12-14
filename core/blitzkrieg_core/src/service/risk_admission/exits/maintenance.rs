@@ -1858,6 +1858,21 @@ impl Core {
             base_fade_bps,
         );
         let dynamic_bulkhead_weights = self.dynamic_bulkhead_weights();
+        let lifecycle_active = self
+            .lifecycle_registry
+            .strategies_in_state(crate::lifecycle_gate::LifecycleState::Active);
+        let lifecycle_probation = self
+            .lifecycle_registry
+            .strategies_in_state(crate::lifecycle_gate::LifecycleState::Probation);
+        let mut lifecycle_retired = self
+            .lifecycle_registry
+            .strategies_in_state(crate::lifecycle_gate::LifecycleState::Retired);
+        for rec in self.lifecycle_registry.archived_records() {
+            if !lifecycle_retired.iter().any(|s| s == &rec.strategy) {
+                lifecycle_retired.push(rec.strategy.clone());
+            }
+        }
+        lifecycle_retired.sort();
         crate::shadow_daily_report::QuantTelemetrySnapshot {
             fair_value_brier_score: calib.brier_score,
             fair_value_samples: calib.total_samples,
@@ -1868,6 +1883,9 @@ impl Core {
             ev_fv_salvage_exits: self.ev_fv_salvage_exits,
             execution_friction,
             dynamic_bulkhead_weights,
+            lifecycle_active,
+            lifecycle_probation,
+            lifecycle_retired,
         }
     }
 }
