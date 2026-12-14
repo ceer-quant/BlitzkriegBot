@@ -256,10 +256,12 @@ local function top3_obi(book)
     return (bd - ad) / tot, bd
 end
 
-local function record_spot(asset, now_ms)
+local function record_spot(asset, now_ms, time_left_sec)
     local raw = read_spot_num(asset .. ":RAW") or read_spot_num(asset)
     if raw ~= nil then
-        if open_spot[asset] == nil then open_spot[asset] = raw end
+        if open_spot[asset] == nil and time_left_sec ~= nil and time_left_sec >= 275 then
+            open_spot[asset] = raw
+        end
         local h = spot_hist[asset]
         if h == nil then h = {}; spot_hist[asset] = h end
         local n = #h
@@ -363,12 +365,13 @@ function bk_evaluate()
 
     local params = bk.params() or {}
     local min_px = num_param(params, "min_px", 0.58)
-    local max_px = num_param(params, "max_px", 0.78)
+    local max_px = num_param(params, "max_px", 0.72)
     local min_tl = int_param_num(params, "min_time_left", 30)
-    local max_tl = int_param_num(params, "max_time_left", 105)
-    local min_s_open = num_param(params, "min_s_open_bps", 8.5)
-    local min_r10 = num_param(params, "min_r10_bps", 0.5)
+    local max_tl = int_param_num(params, "max_time_left", 90)
+    local min_s_open = num_param(params, "min_s_open_bps", 12.0)
+    local min_r10 = num_param(params, "min_r10_bps", 1.5)
     local max_rng30 = num_param(params, "max_range_30s_bps", 15.0)
+    local min_obi = num_param(params, "min_obi", 0.0)
     local max_spread = num_param(params, "max_spread", 0.02)
     local assets_csv = str_param(params, "assets", "BTC,ETH,SOL,XRP")
     local direction = str_param(params, "direction", "BOTH")
@@ -376,7 +379,11 @@ function bk_evaluate()
     local markets = bk.markets()
     if markets == nil then return out end
     for _, m in ipairs(markets) do
-        if m.asset ~= nil then record_spot(string.upper(tostring(m.asset)), now_ms) end
+        if m.asset ~= nil then
+            local m_tl = (m.expires_at_ms ~= nil and m.expires_at_ms > 0)
+                and ((m.expires_at_ms - now_ms) / 1000) or round.time_left_sec
+            record_spot(string.upper(tostring(m.asset)), now_ms, m_tl)
+        end
     end
 
     for _, market in ipairs(markets) do
@@ -398,7 +405,8 @@ function bk_evaluate()
                             local b = bk.book(tok)
                             if b ~= nil and b.fresh == true then
                                 local bb, ba = tonumber(b.best_bid), tonumber(b.best_ask)
-                                if bb ~= nil and ba ~= nil and ba >= min_px and ba <= max_px and bb > 0 and ba > bb and (ba - bb) <= max_spread then
+                                local obi, _ = top3_obi(b)
+                                if bb ~= nil and ba ~= nil and ba >= min_px and ba <= max_px and bb > 0 and ba > bb and (ba - bb) <= max_spread and obi >= min_obi then
                                     traded_cond[cid] = true
                                     out.entries[#out.entries + 1] = {
                                         token = tok,

@@ -256,10 +256,12 @@ local function top3_obi(book)
     return (bd - ad) / tot, bd
 end
 
-local function record_spot(asset, now_ms)
+local function record_spot(asset, now_ms, time_left_sec)
     local raw = read_spot_num(asset .. ":RAW") or read_spot_num(asset)
     if raw ~= nil then
-        if open_spot[asset] == nil then open_spot[asset] = raw end
+        if open_spot[asset] == nil and time_left_sec ~= nil and time_left_sec >= 275 then
+            open_spot[asset] = raw
+        end
         local h = spot_hist[asset]
         if h == nil then h = {}; spot_hist[asset] = h end
         local n = #h
@@ -377,7 +379,11 @@ function bk_evaluate()
     local markets = bk.markets()
     if markets == nil then return out end
     for _, m in ipairs(markets) do
-        if m.asset ~= nil then record_spot(string.upper(tostring(m.asset)), now_ms) end
+        if m.asset ~= nil then
+            local m_tl = (m.expires_at_ms ~= nil and m.expires_at_ms > 0)
+                and ((m.expires_at_ms - now_ms) / 1000) or round.time_left_sec
+            record_spot(string.upper(tostring(m.asset)), now_ms, m_tl)
+        end
     end
 
     for _, market in ipairs(markets) do
