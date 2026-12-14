@@ -23,7 +23,10 @@
 //!    the statistical gate.
 
 use crate::attribution::{StrategyEvReport, compute_strategy_ev};
-use crate::strategy_lifecycle::{BootstrapCi, DEFAULT_BOOTSTRAP_RESAMPLES, bootstrap_mean_ci};
+use crate::strategy_lifecycle::{
+    BootstrapCi, DEFAULT_BOOTSTRAP_RESAMPLES, DEFAULT_CLUSTER_BUCKET_MS,
+    bootstrap_clustered_mean_ci,
+};
 use crate::trade::TradeRecord;
 use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
@@ -60,6 +63,10 @@ fn default_graveyard_stale_hours() -> i64 {
     DEFAULT_GRAVEYARD_STALE_HOURS
 }
 
+fn default_cluster_bucket_ms() -> i64 {
+    DEFAULT_CLUSTER_BUCKET_MS
+}
+
 /// Baseline statistical promotion & retirement gate parameters.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -68,6 +75,9 @@ pub struct LifecycleGateConfig {
     pub min_retirement_trades: usize,
     pub rolling_window_trades: usize,
     pub bootstrap_resamples: usize,
+    /// Round-cluster window width in ms for block bootstrap resampling (default 5m).
+    #[serde(default = "default_cluster_bucket_ms")]
+    pub cluster_bucket_ms: i64,
     #[serde(with = "crate::decimal")]
     pub max_promotion_drawdown_usd: Decimal,
     #[serde(with = "crate::decimal")]
@@ -91,6 +101,7 @@ impl Default for LifecycleGateConfig {
             min_retirement_trades: 30,
             rolling_window_trades: 100,
             bootstrap_resamples: DEFAULT_BOOTSTRAP_RESAMPLES,
+            cluster_bucket_ms: DEFAULT_CLUSTER_BUCKET_MS,
             max_promotion_drawdown_usd: dec!(50),
             max_retirement_drawdown_usd: dec!(100),
             retirement_ev_floor_usd: dec!(-0.50),
@@ -231,20 +242,28 @@ pub fn evaluate_lifecycle_gate(
         .find(|r| r.strategy == strategy)
         .unwrap_or_else(|| empty_ev_report(strategy));
 
-    let verified_pnls: Vec<Decimal> = ev_report
+    let verified_timed_pnls: Vec<(i64, Decimal)> = ev_report
         .traces
         .iter()
         .filter(|t| t.verified)
-        .map(|t| t.net_pnl_usd)
+        .map(|t| (t.exited_at_ms, t.net_pnl_usd))
         .collect();
     let max_dd = ev_report.verified_max_drawdown_usd;
 
-    let full_ci = bootstrap_mean_ci(&verified_pnls, eff_cfg.bootstrap_resamples);
-    let rolling_start = verified_pnls
+    let full_ci = bootstrap_clustered_mean_ci(
+        &verified_timed_pnls,
+        eff_cfg.cluster_bucket_ms,
+        eff_cfg.bootstrap_resamples,
+    );
+    let rolling_start = verified_timed_pnls
         .len()
         .saturating_sub(eff_cfg.rolling_window_trades);
-    let rolling_slice = &verified_pnls[rolling_start..];
-    let rolling_ci = bootstrap_mean_ci(rolling_slice, eff_cfg.bootstrap_resamples);
+    let rolling_slice = &verified_timed_pnls[rolling_start..];
+    let rolling_ci = bootstrap_clustered_mean_ci(
+        rolling_slice,
+        eff_cfg.cluster_bucket_ms,
+        eff_cfg.bootstrap_resamples,
+    );
 
     let penalized_ev_score_usd = full_ci.as_ref().map(|ci| {
         let n_dec = Decimal::from(ci.sample_size.max(1) as u64);
@@ -419,6 +438,22 @@ pub fn evaluate_lifecycle_gate(
                 archived_record: None,
             };
         }
+        return LifecycleDecision {
+            strategy: strategy.to_string(),
+            previous_state: current_state,
+            next_state: LifecycleState::Probation,
+            transitioned: false,
+            size_scale: eff_cfg.probation_size_scale,
+            reason: format!(
+                "probation_insufficient_round_clusters: verified_n={} needs >= 2 distinct round buckets",
+                ev_report.verified_trades
+            ),
+            ev_report,
+            full_bootstrap_ci: full_ci,
+            rolling_bootstrap_ci: rolling_ci,
+            penalized_ev_score_usd,
+            archived_record: None,
+        };
     }
 
     LifecycleDecision {
@@ -871,5 +906,26 @@ mod tests {
         );
         assert_eq!(rebooted2.active_size_scale("persist_zombie"), Decimal::ZERO);
         assert_eq!(rebooted2.archived_records().len(), 1);
+    }
+
+    #[test]
+    fn single_round_burst_fails_closed_and_cannot_promote_from_probation() {
+        let mut reg = StrategyLifecycleRegistry::new(LifecycleGateConfig::default());
+        // 60 winning trades all closing within 60 seconds (1 single 5-minute cluster).
+        let t0 = 1_700_000_100_000i64;
+        let trades: Vec<_> = (0..60)
+            .map(|i| {
+                let mut t = make_trade("burst_maker", i, dec!(1.20), false);
+                t.exit_time = t0 + i * 1_000;
+                t.entry_time = t.exit_time - 5_000;
+                t
+            })
+            .collect();
+        let d = reg.evaluate_and_apply("burst_maker", &trades, t0 + 120_000);
+        assert_eq!(d.next_state, LifecycleState::Probation);
+        assert!(!d.transitioned);
+        assert_eq!(d.size_scale, dec!(0.25));
+        assert!(d.full_bootstrap_ci.is_none());
+        assert!(d.reason.contains("probation_insufficient_round_clusters"));
     }
 }

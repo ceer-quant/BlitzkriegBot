@@ -31,6 +31,8 @@ use std::collections::BTreeMap;
 
 /// Default number of bootstrap resamples for 95% confidence intervals.
 pub const DEFAULT_BOOTSTRAP_RESAMPLES: usize = 1_000;
+/// Default round-cluster bucket width (5 minutes) for block bootstrap resampling.
+pub const DEFAULT_CLUSTER_BUCKET_MS: i64 = 300_000;
 /// Default minimum verified trades before promotion is eligible.
 pub const DEFAULT_MIN_PROMOTE_SAMPLES: u64 = 30;
 /// Default minimum verified trades before statistical retirement is eligible.
@@ -78,6 +80,79 @@ pub fn bootstrap_mean_ci(samples: &[Decimal], resamples: usize) -> Option<Bootst
             sum += samples[idx];
         }
         means.push(sum / n_dec);
+    }
+    means.sort();
+
+    let idx_025 = (resamples * 25) / 1_000;
+    let idx_050 = (resamples * 50) / 1_000;
+    let idx_975 = ((resamples * 975) / 1_000).min(resamples - 1);
+
+    Some(BootstrapCi {
+        sample_size: n,
+        resamples,
+        mean: sample_mean,
+        lower_95: means[idx_025],
+        lower_95_one_sided: means[idx_050],
+        upper_95: means[idx_975],
+    })
+}
+
+/// Deterministic round-clustered (block) bootstrap 95% confidence interval for
+/// the per-trade mean of `(timestamp_ms, net_pnl_usd)` observations.
+///
+/// Trades exiting within the same `cluster_bucket_ms` window (e.g. a 5-minute
+/// binary contract round) share the same underlying spot shock and are
+/// resampled together as a cluster using the standard ratio estimator
+/// (`sum(cluster_pnl) / sum(cluster_count)`). This prevents multi-asset
+/// same-round fills from artificially shrinking confidence intervals.
+///
+/// Returns `None` ("unknown") when `samples.len() < 2`, `resamples < 40`, or
+/// fewer than 2 distinct time clusters exist (fail-closed: a single round
+/// cannot establish cross-round statistical significance). When
+/// `cluster_bucket_ms <= 0`, delegates to IID [`bootstrap_mean_ci`].
+pub fn bootstrap_clustered_mean_ci(
+    samples: &[(i64, Decimal)],
+    cluster_bucket_ms: i64,
+    resamples: usize,
+) -> Option<BootstrapCi> {
+    let n = samples.len();
+    if n < 2 || resamples < 40 {
+        return None;
+    }
+    if cluster_bucket_ms <= 0 {
+        let pnls: Vec<Decimal> = samples.iter().map(|(_, p)| *p).collect();
+        return bootstrap_mean_ci(&pnls, resamples);
+    }
+
+    let mut grouped: BTreeMap<i64, (Decimal, u64)> = BTreeMap::new();
+    let mut total_pnl = Decimal::ZERO;
+    for &(ts_ms, pnl) in samples {
+        let bucket = ts_ms.div_euclid(cluster_bucket_ms);
+        let entry = grouped.entry(bucket).or_insert((Decimal::ZERO, 0));
+        entry.0 += pnl;
+        entry.1 += 1;
+        total_pnl += pnl;
+    }
+    let clusters: Vec<(Decimal, u64)> = grouped.into_values().collect();
+    let c = clusters.len();
+    if c < 2 {
+        return None;
+    }
+
+    let sample_mean = total_pnl / Decimal::from(n as u64);
+    let mut means: Vec<Decimal> = Vec::with_capacity(resamples);
+    let mut seed: u64 =
+        0x9e37_79b9_7f4a_7c15 ^ (n as u64) ^ ((c as u64) << 9) ^ ((resamples as u64) << 17);
+    for _ in 0..resamples {
+        let mut sum = Decimal::ZERO;
+        let mut count = 0u64;
+        for _ in 0..c {
+            seed = xorshift64(seed);
+            let (c_sum, c_cnt) = clusters[(seed as usize) % c];
+            sum += c_sum;
+            count += c_cnt;
+        }
+        means.push(sum / Decimal::from(count.max(1)));
     }
     means.sort();
 
@@ -299,7 +374,7 @@ pub fn evaluate_strategy_lifecycle(
         let mut losses = 0u64;
         let mut flats = 0u64;
 
-        let mut verified_pnls: Vec<Decimal> = Vec::new();
+        let mut verified_timed_pnls: Vec<(i64, Decimal)> = Vec::new();
         let mut equity = Decimal::ZERO;
         let mut peak = Decimal::ZERO;
         let mut max_dd = Decimal::ZERO;
@@ -321,7 +396,7 @@ pub fn evaluate_strategy_lifecycle(
             } else {
                 verified_trades += 1;
                 verified_net += t.net_pnl_usd;
-                verified_pnls.push(t.net_pnl_usd);
+                verified_timed_pnls.push((t.exit_time, t.net_pnl_usd));
 
                 if t.net_pnl_usd > Decimal::ZERO {
                     gross_profit += t.net_pnl_usd;
@@ -355,7 +430,11 @@ pub fn evaluate_strategy_lifecycle(
         };
         let dd_ok = cfg.max_drawdown_usd.is_none_or(|cap| max_dd <= cap);
 
-        let bootstrap_ci = bootstrap_mean_ci(&verified_pnls, cfg.bootstrap_resamples);
+        let bootstrap_ci = bootstrap_clustered_mean_ci(
+            &verified_timed_pnls,
+            DEFAULT_CLUSTER_BUCKET_MS,
+            cfg.bootstrap_resamples,
+        );
 
         let (verdict, reason) = match &bootstrap_ci {
             None => (
@@ -634,5 +713,43 @@ mod tests {
             ..LifecycleConfig::default()
         };
         assert!(evaluate_strategy_lifecycle(&[], &bad_cfg).is_err());
+    }
+
+    #[test]
+    fn clustered_bootstrap_fails_closed_on_single_round_and_widens_under_same_round_shocks() {
+        let t0 = 1_700_000_100_000i64;
+        // All 12 trades fall inside the same 5-minute cluster -> fail closed (None).
+        let single_round: Vec<(i64, Decimal)> =
+            (0..12).map(|i| (t0 + i * 1_000, dec!(1.00))).collect();
+        assert_eq!(
+            bootstrap_clustered_mean_ci(&single_round, DEFAULT_CLUSTER_BUCKET_MS, 1_000),
+            None
+        );
+
+        // 10 rounds x 6 correlated trades per round (7 winning rounds +1.00, 3 losing rounds -1.80).
+        // Mean per trade = +0.16, but round-level variance is much wider than IID.
+        let mut correlated = Vec::new();
+        let mut iid_pnls = Vec::new();
+        for round in 0..10i64 {
+            let pnl = if round < 7 { dec!(1.00) } else { dec!(-1.80) };
+            for fill in 0..6i64 {
+                let ts = t0 + round * DEFAULT_CLUSTER_BUCKET_MS + fill * 1_000;
+                correlated.push((ts, pnl));
+                iid_pnls.push(pnl);
+            }
+        }
+        let iid_ci = bootstrap_mean_ci(&iid_pnls, 1_000).unwrap();
+        let cl_ci =
+            bootstrap_clustered_mean_ci(&correlated, DEFAULT_CLUSTER_BUCKET_MS, 1_000).unwrap();
+        let cl_ci_repeat =
+            bootstrap_clustered_mean_ci(&correlated, DEFAULT_CLUSTER_BUCKET_MS, 1_000).unwrap();
+        assert_eq!(cl_ci, cl_ci_repeat);
+        assert_eq!(cl_ci.mean, iid_ci.mean);
+        assert!(
+            (cl_ci.upper_95 - cl_ci.lower_95) > (iid_ci.upper_95 - iid_ci.lower_95),
+            "clustered CI width {} must exceed IID CI width {} under same-round shocks",
+            cl_ci.upper_95 - cl_ci.lower_95,
+            iid_ci.upper_95 - iid_ci.lower_95
+        );
     }
 }
