@@ -6,7 +6,7 @@
   "meta": {
     "description": "Overreaction Mean-Reversion Fade 5m Maker: buys oversold 0.22-0.52 convexity after a >=12c 30s book flush once zero-lag spot stabilizes (5s >= +2 bps, 15s >= -3 bps).",
     "holds_to_settlement": true,
-    "entry_maker": false,
+    "entry_maker": true,
     "once_per_round": false,
     "thesis_death": false
   },

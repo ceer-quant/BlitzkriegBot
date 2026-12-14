@@ -963,7 +963,18 @@ pub fn decide_exit_verdict(input: ExitTickInput) -> ExitVerdict {
                     && pnl_pct(b.mid_price(), entry_price) > -stop_pct
             });
         let cond_stop_blocked = conditional_stop_blocked(cfg, time_left_sec, book);
-        if stop_pct > Decimal::ZERO && !spread_only_during_grace && !cond_stop_blocked {
+        // Low-price convexity guard for hold-to-settlement positions: entries
+        // strictly below $0.40 already have bounded downside (<= $0.39) and
+        // asymmetric upside to $1.00 settlement. Stopping them out on a
+        // percentage holder stop (e.g. $0.29 -> $0.11 at -60%) locks in ~65%
+        // loss plus taker fee while destroying the remaining option upside.
+        let low_price_holder_convexity =
+            cfg.floor_stop_price == Decimal::ZERO && entry_price < dec!(0.40);
+        if stop_pct > Decimal::ZERO
+            && !spread_only_during_grace
+            && !cond_stop_blocked
+            && !low_price_holder_convexity
+        {
             match stop_verdict(entry_price, stop_pct, stop_ref) {
                 StopVerdict::Fire => {
                     return ExitVerdict::exit(ExitReason::StopLoss, false, stop_ref);

@@ -6,7 +6,7 @@
   "meta": {
     "description": "Thin-Book Spot-Lag Dislocation 5m: during ThinBookStress when a leg sits in 0.25-0.60 with tight ask (<=3c) after a sharp 10s spot impulse (>= 4 bps) and positive 5s continuation (>= 2 bps).",
     "holds_to_settlement": true,
-    "entry_maker": false,
+    "entry_maker": true,
     "once_per_round": false,
     "thesis_death": false
   },

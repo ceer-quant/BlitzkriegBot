@@ -7,7 +7,7 @@
   "author": "BlitzkriegBot",
   "description": "Vol-Squeeze False-Poke Fade 5m: inside a quiet 45s spot coil (<= 10 bps), crosses tight ask on oversold 0.24-0.50 legs that dipped >= 7c when 5s spot ticks back (>= +1.5 bps).",
   "holds_to_settlement": true,
-  "entry_maker": false,
+  "entry_maker": true,
   "passive_reprice": true,
   "gate_exemptions": {
     "timing": true,
@@ -25,7 +25,7 @@
     },
     "min_px": {
       "type": "decimal",
-      "default": "0.22",
+      "default": "0.30",
       "min": "0.05",
       "max": "0.92"
     },
