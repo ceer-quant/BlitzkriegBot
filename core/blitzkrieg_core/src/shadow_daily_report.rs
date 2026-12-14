@@ -465,6 +465,10 @@ pub struct QuantTelemetrySnapshot {
     pub lifecycle_probation: Vec<String>,
     #[serde(default)]
     pub lifecycle_retired: Vec<String>,
+    #[serde(default)]
+    pub market_regime: String,
+    #[serde(default)]
+    pub market_pattern: String,
 }
 
 /// Complete daily audit artifact (`《影子进化日报》`).

@@ -18,7 +18,7 @@ use crate::genome::{
 };
 use crate::ipc_bridge::{KernelIpcClient, LiveKernelTelemetry, RegistrationOutcome};
 use crate::screener::{
-    ExecutionFrictionCalibration, ScreenMetrics, select_diverse_candidates_with_friction,
+    ExecutionFrictionCalibration, ScreenMetrics, select_diverse_candidates_with_regime_gaps,
 };
 use crate::stone_verifier::{
     AcceptanceGate, StoneMetrics, StoneVerifyJob, apply_execution_friction_calibration,
@@ -78,8 +78,9 @@ pub struct MiningConfig {
     pub min_maker_adverse_cost_px: f64,
 }
 
-/// Live strategy lifecycle snapshot pulled from `blitzkrieg-core` (`quant.telemetry`)
-/// to close the Strategy Graveyard and live-promotion feedback loop into evolution.
+/// Live strategy lifecycle & market-regime snapshot pulled from `blitzkrieg-core`
+/// (`quant.telemetry`) to close the Strategy Graveyard, live-promotion, and
+/// regime-gap feedback loops into evolution.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LiveLifecycleFeedback {
     #[serde(default)]
@@ -88,6 +89,10 @@ pub struct LiveLifecycleFeedback {
     pub probation: Vec<String>,
     #[serde(default)]
     pub retired: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub market_regime: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub market_pattern: Option<String>,
 }
 
 impl LiveLifecycleFeedback {
@@ -107,16 +112,104 @@ impl LiveLifecycleFeedback {
             out.dedup();
             out
         };
+        let parse_opt_str = |key: &str| -> Option<String> {
+            v.get(key)
+                .and_then(|x| x.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_ascii_lowercase)
+        };
         Self {
             active: parse_list("lifecycleActive"),
             probation: parse_list("lifecycleProbation"),
             retired: parse_list("lifecycleRetired"),
+            market_regime: parse_opt_str("marketRegime"),
+            market_pattern: parse_opt_str("marketPattern"),
         }
     }
 
     pub fn is_empty(&self) -> bool {
-        self.active.is_empty() && self.probation.is_empty() && self.retired.is_empty()
+        self.active.is_empty()
+            && self.probation.is_empty()
+            && self.retired.is_empty()
+            && self.market_regime.is_none()
+            && self.market_pattern.is_none()
     }
+}
+
+/// Identify under-covered and live-stressed `MarketRegime`s that the next
+/// evolutionary cycle should prioritize:
+/// - Maps live `market_regime` (`elevated`, `panic`) and `market_pattern`
+///   (`trending`, `vol_squeeze`, `chop_whipsaw`, `divergence`, `thin_book_stress`)
+///   to target regimes; any live-mapped regime with `< 2` active champions is a gap.
+/// - Whenever the champion ledger or live active set is non-empty, any regime in
+///   `MarketRegime::ALL` with `0` active champions is also flagged as a blind spot.
+pub fn compute_regime_gaps(
+    genealogy: &GenealogyLedger,
+    feedback: &LiveLifecycleFeedback,
+) -> Vec<MarketRegime> {
+    let retired_set: HashSet<&str> = genealogy.retired.iter().map(String::as_str).collect();
+    let live_active_set: HashSet<&str> = feedback.active.iter().map(String::as_str).collect();
+    let use_live_active = !live_active_set.is_empty();
+
+    let mut coverage: std::collections::BTreeMap<MarketRegime, usize> = Default::default();
+    for (id, rec) in &genealogy.champions {
+        if retired_set.contains(id.as_str()) {
+            continue;
+        }
+        if use_live_active && !live_active_set.contains(id.as_str()) {
+            continue;
+        }
+        *coverage.entry(rec.genome.regime).or_insert(0) += 1;
+    }
+
+    let mut live_targets: HashSet<MarketRegime> = HashSet::new();
+    if let Some(reg) = feedback.market_regime.as_deref() {
+        match reg {
+            "panic" => {
+                live_targets.insert(MarketRegime::PanicExtremeVol);
+            }
+            "elevated" => {
+                live_targets.insert(MarketRegime::ElevatedVolatility);
+            }
+            _ => {}
+        }
+    }
+    if let Some(pat) = feedback.market_pattern.as_deref() {
+        match pat {
+            "trending" => {
+                live_targets.insert(MarketRegime::MidRoundTrend);
+                live_targets.insert(MarketRegime::CrossAssetSync);
+            }
+            "vol_squeeze" => {
+                live_targets.insert(MarketRegime::CalmLowVol);
+            }
+            "chop_whipsaw" => {
+                live_targets.insert(MarketRegime::OpeningMicrostructure);
+                live_targets.insert(MarketRegime::UnderdogValue);
+            }
+            "divergence" => {
+                live_targets.insert(MarketRegime::CrossAssetSync);
+            }
+            "thin_book_stress" => {
+                live_targets.insert(MarketRegime::PanicExtremeVol);
+                live_targets.insert(MarketRegime::ElevatedVolatility);
+            }
+            _ => {}
+        }
+    }
+
+    let has_portfolio = !genealogy.champions.is_empty() || use_live_active;
+    let mut gaps = Vec::new();
+    for regime in MarketRegime::ALL {
+        let cov = coverage.get(&regime).copied().unwrap_or(0);
+        let live_under = live_targets.contains(&regime) && cov < 2;
+        let structural_zero = has_portfolio && cov == 0;
+        if live_under || structural_zero {
+            gaps.push(regime);
+        }
+    }
+    gaps
 }
 
 /// Synchronize live Strategy Graveyard retirements into the miner's genealogy ledger:
@@ -165,11 +258,31 @@ pub fn build_evolutionary_pool(
     mutations_per_champion: usize,
     rng: &mut DeterministicRng,
 ) -> Vec<StrategyGenome> {
+    build_evolutionary_pool_with_regime_gaps(
+        genealogy,
+        live_active,
+        &HashSet::new(),
+        mutations_per_champion,
+        rng,
+    )
+}
+
+/// Build the evolutionary candidate pool with live regime-gap targeting:
+/// in addition to live-active champion prioritization and graveyard exclusion,
+/// spawns up to 2 exploratory seed mutants per regime in `regime_gaps`.
+pub fn build_evolutionary_pool_with_regime_gaps(
+    genealogy: &GenealogyLedger,
+    live_active: &HashSet<String>,
+    regime_gaps: &HashSet<MarketRegime>,
+    mutations_per_champion: usize,
+    rng: &mut DeterministicRng,
+) -> Vec<StrategyGenome> {
     let retired_set: HashSet<&str> = genealogy.retired.iter().map(String::as_str).collect();
-    let mut pool: Vec<StrategyGenome> = seed_genomes()
+    let base_seeds: Vec<StrategyGenome> = seed_genomes()
         .into_iter()
         .filter(|g| !retired_set.contains(g.id.as_str()))
         .collect();
+    let mut pool: Vec<StrategyGenome> = base_seeds.clone();
     let mut seen_ids: HashSet<String> = pool.iter().map(|g| g.id.clone()).collect();
 
     let mut champs: Vec<(&String, &ChampionRecord)> = genealogy
@@ -200,13 +313,28 @@ pub fn build_evolutionary_pool(
         }
     }
     if genealogy.champions.is_empty() {
-        let base_seeds = pool.clone();
         for regime in MarketRegime::ALL {
             if let Some(parent) = base_seeds.iter().find(|g| g.regime == regime) {
                 let child = mutate_genome(parent, 1, rng);
                 if !retired_set.contains(child.id.as_str()) && seen_ids.insert(child.id.clone()) {
                     pool.push(child);
                 }
+            }
+        }
+    }
+    for regime in MarketRegime::ALL {
+        if !regime_gaps.contains(&regime) {
+            continue;
+        }
+        for (idx, parent) in base_seeds
+            .iter()
+            .filter(|g| g.regime == regime)
+            .take(2)
+            .enumerate()
+        {
+            let child = mutate_genome(parent, 100 + idx, rng);
+            if !retired_set.contains(child.id.as_str()) && seen_ids.insert(child.id.clone()) {
+                pool.push(child);
             }
         }
     }
@@ -229,6 +357,9 @@ pub struct MiningCycleReport {
     /// Graveyard strategies evicted from the champion gene pool / disk this cycle.
     #[serde(default)]
     pub graveyard_evicted: Vec<String>,
+    /// Under-covered or live-stressed market regimes prioritized this cycle.
+    #[serde(default)]
+    pub targeted_regime_gaps: Vec<MarketRegime>,
     pub genomes_evaluated: usize,
     /// Cumulative strategy hypotheses evaluated across all cycles (multiple-testing `M`).
     #[serde(default)]
@@ -484,6 +615,8 @@ pub async fn run_mining_cycle(cfg: &MiningConfig) -> Result<MiningCycleReport> {
     let graveyard_evicted =
         sync_lifecycle_graveyard(&mut genealogy, &lifecycle_feedback, &cfg.lua_strategy_dir);
     let live_active_set: HashSet<String> = lifecycle_feedback.active.iter().cloned().collect();
+    let targeted_regime_gaps = compute_regime_gaps(&genealogy, &lifecycle_feedback);
+    let regime_gap_set: HashSet<MarketRegime> = targeted_regime_gaps.iter().copied().collect();
 
     // 2. Corpus ingestion & rolling-forward chronological Train/OOS fold split
     let corpus_path = resolve_corpus_path(cfg)?;
@@ -508,22 +641,23 @@ pub async fn run_mining_cycle(cfg: &MiningConfig) -> Result<MiningCycleReport> {
     };
     let parsed = parse_corpus(screen_corpus, cfg.round_sec)?;
 
-    // 3. Evolutionary candidate pool: non-retired seeds + live-prioritized mutated champions
+    // 3. Evolutionary candidate pool: non-retired seeds + live-prioritized champions + gap mutants
     let mut rng = DeterministicRng::new((now_ms as u64) ^ (cycle_seq * 0x9E37_79B9));
-    let pool = build_evolutionary_pool(
+    let pool = build_evolutionary_pool_with_regime_gaps(
         &genealogy,
         &live_active_set,
+        &regime_gap_set,
         cfg.mutations_per_champion,
         &mut rng,
     );
 
-    // 4. Fast empirical pre-screening
+    // 4. Fast empirical pre-screening with live regime-gap priority
     let genomes_evaluated = pool.len();
     genealogy.cumulative_trials = genealogy
         .cumulative_trials
         .saturating_add(genomes_evaluated);
     let cumulative_trials = genealogy.cumulative_trials;
-    let screened = select_diverse_candidates_with_friction(
+    let screened = select_diverse_candidates_with_regime_gaps(
         &pool,
         &parsed,
         cfg.gate.min_trades.min(2),
@@ -531,6 +665,7 @@ pub async fn run_mining_cycle(cfg: &MiningConfig) -> Result<MiningCycleReport> {
         cfg.max_per_regime,
         cfg.max_candidates,
         &execution_friction,
+        &regime_gap_set,
     );
     let pre_screened: Vec<ScreenMetrics> = screened.iter().map(|(_, m)| m.clone()).collect();
 
@@ -641,6 +776,7 @@ pub async fn run_mining_cycle(cfg: &MiningConfig) -> Result<MiningCycleReport> {
         execution_friction: execution_friction.is_active().then_some(execution_friction),
         lifecycle_feedback: (!lifecycle_feedback.is_empty()).then_some(lifecycle_feedback),
         graveyard_evicted,
+        targeted_regime_gaps,
         genomes_evaluated,
         cumulative_trials,
         oos_fold_rounds,
@@ -719,7 +855,9 @@ mod tests {
         let raw = serde_json::json!({
             "lifecycleActive": [" mined_alpha ", "mined_alpha", ""],
             "lifecycleProbation": ["mined_beta", "mined_gamma"],
-            "lifecycleRetired": ["mined_dead_b", "mined_dead_a", "mined_dead_b"]
+            "lifecycleRetired": ["mined_dead_b", "mined_dead_a", "mined_dead_b"],
+            "marketRegime": " Elevated ",
+            "marketPattern": "Thin_Book_Stress"
         });
         let fb = LiveLifecycleFeedback::from_quant_telemetry_json(&raw);
         assert!(!fb.is_empty());
@@ -732,6 +870,8 @@ mod tests {
             fb.retired,
             vec!["mined_dead_a".to_string(), "mined_dead_b".to_string()]
         );
+        assert_eq!(fb.market_regime.as_deref(), Some("elevated"));
+        assert_eq!(fb.market_pattern.as_deref(), Some("thin_book_stress"));
         assert!(
             LiveLifecycleFeedback::from_quant_telemetry_json(&serde_json::json!({})).is_empty()
         );
@@ -770,6 +910,7 @@ mod tests {
                 "mined_dead_strat".to_string(),
                 "consensus_favorite".to_string(),
             ],
+            ..Default::default()
         };
         let evicted = sync_lifecycle_graveyard(&mut genealogy, &fb, &lua_dir);
 
@@ -858,6 +999,64 @@ mod tests {
         assert_eq!(
             probation_children, 2,
             "probation-only champion should receive base mutations_per_champion slots"
+        );
+    }
+
+    #[test]
+    fn regime_gap_targeting_detects_live_stress_and_spawns_exploratory_mutants() {
+        let seeds = seed_genomes();
+        let calm_seed = seeds
+            .iter()
+            .find(|g| g.regime == MarketRegime::CalmLowVol)
+            .unwrap()
+            .clone();
+        let mut calm_champ = calm_seed.clone();
+        calm_champ.id = "mined_calm_active".to_string();
+
+        let mut genealogy = GenealogyLedger::default();
+        genealogy
+            .champions
+            .insert(calm_champ.id.clone(), sample_champion(calm_champ, 0.30));
+
+        let fb = LiveLifecycleFeedback {
+            active: vec!["mined_calm_active".to_string()],
+            market_regime: Some("panic".to_string()),
+            market_pattern: Some("thin_book_stress".to_string()),
+            ..Default::default()
+        };
+        let gaps = compute_regime_gaps(&genealogy, &fb);
+        assert!(gaps.contains(&MarketRegime::PanicExtremeVol));
+        assert!(gaps.contains(&MarketRegime::ElevatedVolatility));
+        assert!(
+            !gaps.contains(&MarketRegime::CalmLowVol),
+            "CalmLowVol already has a live active champion and is not live-stressed"
+        );
+
+        let mut gap_set = HashSet::new();
+        gap_set.insert(MarketRegime::PanicExtremeVol);
+        let mut rng_base = DeterministicRng::new(77);
+        let mut rng_gap = DeterministicRng::new(77);
+        let live_active: HashSet<String> = fb.active.iter().cloned().collect();
+        let pool_base = build_evolutionary_pool(&genealogy, &live_active, 1, &mut rng_base);
+        let pool_gap = build_evolutionary_pool_with_regime_gaps(
+            &genealogy,
+            &live_active,
+            &gap_set,
+            1,
+            &mut rng_gap,
+        );
+        let panic_base = pool_base
+            .iter()
+            .filter(|g| g.regime == MarketRegime::PanicExtremeVol)
+            .count();
+        let panic_gap = pool_gap
+            .iter()
+            .filter(|g| g.regime == MarketRegime::PanicExtremeVol)
+            .count();
+        assert_eq!(
+            panic_gap,
+            panic_base + 2,
+            "gap targeting should add 2 exploratory mutants for PanicExtremeVol"
         );
     }
 }

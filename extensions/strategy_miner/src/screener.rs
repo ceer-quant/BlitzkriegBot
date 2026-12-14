@@ -497,6 +497,36 @@ pub fn select_diverse_candidates_with_friction(
     max_total: usize,
     friction: &ExecutionFrictionCalibration,
 ) -> Vec<(StrategyGenome, ScreenMetrics)> {
+    select_diverse_candidates_with_regime_gaps(
+        genomes,
+        corpus,
+        min_trades,
+        min_ev,
+        max_per_regime,
+        max_total,
+        friction,
+        &HashSet::new(),
+    )
+}
+
+/// Select a regime-diverse top-N subset of `+EV` screened genomes with live
+/// regime-gap priority:
+/// - Pass 1 reserves up to 1 top `+EV` candidate for each regime in
+///   `priority_regimes` so uncovered or live-stressed regimes are never
+///   crowded out of `max_total` by high-frequency calm-market strategies.
+/// - Pass 2 fills remaining slots by descending net PnL, granting priority
+///   regimes `max_per_regime + 1` cap and other regimes `max_per_regime`.
+#[allow(clippy::too_many_arguments)]
+pub fn select_diverse_candidates_with_regime_gaps(
+    genomes: &[StrategyGenome],
+    corpus: &ParsedCorpus,
+    min_trades: usize,
+    min_ev: f64,
+    max_per_regime: usize,
+    max_total: usize,
+    friction: &ExecutionFrictionCalibration,
+    priority_regimes: &HashSet<MarketRegime>,
+) -> Vec<(StrategyGenome, ScreenMetrics)> {
     let mut scored: Vec<(StrategyGenome, ScreenMetrics)> = genomes
         .iter()
         .map(|g| {
@@ -518,12 +548,39 @@ pub fn select_diverse_candidates_with_friction(
 
     let mut per_regime: BTreeMap<MarketRegime, usize> = BTreeMap::new();
     let mut picked = Vec::new();
-    for item in scored {
+    let mut used = vec![false; scored.len()];
+
+    if !priority_regimes.is_empty() && max_per_regime > 0 {
+        for (idx, item) in scored.iter().enumerate() {
+            if picked.len() >= max_total {
+                break;
+            }
+            if !priority_regimes.contains(&item.0.regime) {
+                continue;
+            }
+            let count = per_regime.entry(item.0.regime).or_insert(0);
+            if *count == 0 {
+                *count += 1;
+                used[idx] = true;
+                picked.push(item.clone());
+            }
+        }
+    }
+
+    for (idx, item) in scored.into_iter().enumerate() {
         if picked.len() >= max_total {
             break;
         }
+        if used[idx] {
+            continue;
+        }
+        let cap = if priority_regimes.contains(&item.0.regime) {
+            max_per_regime.saturating_add(1)
+        } else {
+            max_per_regime
+        };
         let count = per_regime.entry(item.0.regime).or_insert(0);
-        if *count < max_per_regime {
+        if *count < cap {
             *count += 1;
             picked.push(item);
         }
@@ -690,5 +747,91 @@ mod tests {
         // 3 trades * 10 shares * 0.05 taker slippage = $1.50 reduction
         assert!((t_raw.net_pnl_usd - t_cal.net_pnl_usd - 1.50).abs() < 1e-9);
         assert!((t_cal.applied_friction_per_share - 0.05).abs() < 1e-9);
+    }
+
+    #[test]
+    fn regime_gap_priority_reserves_slot_for_uncovered_regime_under_tight_budget() {
+        use crate::genome::PriceTimeWindow;
+
+        let win = PriceTimeWindow {
+            min_px: 0.40,
+            max_px: 0.80,
+            min_time_left: 10,
+            max_time_left: 290,
+            max_spread: 0.10,
+        };
+        let calm_a = StrategyGenome::base("calm_a", "Calm A", MarketRegime::CalmLowVol, win);
+        let calm_b = StrategyGenome::base("calm_b", "Calm B", MarketRegime::CalmLowVol, win);
+        let mut panic_g =
+            StrategyGenome::base("panic_gap", "Panic Gap", MarketRegime::PanicExtremeVol, win);
+        panic_g.min_vol60_bps = Some(25.0);
+
+        let mut outcomes = HashMap::new();
+        outcomes.insert("tok_win".to_string(), 1.0);
+        let mk_snap = |cid: &str, vol60: f64| MicroSnapshot {
+            slot: 1_000,
+            token_id: "tok_win".to_string(),
+            condition_id: cid.to_string(),
+            asset: "BTC".to_string(),
+            is_up: true,
+            time_left_sec: 120.0,
+            best_bid: 0.50,
+            best_ask: 0.51,
+            mid: 0.505,
+            obi: 0.1,
+            vol60_bps: vol60,
+            sr5_bps: 0.0,
+            sr15_bps: 0.0,
+            sr30_bps: 0.0,
+            s_open_bps: 0.0,
+            drop25: 0.0,
+            range25: 0.02,
+            avg25: 0.50,
+            btc_sr15_bps: 0.0,
+            eth_sr15_bps: 0.0,
+            sol_sr15_bps: 0.0,
+            btc_open_bps: 0.0,
+            aligned_fav_cnt: 0,
+        };
+        // 3 calm rounds + 1 panic round: calm_a and calm_b have 4x higher net PnL than panic_gap.
+        let corpus = ParsedCorpus {
+            snapshots: vec![
+                mk_snap("c1", 10.0),
+                mk_snap("c2", 10.0),
+                mk_snap("c3", 10.0),
+                mk_snap("c4", 30.0),
+            ],
+            outcomes,
+            profile: CorpusProfile {
+                corpus_path: "synthetic".to_string(),
+                total_events: 4,
+                rounds: 4,
+                tokens: 1,
+                settled_tokens: 1,
+                snapshots: 4,
+                regime_ticks: BTreeMap::new(),
+            },
+        };
+
+        let genomes = vec![calm_a, calm_b, panic_g];
+        let cal = ExecutionFrictionCalibration::default();
+        // Without priority, tight max_total=2 picks calm_a and calm_b (max_per_regime=2).
+        let baseline =
+            select_diverse_candidates_with_friction(&genomes, &corpus, 1, 0.0, 2, 2, &cal);
+        assert_eq!(baseline.len(), 2);
+        assert!(
+            baseline
+                .iter()
+                .all(|(g, _)| g.regime == MarketRegime::CalmLowVol)
+        );
+
+        // With PanicExtremeVol in priority_regimes, panic_gap is guaranteed a slot.
+        let mut priority = HashSet::new();
+        priority.insert(MarketRegime::PanicExtremeVol);
+        let targeted = select_diverse_candidates_with_regime_gaps(
+            &genomes, &corpus, 1, 0.0, 2, 2, &cal, &priority,
+        );
+        assert_eq!(targeted.len(), 2);
+        assert!(targeted.iter().any(|(g, _)| g.id == "panic_gap"));
     }
 }
