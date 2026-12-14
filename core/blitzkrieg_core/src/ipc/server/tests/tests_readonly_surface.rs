@@ -597,6 +597,8 @@ async fn quant_telemetry_exposes_lifecycle_active_probation_and_retired_over_ipc
     );
     c.lifecycle_registry
         .evaluate_and_apply("mined_retired_strat", &[], 1_700_000_000_000);
+    c.strategy_corr_pairs
+        .insert(("alpha_a".to_string(), "alpha_b".to_string()), 0.88);
 
     let core = Arc::new(AsyncMutex::new(c));
     let registry = crate::market::registry::MarketPluginRegistry::new();
@@ -641,4 +643,15 @@ async fn quant_telemetry_exposes_lifecycle_active_probation_and_retired_over_ipc
         Some("balanced"),
         "expected marketPattern in quant.telemetry: {reply}"
     );
+    assert_eq!(
+        reply["result"]["kernelKilled"].as_bool(),
+        Some(false),
+        "expected kernelKilled=false in quant.telemetry: {reply}"
+    );
+    let corr_pairs = reply["result"]["correlatedStrategyPairs"]
+        .as_array()
+        .expect("correlatedStrategyPairs array");
+    assert_eq!(corr_pairs.len(), 1);
+    assert_eq!(corr_pairs[0]["strategyA"].as_str(), Some("alpha_a"));
+    assert_eq!(corr_pairs[0]["strategyB"].as_str(), Some("alpha_b"));
 }

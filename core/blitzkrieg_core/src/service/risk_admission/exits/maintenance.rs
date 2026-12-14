@@ -1873,6 +1873,20 @@ impl Core {
             }
         }
         lifecycle_retired.sort();
+        let mut correlated_strategy_pairs: Vec<crate::shadow_daily_report::CorrelatedStrategyPair> =
+            self.strategy_corr_pairs
+                .iter()
+                .filter(|(_, r)| r.is_finite())
+                .map(
+                    |((a, b), r)| crate::shadow_daily_report::CorrelatedStrategyPair {
+                        strategy_a: a.clone(),
+                        strategy_b: b.clone(),
+                        pearson_r: *r,
+                    },
+                )
+                .collect();
+        correlated_strategy_pairs
+            .sort_by(|x, y| (&x.strategy_a, &x.strategy_b).cmp(&(&y.strategy_a, &y.strategy_b)));
         crate::shadow_daily_report::QuantTelemetrySnapshot {
             fair_value_brier_score: calib.brier_score,
             fair_value_samples: calib.total_samples,
@@ -1888,6 +1902,8 @@ impl Core {
             lifecycle_retired,
             market_regime: self.spot_panic_guard.level().as_str().to_string(),
             market_pattern: self.spot_panic_guard.market_pattern().as_str().to_string(),
+            kernel_killed: self.is_killed(),
+            correlated_strategy_pairs,
         }
     }
 }

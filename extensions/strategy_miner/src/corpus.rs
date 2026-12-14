@@ -22,6 +22,8 @@ pub struct MicroSnapshot {
     pub best_ask: f64,
     pub mid: f64,
     pub obi: f64,
+    pub obi_delta15: f64,
+    pub mom_div_bps: f64,
     pub sr5_bps: f64,
     pub sr15_bps: f64,
     pub sr30_bps: f64,
@@ -225,6 +227,7 @@ pub fn parse_corpus(corpus_path: &Path, round_sec: i64) -> Result<ParsedCorpus> 
     let mut last_bid: HashMap<String, f64> = HashMap::new();
     let mut spot_hist: HashMap<String, VecDeque<(i64, f64)>> = HashMap::new();
     let mut mid_hist: HashMap<String, VecDeque<(i64, f64)>> = HashMap::new();
+    let mut obi_hist: HashMap<String, VecDeque<(i64, f64)>> = HashMap::new();
     let mut last_snap_t: HashMap<String, i64> = HashMap::new();
     let mut cur_slot: Option<i64> = None;
     let mut cur_slot_end_ms: i64 = 0;
@@ -406,6 +409,22 @@ pub fn parse_corpus(corpus_path: &Path, round_sec: i64) -> Result<ParsedCorpus> 
                     } else {
                         0.0
                     };
+                    let oh = obi_hist.entry(tok.to_string()).or_default();
+                    let ref_obi15 = oh
+                        .iter()
+                        .rev()
+                        .find(|(ot, _)| t - *ot >= 15_000)
+                        .or_else(|| oh.front())
+                        .map(|(_, v)| *v)
+                        .unwrap_or(obi);
+                    let obi_delta15 = obi - ref_obi15;
+                    let mom_div_bps = sr5 - 0.5 * sr30;
+                    if oh.back().map(|(lt, _)| t - *lt >= 1000).unwrap_or(true) {
+                        oh.push_back((t, obi));
+                        while oh.len() > 1 && t - oh.front().unwrap().0 > 20_000 {
+                            oh.pop_front();
+                        }
+                    }
 
                     let mut hi25 = f64::NEG_INFINITY;
                     let mut lo25 = f64::INFINITY;
@@ -456,6 +475,8 @@ pub fn parse_corpus(corpus_path: &Path, round_sec: i64) -> Result<ParsedCorpus> 
                         best_ask: ba,
                         mid,
                         obi,
+                        obi_delta15,
+                        mom_div_bps,
                         sr5_bps: sr5,
                         sr15_bps: sr15,
                         sr30_bps: sr30,

@@ -76,12 +76,15 @@ pub struct MiningConfig {
     /// Optional conservative floor (price units/share) for 5s Maker adverse markout calibration.
     #[serde(default)]
     pub min_maker_adverse_cost_px: f64,
+    /// Optional live active strategy floor below which the daemon accelerates self-healing cycles.
+    #[serde(default)]
+    pub min_active_strategies: usize,
 }
 
-/// Live strategy lifecycle & market-regime snapshot pulled from `blitzkrieg-core`
-/// (`quant.telemetry`) to close the Strategy Graveyard, live-promotion, and
-/// regime-gap feedback loops into evolution.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// Live strategy lifecycle, market-regime, kernel-health & live-correlation snapshot
+/// pulled from `blitzkrieg-core` (`quant.telemetry`) to close the Strategy Graveyard,
+/// live-promotion, regime-gap, crowding-admission, and circuit-breaker feedback loops.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct LiveLifecycleFeedback {
     #[serde(default)]
     pub active: Vec<String>,
@@ -93,6 +96,10 @@ pub struct LiveLifecycleFeedback {
     pub market_regime: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub market_pattern: Option<String>,
+    #[serde(default)]
+    pub kernel_killed: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub correlated_pairs: Vec<(String, String, f64)>,
 }
 
 impl LiveLifecycleFeedback {
@@ -119,12 +126,33 @@ impl LiveLifecycleFeedback {
                 .filter(|s| !s.is_empty())
                 .map(str::to_ascii_lowercase)
         };
+        let mut correlated_pairs: Vec<(String, String, f64)> = v
+            .get("correlatedStrategyPairs")
+            .and_then(|x| x.as_array())
+            .into_iter()
+            .flatten()
+            .filter_map(|item| {
+                let a = item.get("strategyA")?.as_str()?.trim();
+                let b = item.get("strategyB")?.as_str()?.trim();
+                let r = item.get("pearsonR")?.as_f64()?;
+                if a.is_empty() || b.is_empty() || !r.is_finite() {
+                    return None;
+                }
+                Some((a.to_string(), b.to_string(), r))
+            })
+            .collect();
+        correlated_pairs.sort_by(|x, y| x.0.cmp(&y.0).then_with(|| x.1.cmp(&y.1)));
         Self {
             active: parse_list("lifecycleActive"),
             probation: parse_list("lifecycleProbation"),
             retired: parse_list("lifecycleRetired"),
             market_regime: parse_opt_str("marketRegime"),
             market_pattern: parse_opt_str("marketPattern"),
+            kernel_killed: v
+                .get("kernelKilled")
+                .and_then(|x| x.as_bool())
+                .unwrap_or(false),
+            correlated_pairs,
         }
     }
 
@@ -134,7 +162,89 @@ impl LiveLifecycleFeedback {
             && self.retired.is_empty()
             && self.market_regime.is_none()
             && self.market_pattern.is_none()
+            && !self.kernel_killed
+            && self.correlated_pairs.is_empty()
     }
+}
+
+/// Fail-closed kernel health & circuit-breaker gate:
+/// withholds IPC hot-reload / live registration whenever the kernel kill-switch
+/// is active or the live market regime classifier is in `"unsure"` degraded mode.
+pub fn kernel_registration_block_reason(feedback: &LiveLifecycleFeedback) -> Option<String> {
+    if feedback.kernel_killed {
+        return Some("kernel_kill_switch_active".to_string());
+    }
+    if feedback.market_regime.as_deref() == Some("unsure") {
+        return Some("kernel_market_regime_unsure".to_string());
+    }
+    None
+}
+
+/// Marginal orthogonality & live-portfolio crowding admission gate applied
+/// before IPC registration:
+/// - Defers a promoted candidate if it (or its evolutionary `parent_id`) has
+///   live realized Pearson correlation `r > 0.70` with an already-live Active strategy.
+/// - Defers a promoted candidate if its `MarketRegime` already meets or exceeds
+///   `max_active_per_regime` among live Active + Probation strategies.
+pub fn filter_live_portfolio_crowding(
+    promoted: &[String],
+    genome_by_name: &std::collections::HashMap<String, StrategyGenome>,
+    genealogy: &GenealogyLedger,
+    feedback: &LiveLifecycleFeedback,
+    max_active_per_regime: usize,
+) -> (Vec<String>, Vec<String>) {
+    const LIVE_CORR_CAP: f64 = 0.70;
+    let live_active: HashSet<&str> = feedback.active.iter().map(String::as_str).collect();
+    let live_occupied: HashSet<&str> = feedback
+        .active
+        .iter()
+        .chain(feedback.probation.iter())
+        .map(String::as_str)
+        .collect();
+
+    let mut regime_counts: std::collections::BTreeMap<MarketRegime, usize> = Default::default();
+    for live_id in &live_occupied {
+        if let Some(champ) = genealogy.champions.get(*live_id) {
+            *regime_counts.entry(champ.genome.regime).or_insert(0) += 1;
+        }
+    }
+
+    let is_collinear_with_live_active = |id: &str| -> bool {
+        feedback.correlated_pairs.iter().any(|(a, b, r)| {
+            *r > LIVE_CORR_CAP
+                && ((a == id && live_active.contains(b.as_str()) && b != id)
+                    || (b == id && live_active.contains(a.as_str()) && a != id))
+        })
+    };
+
+    let mut admitted = Vec::new();
+    let mut deferred = Vec::new();
+    for cand_id in promoted {
+        let parent_id = genome_by_name
+            .get(cand_id)
+            .and_then(|g| g.parent_id.as_deref());
+        let collinear = is_collinear_with_live_active(cand_id)
+            || parent_id.is_some_and(is_collinear_with_live_active);
+        if collinear {
+            deferred.push(cand_id.clone());
+            continue;
+        }
+        if max_active_per_regime > 0
+            && let Some(genome) = genome_by_name.get(cand_id)
+        {
+            let already_live = live_occupied.contains(cand_id.as_str());
+            let current_cnt = regime_counts.get(&genome.regime).copied().unwrap_or(0);
+            if !already_live && current_cnt >= max_active_per_regime {
+                deferred.push(cand_id.clone());
+                continue;
+            }
+            if !already_live {
+                *regime_counts.entry(genome.regime).or_insert(0) += 1;
+            }
+        }
+        admitted.push(cand_id.clone());
+    }
+    (admitted, deferred)
 }
 
 /// Identify under-covered and live-stressed `MarketRegime`s that the next
@@ -370,8 +480,43 @@ pub struct MiningCycleReport {
     pub pre_screened: Vec<ScreenMetrics>,
     pub stone_verified: Vec<StoneMetrics>,
     pub promoted_winners: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub deferred_crowded_winners: Vec<String>,
     pub pruned_candidates: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub registration_blocked_reason: Option<String>,
     pub ipc_registration: Option<RegistrationOutcome>,
+}
+
+/// Event-driven adaptive self-healing scheduler:
+/// accelerates the next mining cycle to `(base / 4).max(30).min(base)` when
+/// Strategy Graveyard evictions occurred, live active strategies dropped below
+/// `min_active_strategies`, or a targeted regime gap remains unfulfilled.
+/// Backs off to full `base_interval_sec` when kernel registration is blocked.
+pub fn next_loop_sleep_sec(
+    base_interval_sec: u64,
+    report: &MiningCycleReport,
+    min_active_strategies: usize,
+) -> u64 {
+    if base_interval_sec == 0 {
+        return 0;
+    }
+    if report.registration_blocked_reason.is_some() {
+        return base_interval_sec;
+    }
+    let evicted = !report.graveyard_evicted.is_empty();
+    let active_shortfall = min_active_strategies > 0
+        && report
+            .lifecycle_feedback
+            .as_ref()
+            .is_some_and(|fb| fb.active.len() < min_active_strategies);
+    let unfulfilled_gap =
+        !report.targeted_regime_gaps.is_empty() && report.promoted_winners.is_empty();
+    if evicted || active_shortfall || unfulfilled_gap {
+        (base_interval_sec / 4).max(30).min(base_interval_sec)
+    } else {
+        base_interval_sec
+    }
 }
 
 fn now_epoch_ms() -> i64 {
@@ -748,13 +893,21 @@ pub async fn run_mining_cycle(cfg: &MiningConfig) -> Result<MiningCycleReport> {
     genealogy.last_cycle_ts_ms = now_ms;
     save_genealogy(&genealogy_path, &genealogy)?;
 
-    // 7. Closed-loop IPC registration (hot-reload + Shadow Evolution + Smart Trading)
+    // 7. Live-portfolio crowding gate + fail-closed kernel circuit-breaker + IPC registration
+    let (admitted_winners, deferred_crowded_winners) = filter_live_portfolio_crowding(
+        &promoted_winners,
+        &genome_by_name,
+        &genealogy,
+        &lifecycle_feedback,
+        cfg.max_per_regime,
+    );
+    let registration_blocked_reason = kernel_registration_block_reason(&lifecycle_feedback);
     let ipc_registration = if let Some(sock) = &cfg.kernel_socket {
-        if !promoted_winners.is_empty() {
+        if registration_blocked_reason.is_none() && !admitted_winners.is_empty() {
             let mut client = KernelIpcClient::new(sock);
             client
                 .register_verified_strategies(
-                    &promoted_winners,
+                    &admitted_winners,
                     cfg.auto_enable_in_kernel,
                     cfg.enable_shadow_evolution,
                 )
@@ -782,8 +935,10 @@ pub async fn run_mining_cycle(cfg: &MiningConfig) -> Result<MiningCycleReport> {
         oos_fold_rounds,
         pre_screened,
         stone_verified,
-        promoted_winners,
+        promoted_winners: admitted_winners,
+        deferred_crowded_winners,
         pruned_candidates,
+        registration_blocked_reason,
         ipc_registration,
     };
     let report_path = cfg
@@ -797,32 +952,38 @@ pub async fn run_mining_cycle(cfg: &MiningConfig) -> Result<MiningCycleReport> {
     Ok(report)
 }
 
-/// Run the Strategy Mining Engine continuously on a timer (self-iterating daemon mode).
+/// Run the Strategy Mining Engine continuously on an adaptive self-healing timer.
 pub async fn run_mining_loop(cfg: &MiningConfig) -> Result<()> {
-    let interval = cfg.loop_interval_sec.unwrap_or(0);
+    let base_interval = cfg.loop_interval_sec.unwrap_or(0);
     loop {
-        match run_mining_cycle(cfg).await {
+        let next_sleep = match run_mining_cycle(cfg).await {
             Ok(rep) => {
+                let sleep_sec = next_loop_sleep_sec(base_interval, &rep, cfg.min_active_strategies);
                 tracing::info!(
                     cycle = rep.cycle_seq,
                     evaluated = rep.genomes_evaluated,
                     winners = rep.promoted_winners.len(),
+                    deferred_crowded = rep.deferred_crowded_winners.len(),
                     pruned = rep.pruned_candidates.len(),
+                    blocked = rep.registration_blocked_reason.as_deref().unwrap_or("none"),
+                    next_sleep_sec = sleep_sec,
                     "strategy mining cycle completed"
                 );
+                sleep_sec
             }
             Err(e) => {
                 tracing::error!(error = %e, "strategy mining cycle failed");
-                if interval == 0 {
+                if base_interval == 0 {
                     return Err(e);
                 }
+                base_interval
             }
-        }
-        if interval == 0 {
+        };
+        if base_interval == 0 {
             break;
         }
         tokio::select! {
-            _ = tokio::time::sleep(Duration::from_secs(interval)) => {}
+            _ = tokio::time::sleep(Duration::from_secs(next_sleep)) => {}
             _ = tokio::signal::ctrl_c() => {
                 tracing::info!("strategy miner received shutdown signal");
                 break;
@@ -1057,6 +1218,145 @@ mod tests {
             panic_gap,
             panic_base + 2,
             "gap targeting should add 2 exploratory mutants for PanicExtremeVol"
+        );
+    }
+
+    #[test]
+    fn kernel_health_gate_and_adaptive_self_healing_scheduler() {
+        let raw_killed = serde_json::json!({
+            "kernelKilled": true,
+            "marketRegime": "normal",
+            "correlatedStrategyPairs": [
+                { "strategyA": "mined_a", "strategyB": "mined_b", "pearsonR": 0.85 }
+            ]
+        });
+        let fb_killed = LiveLifecycleFeedback::from_quant_telemetry_json(&raw_killed);
+        assert!(fb_killed.kernel_killed);
+        assert_eq!(fb_killed.correlated_pairs.len(), 1);
+        assert_eq!(
+            kernel_registration_block_reason(&fb_killed).as_deref(),
+            Some("kernel_kill_switch_active")
+        );
+
+        let fb_unsure = LiveLifecycleFeedback {
+            market_regime: Some("unsure".to_string()),
+            ..Default::default()
+        };
+        assert_eq!(
+            kernel_registration_block_reason(&fb_unsure).as_deref(),
+            Some("kernel_market_regime_unsure")
+        );
+
+        let fb_healthy = LiveLifecycleFeedback {
+            active: vec!["mined_a".to_string()],
+            market_regime: Some("normal".to_string()),
+            ..Default::default()
+        };
+        assert!(kernel_registration_block_reason(&fb_healthy).is_none());
+
+        let base_report = MiningCycleReport {
+            cycle_seq: 1,
+            timestamp_ms: 0,
+            corpus_profile: CorpusProfile {
+                corpus_path: String::new(),
+                total_events: 0,
+                rounds: 0,
+                tokens: 0,
+                settled_tokens: 0,
+                snapshots: 0,
+                regime_ticks: Default::default(),
+            },
+            live_telemetry: None,
+            execution_friction: None,
+            lifecycle_feedback: Some(fb_healthy),
+            graveyard_evicted: Vec::new(),
+            targeted_regime_gaps: Vec::new(),
+            genomes_evaluated: 10,
+            cumulative_trials: 10,
+            oos_fold_rounds: None,
+            pre_screened: Vec::new(),
+            stone_verified: Vec::new(),
+            promoted_winners: vec!["mined_new".to_string()],
+            deferred_crowded_winners: Vec::new(),
+            pruned_candidates: Vec::new(),
+            registration_blocked_reason: None,
+            ipc_registration: None,
+        };
+        // Healthy cycle with sufficient active count keeps base cadence
+        assert_eq!(next_loop_sleep_sec(600, &base_report, 1), 600);
+        // Active count below floor triggers 4x self-healing acceleration
+        assert_eq!(next_loop_sleep_sec(600, &base_report, 3), 150);
+        // Graveyard eviction triggers acceleration even when min_active_strategies == 0
+        let mut evicted_report = base_report.clone();
+        evicted_report.graveyard_evicted = vec!["mined_dead".to_string()];
+        assert_eq!(next_loop_sleep_sec(600, &evicted_report, 0), 150);
+        // Blocked kernel registration backs off to full base interval
+        evicted_report.registration_blocked_reason = Some("kernel_kill_switch_active".to_string());
+        assert_eq!(next_loop_sleep_sec(600, &evicted_report, 3), 600);
+    }
+
+    #[test]
+    fn live_portfolio_crowding_gate_defers_collinear_and_regime_saturated_candidates() {
+        let seeds = seed_genomes();
+        let calm_seed = seeds
+            .iter()
+            .find(|g| g.regime == MarketRegime::CalmLowVol)
+            .unwrap()
+            .clone();
+        let panic_seed = seeds
+            .iter()
+            .find(|g| g.regime == MarketRegime::PanicExtremeVol)
+            .unwrap()
+            .clone();
+
+        let mut live_calm = calm_seed.clone();
+        live_calm.id = "mined_live_calm".to_string();
+        let mut cand_calm_cap = calm_seed.clone();
+        cand_calm_cap.id = "mined_cand_calm_cap".to_string();
+
+        let mut cand_collinear_child = panic_seed.clone();
+        cand_collinear_child.id = "mined_cand_collinear_child".to_string();
+        cand_collinear_child.parent_id = Some("mined_parent_corr".to_string());
+
+        let mut cand_orthogonal = panic_seed.clone();
+        cand_orthogonal.id = "mined_cand_orthogonal".to_string();
+
+        let mut genealogy = GenealogyLedger::default();
+        genealogy
+            .champions
+            .insert(live_calm.id.clone(), sample_champion(live_calm, 0.25));
+
+        let mut genome_by_name = std::collections::HashMap::new();
+        genome_by_name.insert(cand_calm_cap.id.clone(), cand_calm_cap.clone());
+        genome_by_name.insert(
+            cand_collinear_child.id.clone(),
+            cand_collinear_child.clone(),
+        );
+        genome_by_name.insert(cand_orthogonal.id.clone(), cand_orthogonal.clone());
+
+        let fb = LiveLifecycleFeedback {
+            active: vec!["mined_live_calm".to_string()],
+            correlated_pairs: vec![(
+                "mined_live_calm".to_string(),
+                "mined_parent_corr".to_string(),
+                0.82,
+            )],
+            ..Default::default()
+        };
+        let promoted = vec![
+            cand_calm_cap.id.clone(),
+            cand_collinear_child.id.clone(),
+            cand_orthogonal.id.clone(),
+        ];
+        let (admitted, deferred) =
+            filter_live_portfolio_crowding(&promoted, &genome_by_name, &genealogy, &fb, 1);
+        assert_eq!(admitted, vec!["mined_cand_orthogonal".to_string()]);
+        assert_eq!(
+            deferred,
+            vec![
+                "mined_cand_calm_cap".to_string(),
+                "mined_cand_collinear_child".to_string(),
+            ]
         );
     }
 }

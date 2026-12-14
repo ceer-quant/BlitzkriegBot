@@ -574,6 +574,8 @@ mod tests {
             best_ask: 0.51,
             mid: 0.505,
             obi: 0.1,
+            obi_delta15: 0.0,
+            mom_div_bps: 0.0,
             sr5_bps: 5.0,
             sr15_bps: 12.0,
             sr30_bps: 15.0,
@@ -633,6 +635,103 @@ mod tests {
             "step-down passive maker net PnL {} must exceed top-of-book maker {} when filled",
             p_res.net_pnl_usd,
             m_res.net_pnl_usd
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn orthogonal_microstructure_factors_screen_and_emit_lua_identically() {
+        use crate::corpus::{CorpusProfile, MicroSnapshot, ParsedCorpus};
+        use crate::genome::{PriceTimeWindow, StrategyGenome};
+        use crate::screener::screen_genome;
+        use std::collections::HashMap;
+
+        let seeds = seed_genomes();
+        assert!(seeds.iter().any(|g| g.id == "mined_l2_obi_surge_maker"));
+        assert!(seeds.iter().any(|g| g.id == "mined_l2_depth_sweep_taker"));
+        assert!(
+            seeds
+                .iter()
+                .any(|g| g.id == "mined_mom_div_inflection_maker")
+        );
+
+        let win = PriceTimeWindow {
+            min_px: 0.40,
+            max_px: 0.70,
+            min_time_left: 30,
+            max_time_left: 200,
+            max_spread: 0.04,
+        };
+        let mut g = StrategyGenome::base(
+            "mined_ortho_test",
+            "Ortho",
+            MarketRegime::MidRoundTrend,
+            win,
+        );
+        g.min_obi_delta15 = Some(0.18);
+        g.min_mom_div_bps = Some(4.5);
+
+        let dir = temp_dir("ortho_factors");
+        let pkg = emit_strategy_package(&g, &dir, "-- test decimal", None, 123).unwrap();
+        let lua = fs::read_to_string(pkg.dir.join("strategy.lua")).unwrap();
+        assert!(lua.contains("obi_delta15 >= 0.180"));
+        assert!(lua.contains("mom_div >= 4.50"));
+        assert!(lua.contains("local function obi_delta("));
+        assert!(lua.contains("local mom_div = sr5 - 0.5 * sr30"));
+
+        let mut outcomes = HashMap::new();
+        outcomes.insert("tok_pass".to_string(), 1.0);
+        outcomes.insert("tok_fail".to_string(), 1.0);
+        let base_snap = MicroSnapshot {
+            slot: 1,
+            time_left_sec: 100.0,
+            asset: "BTC".to_string(),
+            condition_id: "cond_pass".to_string(),
+            token_id: "tok_pass".to_string(),
+            is_up: true,
+            best_bid: 0.55,
+            best_ask: 0.57,
+            mid: 0.56,
+            obi: 0.30,
+            obi_delta15: 0.22,
+            mom_div_bps: 6.0,
+            sr5_bps: 10.0,
+            sr15_bps: 10.0,
+            sr30_bps: 8.0,
+            s_open_bps: 10.0,
+            vol60_bps: 20.0,
+            drop25: 0.0,
+            range25: 0.02,
+            avg25: 0.55,
+            btc_sr15_bps: 10.0,
+            eth_sr15_bps: 8.0,
+            sol_sr15_bps: 8.0,
+            btc_open_bps: 10.0,
+            aligned_fav_cnt: 2,
+        };
+        let mut fail_snap = base_snap.clone();
+        fail_snap.condition_id = "cond_fail".to_string();
+        fail_snap.token_id = "tok_fail".to_string();
+        fail_snap.obi_delta15 = 0.05; // below 0.18
+        fail_snap.mom_div_bps = 2.0; // below 4.5
+
+        let corpus = ParsedCorpus {
+            profile: CorpusProfile {
+                corpus_path: "test".to_string(),
+                total_events: 2,
+                rounds: 1,
+                tokens: 2,
+                settled_tokens: 2,
+                snapshots: 2,
+                regime_ticks: std::collections::BTreeMap::new(),
+            },
+            snapshots: vec![base_snap, fail_snap],
+            outcomes,
+        };
+        let res = screen_genome(&g, &corpus, 10.0);
+        assert_eq!(
+            res.trades, 1,
+            "only snapshot meeting both obi_delta15 and mom_div_bps should match"
         );
         let _ = fs::remove_dir_all(&dir);
     }
