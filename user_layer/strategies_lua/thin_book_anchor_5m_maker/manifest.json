@@ -3,11 +3,12 @@
   "version": "0.1.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "376cee944ee4e789c976fd53d38068a5c1df368a84b28fc5ad776644feaffa06",
+  "sha256": "2277fecf60bcc7053650da80c9f444b35690c488e1132c62f9e60e4535c3200a",
   "author": "BlitzkriegBot",
   "description": "Thin-Book Spot-Lag Dislocation 5m: during ThinBookStress when a leg sits in 0.25-0.60 with tight ask (<=3c) after a sharp 10s spot impulse (>= 4 bps) and positive 5s continuation (>= 2 bps).",
   "holds_to_settlement": true,
   "entry_maker": false,
+  "passive_reprice": true,
   "gate_exemptions": {
     "timing": true,
     "momentum": true,

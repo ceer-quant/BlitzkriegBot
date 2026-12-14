@@ -1016,6 +1016,8 @@ pub(super) fn build_lua_scope(
         .declare_atomic_batch(loaded.atomic_batch)
         .declare_trailing_exit(loaded.trailing_exit)
         .declare_entry_maker(loaded.entry_maker)
+        .declare_entry_maker_timeout_ms(loaded.entry_maker_timeout_ms)
+        .declare_passive_reprice(loaded.passive_reprice)
         // RFC-645 A-1: the arbiter package's statistics declaration follows
         // the name, exactly as the default-scope load path stamps it.
         .declare_pair_book_stats(name == ARB_STRATEGY);

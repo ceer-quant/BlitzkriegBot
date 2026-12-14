@@ -3,11 +3,12 @@
   "version": "0.1.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "6fbda405b5fd79629d350a6c1a8b61b0c5c07476631390f7d0f31dd423573486",
+  "sha256": "36c9c9b64fc06ae8d28d1d77318ebc738496764e20f16162f7a71eecec4b1c15",
   "author": "BlitzkriegBot",
   "description": "Vol-Squeeze False-Poke Fade 5m: inside a quiet 45s spot coil (<= 10 bps), crosses tight ask on oversold 0.24-0.50 legs that dipped >= 7c when 5s spot ticks back (>= +1.5 bps).",
   "holds_to_settlement": true,
   "entry_maker": false,
+  "passive_reprice": true,
   "gate_exemptions": {
     "timing": true,
     "momentum": true,

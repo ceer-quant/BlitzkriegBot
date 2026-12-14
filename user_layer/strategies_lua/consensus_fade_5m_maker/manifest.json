@@ -3,11 +3,12 @@
   "version": "0.1.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "971a6049b217e73d5cd65a60846a1c30a2610993cacdcc6a25df9e2e9a48575b",
+  "sha256": "26e9fbd447972df3a4f1ba6ec1cacb6242bc603898de7ca7c496557120c181f5",
   "author": "BlitzkriegBot",
   "description": "Cross-Asset Basket Overextension Fade 5m: crosses tight ask in 0.20-0.48 during 45-220s left when >= 3 of 4 major coins extended >= 6 bps over 30s and 5s spot inflects back (>= +2 bps).",
   "holds_to_settlement": true,
   "entry_maker": false,
+  "passive_reprice": true,
   "gate_exemptions": {
     "timing": true,
     "momentum": true,

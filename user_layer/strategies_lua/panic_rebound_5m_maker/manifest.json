@@ -3,11 +3,12 @@
   "version": "0.1.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "35530e07087892e817f1e141c113bb4ee6f0c772e2bdce247a1325d44e1c734a",
+  "sha256": "0ddbfa3a8a1ed2493a2fb6c1953d69e45c79d99cbf389076c0cecd4724673b4a",
   "author": "BlitzkriegBot",
   "description": "Panic-Regime Overshoot Rebound 5m: crosses tight ask in 0.18-0.48 during 35-230s left when 180s vol >= 22 bps, token flushed >= 12c from round peak, and 5s spot rebounds >= +3 bps.",
   "holds_to_settlement": true,
   "entry_maker": false,
+  "passive_reprice": true,
   "gate_exemptions": {
     "timing": true,
     "momentum": true,

@@ -401,7 +401,7 @@ function bk_evaluate()
                                     traded_cond[cid] = true
                                     out.entries[#out.entries + 1] = {
                                         token = tok,
-                                        price = fmt_px(ba),
+                                        price = fmt_px(((ba - bb) >= 0.0199) and (ba - 0.01) or bb),
                                         reason = "mid-snapback-5m-maker"
                                     }
                                 end

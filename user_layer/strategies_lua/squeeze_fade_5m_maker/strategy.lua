@@ -442,7 +442,7 @@ function bk_evaluate()
                                     if drop30 >= min_drop and (r5 * dir_sign) >= min_r5 and (r15 * dir_sign) >= min_r15 then
                                         local score = drop30 * 100.0 - rng45
                                         if best == nil or score > best.score then
-                                            best = { token = leg.tok, price = fmt_px(ba), score = score }
+                                            best = { token = leg.tok, price = fmt_px(((ba - bb) >= 0.0199) and (ba - 0.01) or bb), score = score }
                                         end
                                     end
                                 end
