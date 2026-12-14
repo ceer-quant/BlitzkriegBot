@@ -169,9 +169,9 @@ end
 -- END common/decimal.lua
 
 -- THESIS DEATH DECLARATION
---   entry thesis : discounted thin-ask leg defended by bid wall (OBI >= 0.30) with >= 2.5 bps 5s rebound
---   death cond 1 : bid support breaks on spot selloff (10s spot <= -8 bps and 5s spot <= -5 bps)
---   enforcement  : exits when rebound thesis fails with >= 30s remaining; final 30s rides to settlement
+--   entry thesis : passive Maker bid on discounted thin-ask leg defended by bid wall (OBI >= 0.40, depth >= 200) with >= 6 bps 5s rebound and 15s spot stabilization (>= -2 bps)
+--   death cond 1 : bid support breaks on spot selloff (10s spot <= -6 bps and 5s spot <= -3.5 bps)
+--   enforcement  : takes profit at +10c via out.exits; cuts via thesis_death when rebound fails with >= 30s remaining
 
 local slot_seen = nil
 local traded_cond = {}
@@ -319,17 +319,40 @@ function bk_evaluate()
     if now_ms <= 0 then return out end
 
     local params = bk.params() or {}
-    local min_px = num_param(params, "min_px", 0.34)
-    local max_px = num_param(params, "max_px", 0.52)
+    local min_px = num_param(params, "min_px", 0.38)
+    local max_px = num_param(params, "max_px", 0.56)
     local min_tl = int_param_num(params, "min_time_left", 55)
     local max_tl = int_param_num(params, "max_time_left", 240)
-    local min_bid = num_param(params, "min_bid_depth", 120.0)
-    local max_ask = num_param(params, "max_ask_depth", 160.0)
-    local min_obi = num_param(params, "min_obi", 0.30)
-    local min_reb = num_param(params, "min_rebound_5s_bps", 2.5)
+    local min_bid = num_param(params, "min_bid_depth", 200.0)
+    local max_ask = num_param(params, "max_ask_depth", 140.0)
+    local min_obi = num_param(params, "min_obi", 0.40)
+    local min_reb = num_param(params, "min_rebound_5s_bps", 6.0)
+    local min_r15 = num_param(params, "min_r15_bps", -2.0)
+    local tp_cents = num_param(params, "take_profit_cents", 0.10)
     local max_spread = num_param(params, "max_spread", 0.02)
     local assets_csv = str_param(params, "assets", "BTC,ETH,SOL,XRP")
     local direction = str_param(params, "direction", "BOTH")
+
+    -- Harvest rebound profit on open positions before volatility mean-reverts back down.
+    local hs = bk.holdings()
+    if hs ~= nil and round.time_left_sec >= 25 then
+        for _, h in ipairs(hs) do
+            local ep = tonumber(h.entry_price)
+            if ep ~= nil and ep > 0 and type(h.token_id) == "string" then
+                local b = bk.book(h.token_id)
+                if b ~= nil and b.fresh == true then
+                    local bb = tonumber(b.best_bid)
+                    if bb ~= nil and bb >= (ep + tp_cents) then
+                        out.exits[#out.exits + 1] = {
+                            token = h.token_id,
+                            reason = "take_profit_rebound",
+                            use_maker = false,
+                        }
+                    end
+                end
+            end
+        end
+    end
 
     local markets = bk.markets()
     if markets == nil then return out end
@@ -348,9 +371,11 @@ function bk_evaluate()
                 or round.time_left_sec
             if m_tl >= min_tl and m_tl <= max_tl then
                 local r5 = get_spot_ret_bps(asset, 5000, now_ms)
-                if r5 ~= nil and math.abs(r5) >= min_reb then
+                local r15 = get_spot_ret_bps(asset, 15000, now_ms)
+                if r5 ~= nil and r15 ~= nil and math.abs(r5) >= min_reb then
                     local is_up = r5 > 0
-                    if dir_allowed(is_up, direction) then
+                    local dir_sign = is_up and 1.0 or -1.0
+                    if dir_allowed(is_up, direction) and (r15 * dir_sign) >= min_r15 then
                         local tok = is_up and market.up_token or market.down_token
                         if tok ~= nil then
                             local b = bk.book(tok)
@@ -361,16 +386,17 @@ function bk_evaluate()
                                     local spread = ba - bb
                                     local obi, bd, ad = book_metrics(b)
                                     if spread <= max_spread
-                                        and ba >= min_px
-                                        and ba <= max_px
+                                        and bb >= min_px
+                                        and bb <= max_px
                                         and bd >= min_bid
                                         and ad <= max_ask
                                         and obi >= min_obi
                                     then
                                         traded_cond[cid] = true
+                                        -- True passive Maker quote at best_bid (< best_ask, 0% entry fee).
                                         out.entries[#out.entries + 1] = {
                                             token = tok,
-                                            price = fmt_px(ba),
+                                            price = fmt_px(bb),
                                             reason = "thin-bid-rebound-5m-maker",
                                         }
                                     end
@@ -413,5 +439,5 @@ function bk_thesis_death(h)
     local r5 = get_spot_ret_bps(asset, 5000, now_ms)
     if r10 == nil or r5 == nil then return false end
 
-    return (r10 * dir_sign) <= -8.0 and (r5 * dir_sign) <= -5.0
+    return (r10 * dir_sign) <= -6.0 and (r5 * dir_sign) <= -3.5
 end

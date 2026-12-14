@@ -1,13 +1,13 @@
 {
   "name": "thin_bid_rebound_5m_maker",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "fe8333a0f16681eb55ed78607b8d1526a38667915c788cdbd451d339b8420e57",
+  "sha256": "d3e8e86a59f0eab7b93503a3d5b3164cbee6a90eb502de9c5c6001654dbf8155",
   "author": "BlitzkriegBot",
-  "description": "ThinBookStress Bid-Wall Discount Rebound 5m: enters over-discounted 0.34-0.52 leg when ask depth is thin (<= 160), bid wall holds (>= 120 shares, OBI >= 0.30), and 5s spot rebounds >= 2.5 bps.",
-  "holds_to_settlement": true,
-  "entry_maker": false,
+  "description": "ThinBookStress Bid-Wall Discount Rebound 5m (Maker): posts passive 0%-fee bid at best_bid on 0.38-0.56 legs when ask depth is thin (<= 140), bid wall holds (>= 200, OBI >= 0.40), 5s spot rebounds >= 6 bps with 15s stabilization (>= -2 bps), and takes profit at +10c.",
+  "holds_to_settlement": false,
+  "entry_maker": true,
   "gate_exemptions": {
     "timing": true,
     "momentum": true,
@@ -24,15 +24,15 @@
     },
     "min_px": {
       "type": "decimal",
-      "default": "0.34",
-      "min": "0.20",
-      "max": "0.45"
+      "default": "0.38",
+      "min": "0.25",
+      "max": "0.48"
     },
     "max_px": {
       "type": "decimal",
-      "default": "0.52",
-      "min": "0.42",
-      "max": "0.60"
+      "default": "0.56",
+      "min": "0.44",
+      "max": "0.65"
     },
     "min_time_left": {
       "type": "int",
@@ -48,27 +48,39 @@
     },
     "min_bid_depth": {
       "type": "decimal",
-      "default": "120.0",
-      "min": "40.0",
-      "max": "500.0"
+      "default": "200.0",
+      "min": "60.0",
+      "max": "600.0"
     },
     "max_ask_depth": {
       "type": "decimal",
-      "default": "160.0",
+      "default": "140.0",
       "min": "30.0",
       "max": "400.0"
     },
     "min_obi": {
       "type": "decimal",
-      "default": "0.30",
-      "min": "0.10",
-      "max": "0.80"
+      "default": "0.40",
+      "min": "0.15",
+      "max": "0.85"
     },
     "min_rebound_5s_bps": {
       "type": "decimal",
-      "default": "2.5",
-      "min": "1.0",
+      "default": "6.0",
+      "min": "2.0",
+      "max": "15.0"
+    },
+    "min_r15_bps": {
+      "type": "decimal",
+      "default": "-2.0",
+      "min": "-10.0",
       "max": "10.0"
+    },
+    "take_profit_cents": {
+      "type": "decimal",
+      "default": "0.10",
+      "min": "0.04",
+      "max": "0.25"
     },
     "max_spread": {
       "type": "decimal",

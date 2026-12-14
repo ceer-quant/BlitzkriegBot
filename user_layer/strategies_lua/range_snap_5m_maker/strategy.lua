@@ -169,9 +169,9 @@ end
 -- END common/decimal.lua
 
 -- THESIS DEATH DECLARATION
---   entry thesis : range-bound chop near round open with >= 3 bps 10s snapback into discounted 0.32-0.46 leg
---   death cond 1 : range breaks out decisively against held leg (>= 12 bps vs round open and 10s spot <= -5 bps)
---   enforcement  : exits when range breaks into a trend with >= 30s remaining; final 30s rides to 0%-fee settlement
+--   entry thesis : passive Maker bid on range-bound chop near round open with >= 7 bps 10s snapback, >= 2.5 bps 5s follow-through, and supportive OBI (>= 0.10)
+--   death cond 1 : range breaks out against held leg (>= 8 bps vs round open and 10s spot <= -4 bps)
+--   enforcement  : takes profit at +10c via out.exits; cuts via thesis_death when range breaks with >= 30s remaining
 
 local slot_seen = nil
 local traded_cond = {}
@@ -361,17 +361,40 @@ function bk_evaluate()
     if now_ms <= 0 then return out end
 
     local params = bk.params() or {}
-    local min_px = num_param(params, "min_px", 0.32)
-    local max_px = num_param(params, "max_px", 0.46)
+    local min_px = num_param(params, "min_px", 0.36)
+    local max_px = num_param(params, "max_px", 0.52)
     local min_tl = int_param_num(params, "min_time_left", 60)
     local max_tl = int_param_num(params, "max_time_left", 220)
-    local max_open_disp = num_param(params, "max_open_disp_bps", 10.0)
-    local max_range30 = num_param(params, "max_range_30s_bps", 18.0)
-    local min_snap10 = num_param(params, "min_snap_10s_bps", 3.0)
-    local min_obi = num_param(params, "min_obi", -0.15)
+    local max_open_disp = num_param(params, "max_open_disp_bps", 6.0)
+    local max_range30 = num_param(params, "max_range_30s_bps", 16.0)
+    local min_snap10 = num_param(params, "min_snap_10s_bps", 7.0)
+    local min_r5 = num_param(params, "min_r5_bps", 2.5)
+    local min_obi = num_param(params, "min_obi", 0.10)
+    local tp_cents = num_param(params, "take_profit_cents", 0.10)
     local max_spread = num_param(params, "max_spread", 0.02)
     local assets_csv = str_param(params, "assets", "BTC,ETH,SOL,XRP")
     local direction = str_param(params, "direction", "BOTH")
+
+    -- Harvest range snapback profit on open positions before chop reverses.
+    local hs = bk.holdings()
+    if hs ~= nil and round.time_left_sec >= 25 then
+        for _, h in ipairs(hs) do
+            local ep = tonumber(h.entry_price)
+            if ep ~= nil and ep > 0 and type(h.token_id) == "string" then
+                local b = bk.book(h.token_id)
+                if b ~= nil and b.fresh == true then
+                    local bb = tonumber(b.best_bid)
+                    if bb ~= nil and bb >= (ep + tp_cents) then
+                        out.exits[#out.exits + 1] = {
+                            token = h.token_id,
+                            reason = "take_profit_range_snap",
+                            use_maker = false,
+                        }
+                    end
+                end
+            end
+        end
+    end
 
     local markets = bk.markets()
     if markets == nil then return out end
@@ -394,14 +417,16 @@ function bk_evaluate()
                 local cur_px = (h ~= nil and #h > 0) and h[#h].p or nil
                 local range30 = get_range_bps(asset, 30000, now_ms)
                 local r10 = get_spot_ret_bps(asset, 10000, now_ms)
-                if open_px ~= nil and cur_px ~= nil and open_px > 0 and range30 ~= nil and r10 ~= nil then
+                local r5 = get_spot_ret_bps(asset, 5000, now_ms)
+                if open_px ~= nil and cur_px ~= nil and open_px > 0 and range30 ~= nil and r10 ~= nil and r5 ~= nil then
                     local disp_bps = ((cur_px - open_px) / open_px) * 10000.0
                     local flips = round_flips[asset] or 0
-                    local is_chop = (flips >= 1 or math.abs(disp_bps) <= max_open_disp) and range30 <= max_range30
+                    local is_chop = (flips >= 2 or math.abs(disp_bps) <= max_open_disp) and range30 <= max_range30
                     if is_chop and math.abs(r10) >= min_snap10 then
-                        -- Positive-convexity snapback: buy the discounted leg aligned with 10s snapback.
+                        -- Positive-convexity snapback with 5s follow-through confirmation.
                         local is_up = r10 > 0
-                        if dir_allowed(is_up, direction) then
+                        local dir_sign = is_up and 1.0 or -1.0
+                        if dir_allowed(is_up, direction) and (r5 * dir_sign) >= min_r5 then
                             local tok = is_up and market.up_token or market.down_token
                             if tok ~= nil then
                                 local b = bk.book(tok)
@@ -412,14 +437,15 @@ function bk_evaluate()
                                         local spread = ba - bb
                                         local obi = top3_obi(b)
                                         if spread <= max_spread
-                                            and ba >= min_px
-                                            and ba <= max_px
+                                            and bb >= min_px
+                                            and bb <= max_px
                                             and obi >= min_obi
                                         then
                                             traded_cond[cid] = true
+                                            -- True passive Maker quote at best_bid (< best_ask, 0% entry fee).
                                             out.entries[#out.entries + 1] = {
                                                 token = tok,
-                                                price = fmt_px(ba),
+                                                price = fmt_px(bb),
                                                 reason = "range-snap-5m-maker",
                                             }
                                         end
@@ -466,5 +492,5 @@ function bk_thesis_death(h)
     if open_px == nil or cur_px == nil or open_px <= 0 or r10 == nil then return false end
 
     local signed_disp = (((cur_px - open_px) / open_px) * 10000.0) * dir_sign
-    return signed_disp <= -12.0 and (r10 * dir_sign) <= -5.0
+    return signed_disp <= -8.0 and (r10 * dir_sign) <= -4.0
 end

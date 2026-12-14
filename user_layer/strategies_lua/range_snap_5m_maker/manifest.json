@@ -1,13 +1,13 @@
 {
   "name": "range_snap_5m_maker",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "54ecc4fca79ae501f06db105d87da01cba572e3b120acace529b1daca7eb858f",
+  "sha256": "0d48a58a2a4949eda597ba5cb60fed89976d6a6cbe1653b144d4da2d01341dee",
   "author": "BlitzkriegBot",
-  "description": "Positive-Convexity Range Snapback 5m Maker: buys over-discounted 0.32-0.46 legs (>1.17:1 R:R) during round-open chop/oscillation when 10s spot snaps back >= 3 bps toward equilibrium with tight spread and supportive L2 OBI.",
-  "holds_to_settlement": true,
-  "entry_maker": false,
+  "description": "Positive-Convexity Range Snapback 5m (Maker): posts passive 0%-fee bid at best_bid on 0.36-0.52 legs during tight round-open chop (<= 6 bps disp, <= 16 bps 30s range) when 10s spot snaps >= 7 bps with 5s confirmation (>= 2.5 bps) and supportive OBI (>= 0.10), harvesting +10c take-profit.",
+  "holds_to_settlement": false,
+  "entry_maker": true,
   "gate_exemptions": {
     "timing": true,
     "momentum": true,
@@ -24,15 +24,15 @@
     },
     "min_px": {
       "type": "decimal",
-      "default": "0.32",
-      "min": "0.20",
-      "max": "0.42"
+      "default": "0.36",
+      "min": "0.24",
+      "max": "0.46"
     },
     "max_px": {
       "type": "decimal",
-      "default": "0.46",
-      "min": "0.38",
-      "max": "0.52"
+      "default": "0.52",
+      "min": "0.40",
+      "max": "0.60"
     },
     "min_time_left": {
       "type": "int",
@@ -48,27 +48,39 @@
     },
     "max_open_disp_bps": {
       "type": "decimal",
-      "default": "10.0",
-      "min": "4.0",
-      "max": "20.0"
+      "default": "6.0",
+      "min": "3.0",
+      "max": "15.0"
     },
     "max_range_30s_bps": {
       "type": "decimal",
-      "default": "18.0",
+      "default": "16.0",
       "min": "8.0",
-      "max": "35.0"
+      "max": "30.0"
     },
     "min_snap_10s_bps": {
       "type": "decimal",
-      "default": "3.0",
-      "min": "1.5",
+      "default": "7.0",
+      "min": "3.0",
+      "max": "15.0"
+    },
+    "min_r5_bps": {
+      "type": "decimal",
+      "default": "2.5",
+      "min": "0.5",
       "max": "10.0"
     },
     "min_obi": {
       "type": "decimal",
-      "default": "-0.15",
-      "min": "-0.50",
-      "max": "0.40"
+      "default": "0.10",
+      "min": "-0.20",
+      "max": "0.50"
+    },
+    "take_profit_cents": {
+      "type": "decimal",
+      "default": "0.10",
+      "min": "0.04",
+      "max": "0.25"
     },
     "max_spread": {
       "type": "decimal",

@@ -433,10 +433,10 @@ fn thin_bid_rebound_fires_on_bid_support_dip_and_honors_thesis_death() {
         );
     }
 
-    // Discounted 0.45 leg with strong bid wall (240 >= 120), light ask (80 <= 160, OBI = 0.50 >= 0.30),
-    // and +3.0 bps 5s spot rebound.
+    // Discounted 0.44 bid with strong bid wall (240 >= 200), light ask (80 <= 140, OBI = 0.50 >= 0.40),
+    // and +7.0 bps 5s spot rebound (with 15s spot stabilized >= -2 bps).
     let ts_reb = BASE_MS + 104_000;
-    a.on_spot("ETH:RAW", dec!(3000.9), ts_reb);
+    a.on_spot("ETH:RAW", dec!(3002.1), ts_reb);
     let mut books_reb = HashMap::new();
     books_reb.insert(
         "tok-eth-up".to_string(),
@@ -469,8 +469,13 @@ fn thin_bid_rebound_fires_on_bid_support_dip_and_honors_thesis_death() {
         "bid-supported thin-ask rebound must fire ETH UP: {cands:?}"
     );
     assert_eq!(cands[0].token_id, "tok-eth-up");
+    assert_eq!(
+        cands[0].price,
+        dec!(0.44),
+        "thin_bid_rebound must post passive Maker quote at best_bid (< best_ask)"
+    );
 
-    // Thesis death: 10s spot <= -8 bps and 5s spot <= -5 bps.
+    // Take-profit exit: best_bid >= entry_price + 0.10 triggers take_profit_rebound.
     let held = vec![HeldPosition {
         strategy: "thin_bid_rebound_5m_maker".into(),
         account_id: default_account_id().to_string(),
@@ -478,14 +483,42 @@ fn thin_bid_rebound_fires_on_bid_support_dip_and_honors_thesis_death() {
         token_id: "tok-eth-up".into(),
         direction: "up".into(),
         shares: "10".into(),
-        entry_price: "0.45".into(),
+        entry_price: "0.44".into(),
         round_slot: SLOT,
     }];
-    let ts_rev = ts_reb + 3_000;
+    let ts_tp = ts_reb + 2_000;
+    let mut books_tp = books_reb.clone();
+    books_tp.insert(
+        "tok-eth-up".to_string(),
+        make_book(
+            "tok-eth-up",
+            dec!(0.55),
+            dec!(0.56),
+            dec!(240),
+            dec!(80),
+            ts_tp,
+        ),
+    );
+    feed_books(&mut a, &books_tp, ts_tp);
+    let fresh_tp = |t: &str| books_tp.get(t).cloned();
+    let _ = a.find_candidates(
+        &StrategyCtx::new(&markets, SLOT, 194, ts_tp, &fresh_tp).with_positions(&held),
+    );
+    let tp_exits = a.take_exit_intents();
+    assert!(
+        tp_exits
+            .iter()
+            .any(|e| e.reason == "take_profit_rebound" && e.token_id == "tok-eth-up"),
+        "+11c bid rebound must trigger take_profit_rebound: {tp_exits:?}"
+    );
+
+    // Thesis death: 10s spot <= -6 bps and 5s spot <= -3.5 bps.
+    let ts_rev = ts_tp + 3_000;
     a.on_spot("ETH:RAW", dec!(2997.0), ts_rev);
+    feed_books(&mut a, &books_reb, ts_rev);
     let fresh_rev = |t: &str| books_reb.get(t).cloned();
     let _ = a.find_candidates(
-        &StrategyCtx::new(&markets, SLOT, 193, ts_rev, &fresh_rev).with_positions(&held),
+        &StrategyCtx::new(&markets, SLOT, 191, ts_rev, &fresh_rev).with_positions(&held),
     );
     let exits = a.take_exit_intents();
     assert!(
@@ -614,7 +647,7 @@ fn range_snap_fires_on_chop_snapback_and_honors_thesis_death_on_breakout() {
             dec!(0.40),
             dec!(0.41),
             dec!(300),
-            dec!(300),
+            dec!(200),
             BASE_MS + 100_000,
         ),
     );
@@ -630,7 +663,7 @@ fn range_snap_fires_on_chop_snapback_and_honors_thesis_death_on_breakout() {
         ),
     );
 
-    let path = [dec!(150.00), dec!(150.06), dec!(149.92), dec!(149.94)];
+    let path = [dec!(150.00), dec!(150.06), dec!(149.90), dec!(149.94)];
     for (i, px) in path.iter().enumerate() {
         let ts = BASE_MS + 100_000 + (i as i64) * 4_000;
         a.on_spot("SOL:RAW", *px, ts);
@@ -645,13 +678,19 @@ fn range_snap_fires_on_chop_snapback_and_honors_thesis_death_on_breakout() {
         ));
     }
 
+    // +8.0 bps 10s snapback + +5.3 bps 5s follow-through + OBI 0.20 >= 0.10.
     let ts_snap = BASE_MS + 116_000;
-    a.on_spot("SOL:RAW", dec!(150.01), ts_snap);
+    a.on_spot("SOL:RAW", dec!(150.02), ts_snap);
     feed_books(&mut a, &books, ts_snap);
     let fresh = |t: &str| books.get(t).cloned();
     let cands = a.find_candidates(&StrategyCtx::new(&markets, SLOT, 184, ts_snap, &fresh));
     assert_eq!(cands.len(), 1, "range snapback must fire SOL UP: {cands:?}");
     assert_eq!(cands[0].token_id, "tok-sol-up");
+    assert_eq!(
+        cands[0].price,
+        dec!(0.40),
+        "range_snap must post passive Maker quote at best_bid (< best_ask)"
+    );
 
     let held = vec![HeldPosition {
         strategy: "range_snap_5m_maker".into(),
@@ -660,13 +699,43 @@ fn range_snap_fires_on_chop_snapback_and_honors_thesis_death_on_breakout() {
         token_id: "tok-sol-up".into(),
         direction: "up".into(),
         shares: "10".into(),
-        entry_price: "0.41".into(),
+        entry_price: "0.40".into(),
         round_slot: SLOT,
     }];
-    let ts_brk = ts_snap + 4_000;
-    a.on_spot("SOL:RAW", dec!(149.75), ts_brk);
+
+    // Take-profit exit: best_bid >= entry_price + 0.10 triggers take_profit_range_snap.
+    let ts_tp = ts_snap + 2_000;
+    let mut books_tp = books.clone();
+    books_tp.insert(
+        "tok-sol-up".to_string(),
+        make_book(
+            "tok-sol-up",
+            dec!(0.51),
+            dec!(0.52),
+            dec!(300),
+            dec!(200),
+            ts_tp,
+        ),
+    );
+    feed_books(&mut a, &books_tp, ts_tp);
+    let fresh_tp = |t: &str| books_tp.get(t).cloned();
     let _ = a.find_candidates(
-        &StrategyCtx::new(&markets, SLOT, 184, ts_brk, &fresh).with_positions(&held),
+        &StrategyCtx::new(&markets, SLOT, 182, ts_tp, &fresh_tp).with_positions(&held),
+    );
+    let tp_exits = a.take_exit_intents();
+    assert!(
+        tp_exits
+            .iter()
+            .any(|e| e.reason == "take_profit_range_snap" && e.token_id == "tok-sol-up"),
+        "+11c bid snapback must trigger take_profit_range_snap: {tp_exits:?}"
+    );
+
+    // Thesis death: range breakout against held leg (<= -8 bps vs open and <= -4 bps 10s).
+    let ts_brk = ts_tp + 3_000;
+    a.on_spot("SOL:RAW", dec!(149.75), ts_brk);
+    feed_books(&mut a, &books, ts_brk);
+    let _ = a.find_candidates(
+        &StrategyCtx::new(&markets, SLOT, 179, ts_brk, &fresh).with_positions(&held),
     );
     let exits = a.take_exit_intents();
     assert!(
