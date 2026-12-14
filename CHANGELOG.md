@@ -5,6 +5,17 @@ Format: [Keep a Changelog](https://keepachangelog.com); versioning: semver.
 
 ## [Unreleased]
 
+## [0.4.6] - 2026-12-14
+
+0.4.5 → 0.4.6 共合入 **178 个 PR（523 个提交，PR #541–#722）**，六大核心升级主线：
+
+- **智能合成对冲止损、+30%/+5% 盈利锁死与 0.65 入场封顶（PR #546–#548、#690–#692、#698、#721）**：默认启用智能合成对冲止损（`hedge_exit_enabled = true`），保护性退出与锁盈时对比直接卖出与买入对侧合成 `$1.00` 结算并择优路由，成对后自动链上 Merge 释放保证金（含 PAIR UI）；退役独立 Hedge 模式并豁免 `pair_*` 策略二次对冲；新增 `+30%` 武装 / `+5%` 盈利锁死（距到期 `> 30s` 生效）与智能路由 `0.65` 入场价封顶。
+- **6 大微观市场形态、24 正交策略池与被动 Maker / 500ms 动量缓冲（PR #699–#701、#705、#718、#720、#722）**：在宏观 4 态之下新增 `Balanced / Trending / ChopWhipsaw / VolSqueeze / Divergence / ThinBookStress` 6 种微观形态实时识别（防御形态 0 延迟抢占，常规形态 30s 防抖）与状态卡实时指标；淘汰负期望旧 `calm_*`、`thin_bid_rebound`、`range_snap`、`strike_drift`、`flush_bounce`，收敛为 `user_layer/strategies_lua/` 24 套全形态正交策略；12 套核心 `*_5m_maker` 策略接入 `passive_reprice` 防 `WouldCross` 钳制，6 套动量类策略新增 `entry_maker_timeout_ms: 500` Maker 缓冲。
+- **2H2G 高性能内核重构、链上自动 Redeem/Merge 与极速撤单（PR #544、#553、#562–#567、#682、#683、#686、#696）**：完成 2H2G 低配 VPS 高性能重构（热路径卸载、Intent 异步落盘、盘口合并、锁竞争缓解、`engine.stats` ReadCache 与 SQLite WAL 封顶）；IPC 撤单快速通道在恐慌/待撤单时跳过锁让步休眠（最大 40ms）；Polymarket 新增原子批量/全撤单与 1-of-1 Gnosis Safe 代理链上串行 Nonce 自动 Redeem/Merge。
+- **做市模式（Slow-MM）实盘控制面与动态资金舱壁 / 相关性风控（PR #678、#685、#687、#703、#706、#710）**：交付 Slow-MM 实盘控制面、配置持久化、风控自动撤单、Phase 0 影子准入门与独立 `MarketMakingPage.vue` 工作台；落地动态账户资金舱壁、严格非负 EV 准入门、小资金 5 份额地板完整性与同资产/跨资产 `1/sqrt(N_eff)` 相关性仓位缩放。
+- **西蒙斯策略挖掘全自动自愈闭环与 5m 分块自举生命周期门（PR #677、#679、#680、#684、#707–#709、#711–#715）**：打通实盘已实现滑点与无偏 5s Maker Markout 反向校准至实盘报价、策略筛选与 Stone 验真；消除 27d 回测前视偏差、伪成交幻觉与 Miner OOS 折叠泄露；生命周期门升级为 5m 轮次分块自举并强制挖掘策略 fail-closed Probation 准入与墓地防重开；上线多机制执行模式、OOS 相关性去重、实盘体制缺口定向挖掘与拥挤度闸门。
+- **多交易所数据面与回测口径收口（PR #542、#543、#681、#689、#694、#717）**：恢复 Kalshi / PredictFun / PolySimulator 5m 默认行情加载，修复 Polymarket 静默盘口因 `venue_ts` 过期被误丢弃；回测改用基于权益解耦的最大回撤计算。
+
 ## [0.4.5] - 2026-12-05
 
 0.4.4 → 0.4.5 聚焦 **度量与选拔层（PR #535）** 与 **西蒙斯（Simons）策略挖掘引擎 64 策略全兼容智能路由池（PR #530–#534）**：

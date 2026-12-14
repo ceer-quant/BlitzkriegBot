@@ -1,6 +1,24 @@
-# 策略库总览（60 个零相似性正交策略 + 4 个核心策略 = 64）
+# 策略库总览（v0.4.6 现役 24 正交策略池）
 
-仓库已完成面向 **智能路由（Normal / Elevated / Panic）** 的 **64 策略全量高胜率低回撤重构**（60 个零相似性 5m Maker + 4 个核心架构策略，搭配尾盘 `<=120s` 1.0x / 早盘 `>120s` 0.50x 自动分层轻仓）：
+> **v0.4.6 更新说明**：仓库在 0.4.6 中完成了负期望策略清理（永久移除旧 `calm_*` 系列、`thin_bid_rebound`、`range_snap`、`strike_drift`、`flush_bounce`），将 `user_layer/strategies_lua/` 现役生产策略池精炼为覆盖全部 6 种 `MarketPattern` 微观形态、Pair 合并收集与 Slow-MM 做市的 **24 套正交策略**；并为 12 套核心 `*_5m_maker` 策略接入 `passive_reprice` 与 `entry_maker_timeout_ms: 500` 动量 Maker 缓冲（PR #699–#701、#705、#718、#720、#722）。下方仍保留 v0.4.5 的 64 策略历史盲测归档以供对照。
+
+## v0.4.6 现役 24 套策略包（`user_layer/strategies_lua/`）
+
+| 策略家族 | 数量 | 策略包清单 | 执行特征 |
+| --- | ---: | --- | --- |
+| **回归 / Fade（Maker）** | 6 | `reversion_fade_5m_maker`、`squeeze_fade_5m_maker`、`mid_snapback_5m_maker`、`consensus_fade_5m_maker`、`thin_book_anchor_5m_maker`、`panic_rebound_5m_maker` | `passive_reprice: true`（默认 5000ms） |
+| **动量 / 方向（Maker 缓冲）** | 6 | `obi_pressure_5m_maker`、`trend_pullback_5m_maker`、`vol_squeeze_5m_maker`、`late_drift_5m_maker`、`beta_diverge_5m_maker`、`panic_lockin_5m_maker` | `passive_reprice: true` + `entry_maker_timeout_ms: 500` |
+| **纯 Taker 领先** | 1 | `btc_lead_lag_5m_taker` | 现货领先脉冲吃单 |
+| **Elevated 高波动专项** | 4 | `elevated_agree_5m_maker`、`elevated_dual_5m_maker`、`elevated_mom_5m_maker`、`elevated_snr_5m_maker` | Elevated 体制专项 5m Maker |
+| **Panic 极端行情专项** | 3 | `panic_crush_5m_maker`、`panic_dual_5m_maker`、`panic_mom_5m_maker`（另含上方 `panic_lockin` / `panic_rebound` 共 5 套） | Panic 体制全豁免 |
+| **Pair 合并收集器** | 3 | `pair_mid_5m_maker`、`pair_passive_5m_maker`、`pair_tight_5m_maker` | 跨形态常驻，豁免二次合成对冲 |
+| **做市引擎** | 1 | `passive_market_maker` | Slow-MM 专用做市策略 |
+
+---
+
+## 历史归档：v0.4.5 64 策略全量盲测表（已由 v0.4.6 24 策略池替代）
+
+仓库在 0.4.5 阶段曾维护面向 **智能路由（Normal / Elevated / Panic）** 的 **64 策略全量高胜率低回撤重构**（60 个零相似性 5m Maker + 4 个核心架构策略，搭配尾盘 `<=120s` 1.0x / 早盘 `>120s` 0.50x 自动分层轻仓）：
 
 - **零相似性硬验证**：60 个 5m Maker 策略（20 Normal + 20 Elevated + 20 Panic）在 30% 严格盲测集上全部 **1,770 组两两配对最高 Jaccard 重叠度仅为 `0.190`**（严格低于 `0.20` 零克隆红线）。
 - **高胜率低回撤组合表现（Strict Blind 30%，尾盘 1.0x / 早盘 0.50x）**：盲测组合总笔数 **5,293**（尾盘 3,090 + 早盘 2,203），组合胜率 **94.50%**，盈利因子 **PF = 2.11**，单笔期望 **EV = +6.06%**，盲测净收益 **+$25,410**，最大回撤仅 **$752**，收益回撤比 **33.8x**；其中 **19 / 60** 个策略在严格盲测集上实现 **100.0% 零亏损**。
