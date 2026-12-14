@@ -609,7 +609,7 @@ async function resetShadowStats(): Promise<void> {
                 :variant="live.bulkheadHalted ? 'down' : 'gold'"
               >
                 <Layers class="mr-1 size-3" />
-                舱壁 {{ live.bulkheadAllocationPct.toFixed(0) }}% · {{ live.bulkheadHalted ? '已停机' : '正常' }}
+                舱壁 <span class="figures">{{ live.bulkheadAllocationPct.toFixed(0) }}%</span> · {{ live.bulkheadHalted ? '已停机' : '正常' }}
               </Badge>
             </div>
           </template>
@@ -622,7 +622,7 @@ async function resetShadowStats(): Promise<void> {
           title="最近一次做市撤单记录"
           class="mb-3"
         >
-          {{ lastPullLabel }} · 撤回 <strong>{{ live.lastPullCancelledCount }}</strong> 笔开仓挂单 · {{ clockTime(live.lastPullAtMs) }}
+          {{ lastPullLabel }} · 撤回 <strong class="figures">{{ live.lastPullCancelledCount }}</strong> 笔开仓挂单 · <span class="figures">{{ clockTime(live.lastPullAtMs) }}</span>
         </AlertBanner>
 
         <!-- 4 张实盘 KPI 卡片 -->
