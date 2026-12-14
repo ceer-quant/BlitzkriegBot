@@ -1020,8 +1020,8 @@ fn exit_readout_carries_the_maker_first_gate() {
     );
     assert_eq!(
         e.get("holderBreakevenTriggerPct"),
-        Some(&serde_json::json!("0")),
-        "holderBreakevenTriggerPct defaults to 0% (disabled)"
+        Some(&serde_json::json!("30")),
+        "holderBreakevenTriggerPct defaults to 30% profit-lock"
     );
 
     // Hot-writable mirrors hot-read: flip the knob, readout follows.
@@ -1048,7 +1048,7 @@ fn factory_default_exit_toggles_are_enabled() {
     assert!(cfg.strategy_exit_maker_first);
     assert_eq!(cfg.holder_stop_pct, dec!(60));
     assert_eq!(cfg.floor_stop_price, dec!(0.15));
-    assert_eq!(cfg.holder_breakeven_trigger_pct, Decimal::ZERO);
+    assert_eq!(cfg.holder_breakeven_trigger_pct, dec!(30));
     assert!(!cfg.simple_exit_enabled);
     assert!(cfg.dynamic_stop_enabled);
     assert!(cfg.tight_stop_enabled);
@@ -1380,7 +1380,7 @@ fn holder_breakeven_lock_protects_reversals_after_18_pct_gain_with_wick_guard() 
         ExitConfig::default()
             .holder_view()
             .holder_breakeven_trigger_pct,
-        Decimal::ZERO
+        dec!(30)
     );
     let hv = ExitConfig {
         holder_breakeven_trigger_pct: dec!(18),
@@ -1391,13 +1391,13 @@ fn holder_breakeven_lock_protects_reversals_after_18_pct_gain_with_wick_guard() 
     assert!(hv.simple_exit_enabled);
 
     // Below 18% peak (e.g. +15%), pulling back to entry does NOT fire BreakevenLock.
-    let mut st_low = ExitState::new(dec!(0.73), 0);
+    let mut st_low = ExitState::new(dec!(0.40), 0);
     st_low.high_pnl_pct = dec!(15);
-    let at_entry = book(0.73, 0.74);
+    let at_lock_floor = book(0.42, 0.43); // +5% above 0.40 entry
     assert!(
         decide_exit(ExitTickInput {
-            entry_price: dec!(0.73),
-            book: Some(&at_entry),
+            entry_price: dec!(0.40),
+            book: Some(&at_lock_floor),
             fallback_price: None,
             time_left_sec: 120,
             hold_sec: 20,
@@ -1409,13 +1409,28 @@ fn holder_breakeven_lock_protects_reversals_after_18_pct_gain_with_wick_guard() 
         "peak +15% < 18% must not arm holder breakeven lock"
     );
 
-    // Once peak >= 18% (e.g. 0.73 -> 0.96 = +31.5%), pulling back to <= entry
-    // after exit_grace_sec immediately exits as taker with BreakevenLock.
-    let mut st_armed = ExitState::new(dec!(0.73), 0);
+    // Once peak >= 18% (e.g. +31.5%), staying above +5% lock floor (0.43) holds,
+    // while pulling back to <= +5% floor (0.42) exits as taker with BreakevenLock.
+    let mut st_armed = ExitState::new(dec!(0.40), 0);
     st_armed.high_pnl_pct = dec!(31.5);
+    let above_floor = book(0.43, 0.44);
+    assert!(
+        decide_exit(ExitTickInput {
+            entry_price: dec!(0.40),
+            book: Some(&above_floor),
+            fallback_price: None,
+            time_left_sec: 120,
+            hold_sec: 20,
+            state: &st_armed,
+            now_ms: 20_000,
+            cfg: &hv,
+        })
+        .is_none(),
+        "bid above +5% lock floor must hold for settlement"
+    );
     let d = decide_exit(ExitTickInput {
-        entry_price: dec!(0.73),
-        book: Some(&at_entry),
+        entry_price: dec!(0.40),
+        book: Some(&at_lock_floor),
         fallback_price: None,
         time_left_sec: 120,
         hold_sec: 20,
@@ -1423,18 +1438,35 @@ fn holder_breakeven_lock_protects_reversals_after_18_pct_gain_with_wick_guard() 
         now_ms: 20_000,
         cfg: &hv,
     })
-    .expect("armed holder breakeven lock must fire when bid returns to entry");
+    .expect("armed holder breakeven lock must fire when bid returns to +5% lock floor");
     assert_eq!(d.reason, ExitReason::BreakevenLock);
     assert!(
         !d.use_maker,
         "breakeven lock must exit immediately as taker"
     );
 
+    // Inside final 30s (time_left_sec <= 30), profit-lock stands down to protect
+    // near-expiry 0%-fee settlement.
+    assert!(
+        decide_exit(ExitTickInput {
+            entry_price: dec!(0.40),
+            book: Some(&at_lock_floor),
+            fallback_price: None,
+            time_left_sec: 30,
+            hold_sec: 20,
+            state: &st_armed,
+            now_ms: 20_000,
+            cfg: &hv,
+        })
+        .is_none(),
+        "profit-lock must not fire in final 30s before settlement"
+    );
+
     // During exit_grace_sec (< 3s), breakeven lock waits.
     assert!(
         decide_exit(ExitTickInput {
-            entry_price: dec!(0.73),
-            book: Some(&at_entry),
+            entry_price: dec!(0.40),
+            book: Some(&at_lock_floor),
             fallback_price: None,
             time_left_sec: 120,
             hold_sec: 2,
@@ -1445,11 +1477,11 @@ fn holder_breakeven_lock_protects_reversals_after_18_pct_gain_with_wick_guard() 
         .is_none()
     );
 
-    // Wick guard: a dislocated bid (0.65 vs ask 0.95 -> mid 0.80 > 0.73, wick 18.75% > 8%)
+    // Wick guard: a dislocated bid (0.35 vs ask 0.65 -> mid 0.50 > 0.42, wick 30% > 8%)
     // must NOT misfire BreakevenLock and must report SuppressedStop.
-    let wick = book(0.65, 0.95);
+    let wick = book(0.35, 0.65);
     let verdict = decide_exit_verdict(ExitTickInput {
-        entry_price: dec!(0.73),
+        entry_price: dec!(0.40),
         book: Some(&wick),
         fallback_price: None,
         time_left_sec: 120,
@@ -1468,8 +1500,8 @@ fn holder_breakeven_lock_protects_reversals_after_18_pct_gain_with_wick_guard() 
     };
     assert!(
         decide_exit(ExitTickInput {
-            entry_price: dec!(0.73),
-            book: Some(&at_entry),
+            entry_price: dec!(0.40),
+            book: Some(&at_lock_floor),
             fallback_price: None,
             time_left_sec: 120,
             hold_sec: 20,

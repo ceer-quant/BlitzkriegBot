@@ -64,6 +64,11 @@ pub const DEFAULT_PANIC_RECOVERY_ELEVATED_SECS: i64 = 300;
 /// strategies while cutting extreme >0.92 negative-odds whipsaw entries;
 /// risk is scaled continuously via `elevated_size_scale` and `payoff_size_scale`.
 pub const DEFAULT_HIGH_VOL_MAX_ENTRY_PX: Decimal = dec!(0.92);
+/// Global opening BUY entry price cap for Smart-Routed directional strategies
+/// (`*_maker`, `*_taker`, `mined_*`). `0` or `>= 1` disables.
+/// Cuts negative-asymmetry `> 0.65` entries while exempting pair collectors,
+/// passive market makers, and strict High-Conviction mode.
+pub const DEFAULT_SMART_ROUTE_MAX_ENTRY_PX: Decimal = dec!(0.65);
 /// Per-asset 1-minute bidirectional shock threshold (%) that halts non-exempt
 /// entries on that specific asset without blinding unaffected assets.
 pub const DEFAULT_ASSET_SPIKE_1M_PCT: Decimal = dec!(2.5);
@@ -200,6 +205,7 @@ pub struct SpotPanicConfig {
     pub panic_recovery_elevated_secs: i64,
     pub us_session_floor_elevated: bool,
     pub high_vol_max_entry_px: Decimal,
+    pub smart_route_max_entry_px: Decimal,
     pub expiry_exempt_secs: i64,
     pub early_entry_cutoff_secs: i64,
     pub early_entry_size_scale: Decimal,
@@ -245,6 +251,7 @@ impl Default for SpotPanicConfig {
             panic_recovery_elevated_secs: DEFAULT_PANIC_RECOVERY_ELEVATED_SECS,
             us_session_floor_elevated: true,
             high_vol_max_entry_px: DEFAULT_HIGH_VOL_MAX_ENTRY_PX,
+            smart_route_max_entry_px: DEFAULT_SMART_ROUTE_MAX_ENTRY_PX,
             expiry_exempt_secs: DEFAULT_EXPIRY_EXEMPT_SECS,
             early_entry_cutoff_secs: DEFAULT_EARLY_ENTRY_CUTOFF_SECS,
             early_entry_size_scale: DEFAULT_EARLY_ENTRY_SIZE_SCALE,
@@ -341,6 +348,12 @@ impl SpotPanicConfig {
             && v >= Decimal::ZERO
         {
             cfg.high_vol_max_entry_px = v;
+        }
+        if let Some(raw) = lookup("BK_SMART_ROUTE_MAX_ENTRY_PX")
+            && let Ok(v) = raw.trim().parse::<Decimal>()
+            && v >= Decimal::ZERO
+        {
+            cfg.smart_route_max_entry_px = v;
         }
         if let Some(v) = lookup("BK_SPOT_PANIC_EXPIRY_EXEMPT_SEC")
             .and_then(|s| s.trim().parse::<i64>().ok())
@@ -1703,6 +1716,41 @@ impl SpotPanicGuard {
             return Some(format!(
                 "high_vol_entry_price_cap: buy price {price} exceeds {cap} in {} regime (strategy `{strategy}`)",
                 self.level().as_str()
+            ));
+        }
+        None
+    }
+
+    /// Returns `Some(reason)` when a Smart-Routed directional opening BUY price
+    /// exceeds `smart_route_max_entry_px` (default `0.65`, env
+    /// `BK_SMART_ROUTE_MAX_ENTRY_PX`; `0` or `>= 1` disables).
+    /// Exempts pair collectors, passive market makers, atomic batches, and
+    /// strict `HighConvictionConfig` mode.
+    pub fn blocks_smart_route_entry_price(&self, price: Decimal, strategy: &str) -> Option<String> {
+        if !self.cfg.enabled || !self.auto_route || self.cfg.high_conviction.enabled {
+            return None;
+        }
+        let cap = self.cfg.smart_route_max_entry_px;
+        if cap <= Decimal::ZERO || cap >= Decimal::ONE {
+            return None;
+        }
+        if strategy.starts_with("pair_")
+            || strategy == "atomic_batch"
+            || strategy == "passive_market_maker"
+            || strategy.contains("market_maker")
+            || strategy.contains("slow_mm")
+        {
+            return None;
+        }
+        let is_smart_routed = strategy.ends_with("_maker")
+            || strategy.ends_with("_taker")
+            || strategy.starts_with("mined_");
+        if !is_smart_routed {
+            return None;
+        }
+        if price > cap {
+            return Some(format!(
+                "smart_route_entry_price_cap: buy price {price} exceeds {cap} (strategy `{strategy}`)"
             ));
         }
         None
