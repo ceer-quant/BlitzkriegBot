@@ -14,6 +14,7 @@ export type SlowMmPullReason =
 
 export interface SlowMmConfigDoc {
   preset: SlowMmPreset
+  assets: string
   minHalfSpread: number
   maxHalfSpread: number
   latencyCushionK: number
@@ -27,6 +28,65 @@ export interface SlowMmConfigDoc {
   estMakerRebatePerShareUsd: number
   toxicityMarkoutFloor: number
   toxicityCooldownMs: number
+  longOnlyInventory: boolean
+}
+
+export interface SlowMmLivePositionDoc {
+  accountId: string
+  strategy: string
+  asset: string
+  tokenId: string
+  direction: string
+  shares: number
+  entryPrice: number
+  currentPrice: number
+  costUsd: number
+  unrealizedPnlUsd: number
+  enteredAtMs: number
+}
+
+export interface SlowMmLiveOrderDoc {
+  orderId: string
+  accountId: string
+  strategy: string
+  asset: string
+  tokenId: string
+  side: 'BUY' | 'SELL' | string
+  direction: string
+  price: number
+  size: number
+  filledSize: number
+  status: string
+  submittedAtMs: number
+}
+
+export interface SlowMmLiveSummaryDoc {
+  strategyEnabled: boolean
+  deadManTriggered: boolean
+  trendShockActive: boolean
+  measuredRttSamples: number
+  measuredRttP50Ms: number
+  measuredRttP95Ms: number
+  openPositionsCount: number
+  restingOrdersCount: number
+  openNotionalUsd: number
+  restingBuyNotionalUsd: number
+  liveRealizedPnlUsd: number
+  liveClosedTrades: number
+  liveWins: number
+  liveLosses: number
+  bulkheadEnabled: boolean
+  bulkheadAllocationPct: number
+  bulkheadCapUsd: number
+  bulkheadUsedUsd: number
+  bulkheadRealizedPnlUsd: number
+  bulkheadMaxLossUsd: number
+  bulkheadHalted: boolean
+  lastPullReason: string | null
+  lastPullCancelledCount: number
+  lastPullAtMs: number
+  openPositions: SlowMmLivePositionDoc[]
+  restingOrders: SlowMmLiveOrderDoc[]
 }
 
 export interface SlowMmMarketRowDoc {
@@ -84,6 +144,7 @@ export interface SlowMmStatusDoc {
   goNoGoPassed: boolean
   goNoGoSummary: string
   markets: SlowMmMarketRowDoc[]
+  live?: SlowMmLiveSummaryDoc
   error?: string
 }
 
@@ -91,6 +152,7 @@ export interface SlowMmConfigPatchBody {
   enabled?: boolean
   liveEntriesAllowed?: boolean
   preset?: SlowMmPreset
+  assets?: string
   simulatedRttMs?: number
   minHalfSpread?: number
   latencyCushionK?: number
@@ -99,6 +161,8 @@ export interface SlowMmConfigPatchBody {
   maxInventoryShares?: number
   expiryCutoffSec?: number
   deadManRttMs?: number
+  longOnlyInventory?: boolean
+  pullQuotes?: boolean
 }
 
 export const slowMmApi = {
