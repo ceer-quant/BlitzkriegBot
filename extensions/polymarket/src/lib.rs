@@ -12,6 +12,7 @@ use blitzkrieg_bk_contract::{BoxFuture, CoreError, CoreErrorCode, TokenId, TopOf
 use rust_decimal::Decimal;
 
 mod books_fetch;
+mod cancel_guard;
 pub mod clock_guard;
 pub mod discovery;
 pub mod feed;

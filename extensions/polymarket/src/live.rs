@@ -8,6 +8,7 @@
 //! If credentials are absent it stays inert, so a live binary without keys still
 //! serves the socket.
 
+use crate::cancel_guard::{CANCEL_LATENCY_WARN_MS, CancelIsolationGate, CancelLatencyTracker};
 use crate::redeem::{self, RedeemConfig, RedeemOutcome};
 use crate::venue::{VenueEvent, spawn_from_env};
 use alloy::primitives::Address;
@@ -17,7 +18,7 @@ use blitzkrieg_bk_contract::{
 };
 use std::str::FromStr;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 
 /// Minimum spacing between failure-triggered capability probes, so a
@@ -228,6 +229,8 @@ pub async fn spawn_if_configured(
         let mut place_failures: u32 = 0;
         let mut next_probe_ok_ms: i64 = 0;
         let mut rate_limit_until_ms: i64 = 0;
+        let mut cancel_gate = CancelIsolationGate::default();
+        let mut cancel_latency = CancelLatencyTracker::default();
 
         loop {
             if let Some(wake) = host.wait_order_activity_for("polymarket") {
@@ -239,88 +242,132 @@ pub async fn spawn_if_configured(
                 tick.tick().await;
             }
 
+            cancel_gate.begin_tick(now_ms());
+
             // 1) Cancels always run immediately (never throttled by 429 entry backoff).
             //    When 2+ cancels arrive together (e.g. SpotPanic / QuoteFade flush),
             //    issue one atomic batch `DELETE /orders` in a single HTTP RTT, falling
             //    back to concurrent per-order cancels if the batch rejects.
             let mut cancel_strikes = 0u32;
             let cancel_ids = host.take_pending_cancels("polymarket").await;
-            if cancel_ids.len() <= 1 {
-                for id in cancel_ids {
+            if !cancel_ids.is_empty() {
+                let cancel_started = Instant::now();
+                let cancel_count = cancel_ids.len();
+                if cancel_count == 1 {
+                    let id = cancel_ids.into_iter().next().unwrap_or_default();
                     match venue.cancel(id.clone()).await {
-                        Ok(()) => host.note_orphan_cancelled(&id).await,
+                        Ok(()) => {
+                            cancel_gate.record_cancel_ok(&id);
+                            host.note_orphan_cancelled(&id).await;
+                        }
                         Err(e) => {
                             cancel_strikes += 1;
+                            cancel_gate.record_cancel_failed(&id, now_ms());
                             eprintln!("polymarket-extension: venue cancel failed for {id}: {e}");
                             host.report_error(e).await;
                         }
                     }
-                }
-            } else {
-                match venue.cancel_batch(cancel_ids.clone()).await {
-                    Ok(()) => {
-                        for id in &cancel_ids {
-                            host.note_orphan_cancelled(id).await;
+                } else {
+                    match venue.cancel_batch(cancel_ids.clone()).await {
+                        Ok(()) => {
+                            for id in &cancel_ids {
+                                cancel_gate.record_cancel_ok(id);
+                                host.note_orphan_cancelled(id).await;
+                            }
                         }
-                    }
-                    Err(batch_err) => {
-                        eprintln!(
-                            "polymarket-extension: batch cancel of {} orders failed ({batch_err}), falling back to concurrent single cancels",
-                            cancel_ids.len()
-                        );
-                        let mut cancel_set = tokio::task::JoinSet::new();
-                        for id in cancel_ids {
-                            let venue = Arc::clone(&venue);
-                            cancel_set.spawn(async move {
-                                let res = venue.cancel(id.clone()).await;
-                                (id, res)
-                            });
-                        }
-                        while let Some(joined) = cancel_set.join_next().await {
-                            match joined {
-                                Ok((id, Ok(()))) => host.note_orphan_cancelled(&id).await,
-                                Ok((id, Err(e))) => {
-                                    cancel_strikes += 1;
-                                    eprintln!(
-                                        "polymarket-extension: venue cancel failed for {id}: {e}"
-                                    );
-                                    host.report_error(e).await;
-                                }
-                                Err(e) => {
-                                    cancel_strikes += 1;
-                                    eprintln!("polymarket-extension: cancel task join error: {e}");
+                        Err(batch_err) => {
+                            eprintln!(
+                                "polymarket-extension: batch cancel of {cancel_count} orders failed ({batch_err}), falling back to concurrent single cancels"
+                            );
+                            let mut cancel_set = tokio::task::JoinSet::new();
+                            for id in cancel_ids {
+                                let venue = Arc::clone(&venue);
+                                cancel_set.spawn(async move {
+                                    let res = venue.cancel(id.clone()).await;
+                                    (id, res)
+                                });
+                            }
+                            while let Some(joined) = cancel_set.join_next().await {
+                                match joined {
+                                    Ok((id, Ok(()))) => {
+                                        cancel_gate.record_cancel_ok(&id);
+                                        host.note_orphan_cancelled(&id).await;
+                                    }
+                                    Ok((id, Err(e))) => {
+                                        cancel_strikes += 1;
+                                        cancel_gate.record_cancel_failed(&id, now_ms());
+                                        eprintln!(
+                                            "polymarket-extension: venue cancel failed for {id}: {e}"
+                                        );
+                                        host.report_error(e).await;
+                                    }
+                                    Err(e) => {
+                                        cancel_strikes += 1;
+                                        cancel_gate.record_cancel_failed("", now_ms());
+                                        eprintln!(
+                                            "polymarket-extension: cancel task join error: {e}"
+                                        );
+                                    }
                                 }
                             }
                         }
                     }
                 }
+                let elapsed_ms = cancel_started.elapsed().as_millis() as u64;
+                cancel_latency.record(elapsed_ms);
+                let p95 = cancel_latency.p95_ms();
+                if elapsed_ms >= CANCEL_LATENCY_WARN_MS || p95 >= CANCEL_LATENCY_WARN_MS {
+                    eprintln!(
+                        "polymarket-extension: cancel latency high count={cancel_count} rtt_ms={elapsed_ms} p50_ms={} p95_ms={p95}",
+                        cancel_latency.p50_ms()
+                    );
+                }
             }
 
             // 1b) Submit locally-accepted orders (non-blocking 429 cooldown).
-            //     Dispatch concurrently when multiple independent orders arrive on
-            //     the same tick so one slow HTTP round-trip never stalls sibling assets.
-            if cancel_strikes == 0 && now_ms() >= rate_limit_until_ms {
+            //     Failed cancels on known tokens isolate ONLY those tokens instead
+            //     of freezing sibling markets across the entire tick.
+            let place_now = now_ms();
+            if !cancel_gate.is_globally_held() && place_now >= rate_limit_until_ms {
                 let pending = host.take_pending_orders("polymarket").await;
-                let mut outcomes = Vec::with_capacity(pending.len());
-                if pending.len() <= 1 {
-                    for order in pending {
+                let mut allowed = Vec::with_capacity(pending.len());
+                for order in pending {
+                    if cancel_gate.is_token_blocked(&order.token_id, place_now) {
+                        let err = CoreError::new(
+                            CoreErrorCode::VenueError,
+                            format!(
+                                "per-token cancel isolation active for token {} — holding replacement order",
+                                order.token_id
+                            ),
+                        );
+                        host.on_order_rejected(&order.core_order_id, Some(err))
+                            .await;
+                    } else {
+                        allowed.push(order);
+                    }
+                }
+                let mut outcomes = Vec::with_capacity(allowed.len());
+                if allowed.len() <= 1 {
+                    for order in allowed {
                         let core_order_id = order.core_order_id.clone();
+                        let token_id = order.token_id.clone();
                         let res = venue.place(order).await;
-                        outcomes.push((core_order_id, res));
+                        outcomes.push((core_order_id, token_id, res));
                     }
                 } else {
                     let mut place_set = tokio::task::JoinSet::new();
-                    for order in pending {
+                    for order in allowed {
                         let venue = Arc::clone(&venue);
                         let core_order_id = order.core_order_id.clone();
+                        let token_id = order.token_id.clone();
                         place_set.spawn(async move {
                             let res = venue.place(order).await;
-                            (core_order_id, res)
+                            (core_order_id, token_id, res)
                         });
                     }
                     while let Some(joined) = place_set.join_next().await {
                         match joined {
-                            Ok(pair) => outcomes.push(pair),
+                            Ok(triple) => outcomes.push(triple),
                             Err(e) => {
                                 eprintln!("polymarket-extension: place task join error: {e}");
                             }
@@ -328,10 +375,11 @@ pub async fn spawn_if_configured(
                     }
                 }
 
-                for (core_order_id, res) in outcomes {
+                for (core_order_id, token_id, res) in outcomes {
                     match res {
                         Ok(p) => {
                             place_failures = 0;
+                            cancel_gate.register_placed(&p.venue_order_id, &token_id);
                             if let Ok(mut guard) = recent_placements.lock() {
                                 guard.push((p.venue_order_id.clone(), now_ms()));
                             }
@@ -364,9 +412,9 @@ pub async fn spawn_if_configured(
                         }
                     }
                 }
-            } else if cancel_strikes > 0 {
+            } else if cancel_gate.is_globally_held() {
                 eprintln!(
-                    "polymarket-extension: {cancel_strikes} venue cancel(s) failed — order placement held this tick"
+                    "polymarket-extension: {cancel_strikes} untracked venue cancel(s) failed — order placement held globally this tick"
                 );
             }
         }
