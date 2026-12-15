@@ -97,7 +97,7 @@ impl Core {
     /// Replay scheduling is excluded so historical backtest baselines remain
     /// byte-identical.
     pub(crate) fn run_stale_maker_entry_sweep(&mut self, now_ms: i64) {
-        const MAKER_ENTRY_ADVERSE_5S_SPOT_BPS: f64 = -4.0;
+        const MAKER_ENTRY_ADVERSE_5S_SPOT_BPS: f64 = -15.0;
         if self.replay_sched() && !self.spot_panic_guard.auto_route_enabled() {
             return;
         }
@@ -175,6 +175,7 @@ impl Core {
             });
             let adverse_spot_5s = auto_route
                 && !is_pair_strategy
+                && !crate::spot_panic::SpotPanicGuard::is_contrarian_fade_strategy(&o.strategy)
                 && self
                     .spot_panic_guard
                     .spot_return_bps(&o.asset, 5_000, now_ms)

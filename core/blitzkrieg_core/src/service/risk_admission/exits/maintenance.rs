@@ -100,7 +100,7 @@ impl Core {
                 let _ = self.apply_auto_strategy_routing("pattern_transition", now_ms);
             } else if self.spot_panic_guard.auto_route_enabled()
                 && now_ms > 0
-                && now_ms.saturating_sub(self.last_auto_route_rebalance_ms) >= 30_000
+                && now_ms.saturating_sub(self.last_auto_route_rebalance_ms) >= 120_000
             {
                 self.last_auto_route_rebalance_ms = now_ms;
                 let _ = self.apply_auto_strategy_routing("micro_vol_rebalance", now_ms);

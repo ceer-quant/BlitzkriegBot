@@ -9,7 +9,7 @@
 use super::{BID_DRAIN_WINDOW_MS, SpotPanicGuard, SpotPanicLevel, WINDOW_1M_MS, WINDOW_3M_MS};
 
 const WINDOW_SQUEEZE_FAST_MS: i64 = 45_000;
-const PATTERN_DWELL_MS: i64 = 30_000;
+const PATTERN_DWELL_MS: i64 = 300_000;
 const MIN_ER_SAMPLES: usize = 4;
 
 /// Microstructure price-action & liquidity pattern detected in real time.
@@ -144,8 +144,8 @@ impl SpotPanicGuard {
         }
     }
 
-    /// Advances the microstructure pattern state machine with 30s dwell
-    /// hysteresis (defensive patterns preempt immediately).
+    /// Advances the microstructure pattern state machine with 300s (1 full 5m
+    /// round) dwell hysteresis (defensive patterns preempt immediately).
     pub(super) fn refresh_market_pattern(&mut self, now_ms: i64) {
         if !self.cfg.enabled || now_ms <= 0 {
             return;
@@ -271,7 +271,7 @@ impl SpotPanicGuard {
     }
 
     fn classify_raw_pattern(&self, m: &MarketPatternMetrics) -> (MarketPattern, u8, String) {
-        if m.drained_tokens >= 1 && m.drained_tokens < self.cfg.drain_tokens_trigger {
+        if m.drained_tokens >= 2 && m.drained_tokens < self.cfg.drain_tokens_trigger {
             let conf = 75u8.saturating_add((m.drained_tokens as u8).saturating_mul(8).min(20));
             return (
                 MarketPattern::ThinBookStress,

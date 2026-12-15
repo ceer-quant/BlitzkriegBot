@@ -37,7 +37,7 @@ pub struct ExitConfig {
     /// Operators can still opt in hot via `risk.setExit`.
     pub holder_stop_pct: Decimal,
     /// Unrealized profit percentage that arms profit-lock protection for
-    /// hold-to-settlement / simple-exit positions (`0` disables; default `30`).
+    /// hold-to-settlement / simple-exit positions (`0` disables; default `0`).
     /// When set > 0, once `high_pnl_pct >= holder_breakeven_trigger_pct` and
     /// `time_left_sec > HOLDER_BREAKEVEN_MIN_TIME_LEFT_SEC`, if the wick-guarded
     /// stop reference drops back to or below the `+5%` profit-lock floor,
@@ -255,8 +255,8 @@ impl Default for ExitConfig {
             stop_loss_pct: dec!(12),
             // Hold-to-settlement pure settlement defaults (`0%` stop, `0%` breakeven lock);
             // operators can still set non-zero values hot via `risk.setExit`.
-            holder_stop_pct: HOLDS_STOP_PCT,
-            holder_breakeven_trigger_pct: DEFAULT_HOLDER_BREAKEVEN_TRIGGER_PCT,
+            holder_stop_pct: Decimal::ZERO,
+            holder_breakeven_trigger_pct: Decimal::ZERO,
             // Full exit ladder by default so tight stop, ratchet floor, and
             // maker time-exit are active out of the box.
             simple_exit_enabled: false,
