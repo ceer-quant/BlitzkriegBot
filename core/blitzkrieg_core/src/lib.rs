@@ -31,6 +31,8 @@ pub mod backtest;
 pub mod backtest_jobs;
 /// #361: the blueprint JSON → three-stage compile → Lua strategy surface.
 pub mod blueprint;
+/// Queue-position, multi-horizon markout (+1s/+5s/+30s/+60s), and 6-tier capacity curve simulator.
+pub mod capacity_sim;
 pub mod cli;
 /// Strategy ↔ plugin compatibility handshake (DEV_V0_3 §7.5/§8.2) — hoisted
 /// from `market/` to the crate top (#824 cycle 2): a pure leaf that never

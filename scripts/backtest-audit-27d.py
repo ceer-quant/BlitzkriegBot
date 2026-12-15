@@ -237,9 +237,91 @@ def eval_rule(by_slot, pred, single_best: bool = False, fill_model: str = "reali
     return calc_stats(trades), hit_keys
 
 
+def polymarket_taker_fee_rate(px: float, peak_rate: float = 0.0156) -> float:
+    """Polymarket binary-option dynamic taker fee curve peaking at p = 0.50."""
+    p = max(0.0, min(1.0, float(px)))
+    return max(0.0, peak_rate * 4.0 * p * (1.0 - p))
+
+
+def compute_capacity_curve(
+    trades,
+    tiers=(1, 5, 10, 50, 100, 1000),
+    top_level_depth: float = 120.0,
+    slope_cents_per_100: float = 1.5,
+    mode: str = "maker",
+    peak_taker_fee_rate: float = 0.0156,
+):
+    """Evaluate 6-tier Capacity, Slippage, and Liquidity Consumption curves."""
+    curve = []
+    for tier in tiers:
+        q = float(tier)
+        gp = gl = total_fees = slip_sum = cons_sum = 0.0
+        filled_trades = 0
+        total_filled_shares = 0.0
+        for item in trades:
+            px, won = float(item[0]), bool(item[1])
+            if mode == "taker":
+                filled = min(q, top_level_depth * 3.0)
+                excess = max(0.0, filled - top_level_depth)
+                impact = (excess / 100.0) * (slope_cents_per_100 / 100.0)
+                eff_px = min(0.99, px + impact)
+                slip_bps = ((eff_px - px) / px * 10000.0) if px > 0 else 0.0
+                cons_pct = min(100.0, (filled / max(top_level_depth * 3.0, 1e-9)) * 100.0)
+                fee = eff_px * filled * polymarket_taker_fee_rate(eff_px, peak_taker_fee_rate)
+            else:
+                filled = min(q, top_level_depth)
+                eff_px = px
+                slip_bps = 0.0
+                cons_pct = min(100.0, (filled / max(top_level_depth, 1e-9)) * 100.0)
+                fee = 0.0
+            if filled <= 0:
+                continue
+            filled_trades += 1
+            total_filled_shares += filled
+            slip_sum += slip_bps
+            cons_sum += cons_pct
+            total_fees += fee
+            raw_pnl = ((1.0 - eff_px) if won else -eff_px) * filled
+            net_pnl = raw_pnl - fee
+            if net_pnl >= 0:
+                gp += net_pnl
+            else:
+                gl += -net_pnl
+
+        total_req = q * len(trades)
+        fill_rate = (total_filled_shares / total_req) if total_req > 0 else 0.0
+        pf = (gp / gl) if gl > 0 else (99.9 if gp > 0 else 0.0)
+        net_ev = gp - gl
+        curve.append({
+            "shares": int(tier) if float(tier).is_integer() else float(tier),
+            "fill_rate": round(fill_rate, 4),
+            "avg_slippage_bps": round(slip_sum / filled_trades, 2) if filled_trades else 0.0,
+            "avg_liquidity_consumption_pct": round(cons_sum / filled_trades, 2) if filled_trades else 0.0,
+            "total_fees_usd": round(total_fees, 4),
+            "net_ev_usd": round(net_ev, 4),
+            "pf": round(pf, 3),
+        })
+
+    small_ok = any(p["shares"] <= 10 and p["net_ev_usd"] > 0 and p["pf"] > 1.0 for p in curve)
+    large_bad = any(
+        p["shares"] >= 100
+        and (p["net_ev_usd"] <= 0 or p["fill_rate"] < 0.25 or p["avg_liquidity_consumption_pct"] > 50.0)
+        for p in curve
+    )
+    max_viable = max(
+        (p["shares"] for p in curve if p["net_ev_usd"] > 0 and p["pf"] > 1.2 and p["fill_rate"] >= 0.30),
+        default=0,
+    )
+    return {
+        "tiers": curve,
+        "max_viable_shares": max_viable,
+        "low_capacity_trap": bool(small_ok and large_bad),
+    }
+
+
 def run_self_test() -> None:
-    """Deterministic regression check proving zero 15s lookahead and honest
-    adverse-selection Maker fill physics."""
+    """Deterministic regression check proving zero 15s lookahead, honest
+    adverse-selection Maker fill physics, and 6-tier capacity trap detection."""
     # Row layout: (asset, tl, px, sop, sr1, vol, drop, reb, b_sop, e_sop, ag5, 0, b_sr1, e_sr1, snr, is_up, up_won)
     def mk_row(asset, tl, px, sop, up_won):
         return (asset, tl, px, sop, 1.0, 10.0, 0.0, 0.0, sop, sop, 4, 0, 1.0, 1.0, 1.0, True, up_won)
@@ -267,7 +349,22 @@ def run_self_test() -> None:
     real_st, _ = eval_rule(by_slot_as, lambda r: r[1] == 100, single_best=False, fill_model="realistic")
     assert opt_st["n"] == 2 and opt_st["w"] == 1, f"optimistic should book both: {opt_st}"
     assert real_st["n"] == 1 and real_st["w"] == 0, f"realistic must skip runaway winner and fill adverse loser: {real_st}"
-    print("backtest-audit-27d self-test PASS: causal single_best + strict trade-through adverse selection verified")
+
+    # 3. 6-tier capacity curve & low-capacity trap detection check.
+    sample_trades = [(0.55, True), (0.55, True), (0.55, True), (0.55, False), (0.55, False)]
+    cap = compute_capacity_curve(
+        sample_trades,
+        tiers=(1, 5, 10, 50, 100, 1000),
+        top_level_depth=25.0,
+        slope_cents_per_100=12.0,
+        mode="taker",
+    )
+    assert len(cap["tiers"]) == 6
+    assert cap["tiers"][0]["avg_slippage_bps"] == 0.0
+    assert cap["tiers"][4]["avg_slippage_bps"] > cap["tiers"][0]["avg_slippage_bps"]
+    assert cap["tiers"][5]["fill_rate"] < 0.25
+    assert cap["low_capacity_trap"] is True, f"expected low_capacity_trap: {cap}"
+    print("backtest-audit-27d self-test PASS: causal single_best + strict trade-through + 6-tier capacity curve verified")
 
 
 def parse_lua_strategy(strat_dir: Path):
