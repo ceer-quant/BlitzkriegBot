@@ -89,7 +89,14 @@ impl Core {
         if self.in_boot_partial_round(req) {
             return Some("cold_start.partial_boot_round");
         }
-        if self.in_cold_start_probe() && !Self::is_cold_start_probe_allowed(&req.strategy) {
+        // When Smart Routing (`auto_route`) is active, it already selects the
+        // regime-appropriate strategy pool (and may disable `steady_*`/`calm_*`
+        // in defensive/divergence regimes); blocking all other strategies here
+        // causes a 100% entry deadlock. Keep the 0.50x probe size scale active.
+        if self.in_cold_start_probe()
+            && !self.spot_panic_guard.auto_route_enabled()
+            && !Self::is_cold_start_probe_allowed(&req.strategy)
+        {
             return Some("cold_start.probe_strategy_filter");
         }
         None
@@ -2770,7 +2777,19 @@ mod startup_warmup_tests {
             Some("cold_start.partial_boot_round")
         );
 
-        // Next full round: non-probe directional strategies are blocked, steady/pair/hedge allowed.
+        // With Smart Routing enabled, probe strategy filter does NOT deadlock non-steady
+        // strategies (pool selection belongs to Smart Routing; 0.50x probe sizing still applies).
+        assert_eq!(
+            core.cold_start_entry_block_reason(
+                &mk_req("obi_pressure_5m_maker", next_slot),
+                after_warmup
+            ),
+            None
+        );
+
+        // With manual strategy selection (auto_route off), non-probe directional strategies
+        // are blocked while steady/pair/hedge are allowed.
+        core.spot_panic_guard.set_auto_route(false);
         assert_eq!(
             core.cold_start_entry_block_reason(
                 &mk_req("late_drift_5m_maker", next_slot),

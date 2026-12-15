@@ -15,8 +15,9 @@
 //!      drawdown-penalized EV score `> 0`.
 //!    - Retirement (`Probation | Active -> Retired`): `verified_max_drawdown_usd >
 //!      max_retirement_drawdown_usd`, OR rolling window (`>= min_retirement_trades`)
-//!      has 95% Bootstrap CI `upper_95 < 0` or `lower_95 < retirement_ev_floor_usd`,
-//!      OR operator `force_retire = true`. Auto-disables and archives an immutable
+//!      has 95% Bootstrap CI `upper_95 < 0` or (`mean < retirement_ev_floor_usd`
+//!      with negative verified net PnL), OR operator `force_retire = true`.
+//!      Auto-disables and archives an immutable
 //!      [`ArchivedStrategyRecord`].
 //! 3. **No-bypass monotonic override**: [`OperatorGateOverride`] can ONLY tighten
 //!    thresholds or force retirement (`apply_tighten_only`), never loosen or bypass
@@ -306,10 +307,15 @@ pub fn evaluate_lifecycle_gate(
                     "rolling_ev_negative_ci: rolling_n={} upper_95=${} < 0",
                     rci.sample_size, rci.upper_95
                 ))
-            } else if rci.lower_95 < eff_cfg.retirement_ev_floor_usd {
+            } else if rci.mean < eff_cfg.retirement_ev_floor_usd
+                && ev_report.verified_net_pnl_usd < Decimal::ZERO
+            {
                 Some(format!(
-                    "rolling_ev_floor_breach: rolling_n={} lower_95=${} < floor=${}",
-                    rci.sample_size, rci.lower_95, eff_cfg.retirement_ev_floor_usd
+                    "rolling_ev_floor_breach: rolling_n={} mean=${} < floor=${} (net_pnl=${})",
+                    rci.sample_size,
+                    rci.mean,
+                    eff_cfg.retirement_ev_floor_usd,
+                    ev_report.verified_net_pnl_usd
                 ))
             } else {
                 None
@@ -970,5 +976,46 @@ mod tests {
             reg.active_size_scale("mined_calm_late_lockin"),
             Decimal::ONE
         );
+    }
+
+    #[test]
+    fn profitable_high_variance_strategy_is_never_retired_by_ev_floor() {
+        let mut reg = StrategyLifecycleRegistry::new(LifecycleGateConfig::default());
+        // 31 trades across distinct 5m rounds: 26 wins of +$7.00 and 5 losses of -$22.00
+        // -> net PnL = +$72.00 (mean +$2.32/trade), wide binary-option variance so lower_95 < -$0.50.
+        // Must NOT be retired by `rolling_ev_floor_breach`.
+        let t0 = 1_700_000_000_000i64;
+        let trades: Vec<_> = (0..31)
+            .map(|i| {
+                let pnl = if i % 6 == 0 && i > 0 {
+                    dec!(-22.00)
+                } else {
+                    dec!(7.00)
+                };
+                let mut t = make_trade("obi_pressure_5m_maker", i, pnl, false);
+                t.exit_time = t0 + i * 300_000;
+                t.entry_time = t.exit_time - 30_000;
+                t
+            })
+            .collect();
+        let d = reg.evaluate_and_apply("obi_pressure_5m_maker", &trades, t0 + 31 * 300_000);
+        let rci = d.rolling_bootstrap_ci.as_ref().expect("rolling CI present");
+        assert!(
+            rci.mean > dec!(2.0),
+            "expected strong positive mean, got {}",
+            rci.mean
+        );
+        assert!(
+            rci.lower_95 < dec!(-0.50),
+            "test setup expects wide CI lower_95 < -$0.50, got {}",
+            rci.lower_95
+        );
+        assert_ne!(
+            d.next_state,
+            LifecycleState::Retired,
+            "profitable high-variance strategy must not be retired: {}",
+            d.reason
+        );
+        assert!(d.archived_record.is_none());
     }
 }
