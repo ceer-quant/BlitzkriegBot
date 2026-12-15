@@ -19,6 +19,8 @@
 #![recursion_limit = "256"]
 
 pub mod account;
+/// Orthogonal Alpha taxonomy, Jaccard clone deduplication, and Binance N(d2) skewed pricer.
+pub mod alpha_taxonomy;
 /// Six-way anti-overfitting gate (IS/OOS/Rolling/Month/Asset/Market + DSR/FDR) and Alpha Half-Life engine.
 pub mod anti_overfit;
 /// v0.3 E25 (#331): the four-gate suggestion→decision pipeline (§3). The
@@ -33,6 +35,8 @@ pub mod backtest;
 pub mod backtest_jobs;
 /// #361: the blueprint JSON → three-stage compile → Lua strategy surface.
 pub mod blueprint;
+/// Queue-position, multi-horizon markout (+1s/+5s/+30s/+60s), and 6-tier capacity curve simulator.
+pub mod capacity_sim;
 pub mod cli;
 /// Strategy ↔ plugin compatibility handshake (DEV_V0_3 §7.5/§8.2) — hoisted
 /// from `market/` to the crate top (#824 cycle 2): a pure leaf that never
