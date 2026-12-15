@@ -135,6 +135,8 @@ pub mod probe;
 pub mod reconcile;
 pub mod regime_classifier_audit;
 pub mod regime_eval;
+/// Bayesian HMM regime detector, strategy portfolio optimizer, and real-time strategy router.
+pub mod regime_router;
 pub mod registry;
 pub mod risk;
 /// #824 cycle-1: the runtime-config persistence helpers (market plugin /
