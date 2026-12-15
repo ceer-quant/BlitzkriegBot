@@ -1022,6 +1022,22 @@ fn smart_route_ev_quality_suppresses_wide_spread_short_reversal_and_weak_momentu
         .expect("mid-band 0.58 with active 5s reversal must be rejected");
     assert!(err_mid_rev.contains("smart_route_short_reversal"));
 
+    // Contrarian fade makers are exempt from 5s reversal veto (they intentionally buy pullbacks).
+    assert!(
+        g.blocks_smart_route_ev_quality(
+            "BTC",
+            "reversion_fade_5m_maker",
+            true,
+            dec!(0.55),
+            Some(dec!(0.54)),
+            Some(dec!(0.56)),
+            90,
+            t2,
+        )
+        .is_none(),
+        "contrarian fade maker must not be vetoed by 5s pullback"
+    );
+
     assert!(
         g.blocks_smart_route_ev_quality(
             "ETH",
@@ -1156,8 +1172,9 @@ fn market_pattern_recognition_classifies_all_microstructures_and_enforces_dwell(
     assert!(trend_pool.contains(&"btc_lead_lag_5m_taker"));
     assert!(trend_pool.contains(&"pair_tight_5m_maker"));
 
-    // 2. Defensive preemption: ChopWhipsaw (>=2 round-open flips + low ER < 0.30)
-    //    preempts Trending immediately even inside the 30s dwell window!
+    // 2. Uniform 300s dwell hysteresis: ChopWhipsaw (>=2 round-open flips + low ER < 0.30)
+    //    must NOT thrash-preempt Trending inside the 300s dwell window, and transitions cleanly
+    //    once dwell elapses while only suppressing trend-chasing strategies.
     let chop_prices = [
         dec!(60000),
         dec!(60040),
@@ -1172,15 +1189,30 @@ fn market_pattern_recognition_classifies_all_microstructures_and_enforces_dwell(
         g_trend.on_spot("BTC", px, t_chop);
     }
     g_trend.tick(t_chop);
+    assert_eq!(
+        g_trend.market_pattern(),
+        MarketPattern::Trending,
+        "ChopWhipsaw must respect 300s dwell instead of thrashing Trending"
+    );
+    // Advance past the 300s dwell window in the next 5m round and feed whipsaw flips.
+    let next_slot_ms = base_slot_ms + 300_000;
+    let mut t_chop_after = next_slot_ms + 60_000;
+    for px in chop_prices {
+        t_chop_after += 2_000;
+        g_trend.on_spot("BTC", px, t_chop_after);
+    }
+    g_trend.tick(t_chop_after);
     assert_eq!(g_trend.market_pattern(), MarketPattern::ChopWhipsaw);
-    let chop_pool = g_trend.smart_route_target_pool(t_chop);
+    let chop_pool = g_trend.smart_route_target_pool(t_chop_after);
     assert!(chop_pool.contains(&"reversion_fade_5m_maker"));
     assert!(chop_pool.contains(&"mid_snapback_5m_maker"));
     assert!(chop_pool.contains(&"squeeze_fade_5m_maker"));
     assert!(chop_pool.contains(&"consensus_fade_5m_maker"));
     assert!(chop_pool.contains(&"obi_pressure_5m_maker"));
+    assert!(chop_pool.contains(&"steady_consensus_5m_maker"));
     assert!(chop_pool.contains(&"pair_tight_5m_maker"));
     assert!(!chop_pool.contains(&"late_drift_5m_maker"));
+    assert!(!chop_pool.contains(&"trend_pullback_5m_maker"));
     assert!(!chop_pool.contains(&"btc_lead_lag_5m_taker"));
 
     // 3. Divergence: BTC surges +20 bps while ETH/SOL/XRP drop -15 bps

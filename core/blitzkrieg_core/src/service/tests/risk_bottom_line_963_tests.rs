@@ -1260,9 +1260,11 @@ fn stale_maker_entry_sweep_cancels_resting_directional_buy_on_adverse_5s_spot_mo
     c.set_balance(dec!(1000));
     let t0 = 1_700_000_000_000i64;
 
-    // Seed calm BTC spot (>= 3 samples for 5s return window) so auto_route is Calm.
+    // Seed calm BTC & ETH spot (>= 3 samples for 5s return window) so auto_route is Calm.
     c.spot_panic_guard.on_spot("BTC", dec!(60_000), t0 - 2_000);
     c.spot_panic_guard.on_spot("BTC", dec!(60_000), t0);
+    c.spot_panic_guard.on_spot("ETH", dec!(3_000), t0 - 2_000);
+    c.spot_panic_guard.on_spot("ETH", dec!(3_000), t0);
     c.book_snapshot(
         "tok-btc-up",
         vec![(dec!(0.50), dec!(100))],
@@ -1279,6 +1281,12 @@ fn stale_maker_entry_sweep_cancels_resting_directional_buy_on_adverse_5s_spot_mo
         "tok-pair-up",
         vec![(dec!(0.46), dec!(100))],
         vec![(dec!(0.48), dec!(100))],
+        t0,
+    );
+    c.book_snapshot(
+        "tok-fade-up",
+        vec![(dec!(0.44), dec!(100))],
+        vec![(dec!(0.46), dec!(100))],
         t0,
     );
 
@@ -1314,15 +1322,41 @@ fn stale_maker_entry_sweep_cancels_resting_directional_buy_on_adverse_5s_spot_mo
     pair_req.strategy = "pair_mid_5m_maker".into();
     let (pair_id, _) = c.place(pair_req, -1, t0).expect("pair rests");
 
-    // 3s later, BTC drops -6 bps (60000 -> 59964): adverse for UP, favorable for DOWN.
-    let t1 = t0 + 3_000;
+    let mut fade_req = fault_order_on(
+        "tok-fade-up",
+        "ETH",
+        "up",
+        dec!(0.44),
+        dec!(10),
+        "adv5s-fade",
+    );
+    fade_req.condition_id = "cond-adv-fade".into();
+    fade_req.mode = FillPolicy::Maker;
+    fade_req.strategy = "reversion_fade_5m_maker".into();
+    let (fade_id, _) = c.place(fade_req, -1, t0).expect("contrarian fade rests");
+
+    // 2s later, BTC drops -6 bps (60000 -> 59964): normal 5s noise (< 15 bps threshold)
+    // must NOT cancel resting directional Maker BUYs.
+    let t1 = t0 + 2_000;
     c.spot_panic_guard.on_spot("BTC", dec!(59_964), t1);
     c.run_stale_maker_entry_sweep(t1);
+    assert_eq!(
+        c.ome().get(&up_id).map(|o| o.status),
+        Some(OrderStatus::Live),
+        "normal -6 bps 5s spot noise must keep resting directional Maker BUY live"
+    );
+
+    // 3s later, BTC & ETH drop -16 bps (60000 -> 59904, 3000 -> 2995.2): genuine shock (<= -15 bps)
+    // cancels non-contrarian directional UP BUY, while keeping DOWN, pair_*, and contrarian fade live.
+    let t2 = t0 + 3_000;
+    c.spot_panic_guard.on_spot("BTC", dec!(59_904), t2);
+    c.spot_panic_guard.on_spot("ETH", dec!(2_995.2), t2);
+    c.run_stale_maker_entry_sweep(t2);
 
     assert_eq!(
         c.ome().get(&up_id).map(|o| o.status),
         Some(OrderStatus::Cancelled),
-        "adverse 5s spot move (<= -4 bps) must cancel resting directional Maker BUY"
+        "adverse 5s spot shock (<= -15 bps) must cancel resting directional Maker BUY"
     );
     assert_eq!(
         c.ome().get(&dn_id).map(|o| o.status),
@@ -1333,6 +1367,11 @@ fn stale_maker_entry_sweep_cancels_resting_directional_buy_on_adverse_5s_spot_mo
         c.ome().get(&pair_id).map(|o| o.status),
         Some(OrderStatus::Live),
         "pair_* maker leg remains exempt from adverse 5s spot sweep"
+    );
+    assert_eq!(
+        c.ome().get(&fade_id).map(|o| o.status),
+        Some(OrderStatus::Live),
+        "contrarian fade maker remains exempt from adverse 5s spot sweep"
     );
 }
 

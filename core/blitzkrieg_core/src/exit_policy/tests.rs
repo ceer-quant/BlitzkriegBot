@@ -84,10 +84,10 @@ fn official_is_never_cheaper_than_legacy_conservative_default_direction() {
 #[test]
 fn holder_view_flattens_the_stop_at_the_wide_width() {
     let cfg = ExitConfig::default();
-    // Factory default: holder percentage stop is 60% (guarded by 3 conditional filters);
+    // Factory default: pure settlement-first (0% holder percentage stop);
     // non-holder base remains 12% alongside floor_stop_price = 0.15.
-    assert_eq!(cfg.holder_stop_pct, HOLDS_STOP_PCT);
-    assert_eq!(cfg.holder_stop_pct, dec!(60));
+    assert_eq!(cfg.holder_stop_pct, Decimal::ZERO);
+    assert_eq!(HOLDS_STOP_PCT, dec!(60));
     assert_eq!(cfg.floor_stop_price, dec!(0.15));
     assert_eq!(cfg.stop_loss_pct, dec!(12));
 
@@ -1010,8 +1010,8 @@ fn exit_readout_carries_the_maker_first_gate() {
     );
     assert_eq!(
         e.get("holderStopPct"),
-        Some(&serde_json::json!(60.0)),
-        "holderStopPct defaults to 60% guarded stop"
+        Some(&serde_json::json!(0.0)),
+        "holderStopPct defaults to 0% pure settlement-first"
     );
     assert_eq!(
         e.get("floorStopPrice"),
@@ -1020,8 +1020,8 @@ fn exit_readout_carries_the_maker_first_gate() {
     );
     assert_eq!(
         e.get("holderBreakevenTriggerPct"),
-        Some(&serde_json::json!("30")),
-        "holderBreakevenTriggerPct defaults to 30% profit-lock"
+        Some(&serde_json::json!("0")),
+        "holderBreakevenTriggerPct defaults to 0% pure settlement-first"
     );
 
     // Hot-writable mirrors hot-read: flip the knob, readout follows.
@@ -1046,9 +1046,9 @@ fn factory_default_exit_toggles_are_enabled() {
     let cfg = ExitConfig::default();
     assert!(cfg.trailing_enabled);
     assert!(cfg.strategy_exit_maker_first);
-    assert_eq!(cfg.holder_stop_pct, dec!(60));
+    assert_eq!(cfg.holder_stop_pct, Decimal::ZERO);
     assert_eq!(cfg.floor_stop_price, dec!(0.15));
-    assert_eq!(cfg.holder_breakeven_trigger_pct, dec!(30));
+    assert_eq!(cfg.holder_breakeven_trigger_pct, Decimal::ZERO);
     assert!(!cfg.simple_exit_enabled);
     assert!(cfg.dynamic_stop_enabled);
     assert!(cfg.tight_stop_enabled);
@@ -1229,9 +1229,9 @@ fn simple_mode_respects_exit_grace_sec_against_instant_spread_stop_loss() {
 
 #[test]
 fn floor_stop_price_cuts_tail_uniformly_and_zero_holder_stop_pct_disables_pct_stop() {
-    // Default holder_view uses 60% guarded stop (floor=0, ceiling=0) and still holds through -40% dip.
+    // Default holder_view uses 0% pure settlement-first (floor=0, ceiling=0) and holds through -40% dip.
     let default_hv = ExitConfig::default().holder_view();
-    assert_eq!(default_hv.stop_loss_pct, dec!(60));
+    assert_eq!(default_hv.stop_loss_pct, Decimal::ZERO);
     assert_eq!(default_hv.floor_stop_price, Decimal::ZERO);
     let st_hi = ExitState::new(dec!(0.85), 0);
     let b_51 = book(0.51, 0.52);
@@ -1380,7 +1380,7 @@ fn holder_breakeven_lock_protects_reversals_after_18_pct_gain_with_wick_guard() 
         ExitConfig::default()
             .holder_view()
             .holder_breakeven_trigger_pct,
-        dec!(30)
+        Decimal::ZERO
     );
     let hv = ExitConfig {
         holder_breakeven_trigger_pct: dec!(18),
@@ -1718,7 +1718,11 @@ fn conditional_stop_loss_guard_blocks_last_minute_and_wide_spread() {
 
 #[test]
 fn holder_view_protects_low_price_convexity_entry_from_pct_stop() {
-    let hv = ExitConfig::default().holder_view();
+    let hv = ExitConfig {
+        holder_stop_pct: HOLDS_STOP_PCT,
+        ..ExitConfig::default()
+    }
+    .holder_view();
     assert_eq!(hv.stop_loss_pct, dec!(60));
     assert_eq!(hv.floor_stop_price, Decimal::ZERO);
 

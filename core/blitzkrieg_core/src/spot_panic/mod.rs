@@ -1046,8 +1046,11 @@ impl SpotPanicGuard {
         }
 
         // 2. 5-second short-window reversal veto (never buy into an active pullback) for >= 0.45.
+        //    Exempt contrarian/reversion fade makers that intentionally enter into pullbacks.
         let dir_sign = if is_up { 1.0 } else { -1.0 };
-        if let Some(r5) = self.spot_return_bps(asset, 5_000, now_ms) {
+        if !Self::is_contrarian_fade_strategy(strategy)
+            && let Some(r5) = self.spot_return_bps(asset, 5_000, now_ms)
+        {
             let signed_5 = r5 * dir_sign;
             if signed_5 < SMART_ROUTE_MIN_5S_RETURN_BPS {
                 return Some(format!(
