@@ -98,6 +98,7 @@ impl Core {
     /// byte-identical.
     pub(crate) fn run_stale_maker_entry_sweep(&mut self, now_ms: i64) {
         const MAKER_ENTRY_ADVERSE_5S_SPOT_BPS: f64 = -15.0;
+        const CONTRARIAN_ADVERSE_5S_SHOCK_BPS: f64 = -25.0;
         if self.replay_sched() && !self.spot_panic_guard.auto_route_enabled() {
             return;
         }
@@ -173,9 +174,14 @@ impl Core {
                 }
                 b.best_bid().filter(|px| *px > Decimal::ZERO)
             });
+            let adverse_5s_thresh =
+                if crate::spot_panic::SpotPanicGuard::is_contrarian_fade_strategy(&o.strategy) {
+                    CONTRARIAN_ADVERSE_5S_SHOCK_BPS
+                } else {
+                    MAKER_ENTRY_ADVERSE_5S_SPOT_BPS
+                };
             let adverse_spot_5s = auto_route
                 && !is_pair_strategy
-                && !crate::spot_panic::SpotPanicGuard::is_contrarian_fade_strategy(&o.strategy)
                 && self
                     .spot_panic_guard
                     .spot_return_bps(&o.asset, 5_000, now_ms)
@@ -188,7 +194,7 @@ impl Core {
                         } else {
                             -1.0
                         };
-                        r5 * dir_sign <= MAKER_ENTRY_ADVERSE_5S_SPOT_BPS
+                        r5 * dir_sign <= adverse_5s_thresh
                     });
             let reason = if adverse_spot_5s {
                 Some("adverse_spot_5s")
