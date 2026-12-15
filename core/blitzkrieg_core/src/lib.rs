@@ -19,6 +19,8 @@
 #![recursion_limit = "256"]
 
 pub mod account;
+/// Feature Store and automated 100-candidate/day Alpha Factory funnel.
+pub mod alpha_factory;
 /// Orthogonal Alpha taxonomy, Jaccard clone deduplication, and Binance N(d2) skewed pricer.
 pub mod alpha_taxonomy;
 /// Six-way anti-overfitting gate (IS/OOS/Rolling/Month/Asset/Market + DSR/FDR) and Alpha Half-Life engine.
