@@ -21,6 +21,8 @@
 pub mod account;
 /// Orthogonal Alpha taxonomy, Jaccard clone deduplication, and Binance N(d2) skewed pricer.
 pub mod alpha_taxonomy;
+/// Six-way anti-overfitting gate (IS/OOS/Rolling/Month/Asset/Market + DSR/FDR) and Alpha Half-Life engine.
+pub mod anti_overfit;
 /// v0.3 E25 (#331): the four-gate suggestion→decision pipeline (§3). The
 /// strategy advises; the kernel adjudicates; every suggestion is audited.
 pub mod arbitration;
