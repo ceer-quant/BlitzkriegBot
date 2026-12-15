@@ -132,7 +132,7 @@ fn probe_50u_1000_trades_passes_mdd_under_5pct_sharpe_over_2_and_zero_orphan_wip
         core.book_snapshot(
             &tok,
             vec![(entry_px - dec!(0.01), dec!(100))],
-            vec![(entry_px + dec!(0.02), dec!(100))],
+            vec![(entry_px + dec!(0.01), dec!(100))],
             ts,
         );
         let (_, st_in) = core
