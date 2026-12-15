@@ -809,9 +809,9 @@ fn core_high_conviction_gate_enforces_90pct_win_prob_l2_depth_and_10s_cliff_slee
         vec![(dec!(0.08), dec!(1000))],
         t_now + 200,
     );
-    let err_low = core
-        .place(make_req("down", dec!(0.05), "k-low"), 0, t_now + 200)
-        .unwrap_err();
+    let mut low_req = make_req("down", dec!(0.05), "k-low");
+    low_req.condition_id = "cond-hc-low".into();
+    let err_low = core.place(low_req, 0, t_now + 200).unwrap_err();
     assert!(
         err_low
             .message
@@ -990,19 +990,109 @@ fn smart_route_ev_quality_suppresses_wide_spread_short_reversal_and_weak_momentu
         .expect("severe 60s counter-trend crash < -15 bps must be rejected");
     assert!(err_mom.contains("smart_route_weak_momentum"));
 
-    // Mid-round (< 0.80) makers and pair_* remain exempt.
+    // Mid-band (0.45..0.79) entries:
+    // - Wide spread (>2c) and active 5s spot reversal (< -2 bps) ARE rejected.
+    // - Tight spread + calm 5s spot IS admitted even during a 60s counter-trend drop
+    //   (mean-reversion friendly).
+    let err_mid_sp = g
+        .blocks_smart_route_ev_quality(
+            "ETH",
+            "reversion_fade_5m_maker",
+            true,
+            dec!(0.55),
+            Some(dec!(0.52)),
+            Some(dec!(0.56)),
+            90,
+            t3,
+        )
+        .expect("mid-band 0.55 with 4c wide spread must be rejected");
+    assert!(err_mid_sp.contains("smart_route_wide_spread"));
+
+    let err_mid_rev = g
+        .blocks_smart_route_ev_quality(
+            "BTC",
+            "steady_anchor_5m_maker",
+            true,
+            dec!(0.58),
+            Some(dec!(0.57)),
+            Some(dec!(0.59)),
+            90,
+            t2,
+        )
+        .expect("mid-band 0.58 with active 5s reversal must be rejected");
+    assert!(err_mid_rev.contains("smart_route_short_reversal"));
+
     assert!(
         g.blocks_smart_route_ev_quality(
             "ETH",
             "reversion_fade_5m_maker",
             true,
-            dec!(0.45),
-            Some(dec!(0.40)),
-            Some(dec!(0.46)),
+            dec!(0.50),
+            Some(dec!(0.49)),
+            Some(dec!(0.51)),
+            90,
+            t3,
+        )
+        .is_none(),
+        "mid-band 0.50 with tight spread and non-reversing 5s must not be blocked by 60s drop"
+    );
+
+    // Low-price (< 0.45) makers and pair_* remain exempt.
+    assert!(
+        g.blocks_smart_route_ev_quality(
+            "ETH",
+            "reversion_fade_5m_maker",
+            true,
+            dec!(0.42),
+            Some(dec!(0.38)),
+            Some(dec!(0.44)),
             90,
             t3,
         )
         .is_none()
+    );
+    assert!(
+        g.blocks_smart_route_ev_quality(
+            "ETH",
+            "pair_mid_5m_maker",
+            true,
+            dec!(0.55),
+            Some(dec!(0.50)),
+            Some(dec!(0.56)),
+            90,
+            t3,
+        )
+        .is_none()
+    );
+}
+
+#[test]
+fn strategy_group_size_scale_throttles_contrarian_fade_only_under_auto_route() {
+    let mut g = SpotPanicGuard::default();
+    assert_eq!(
+        g.strategy_group_size_scale("reversion_fade_5m_maker"),
+        CONTRARIAN_FADE_SIZE_SCALE
+    );
+    assert_eq!(
+        g.strategy_group_size_scale("consensus_fade_5m_maker"),
+        CONTRARIAN_FADE_SIZE_SCALE
+    );
+    assert_eq!(
+        g.strategy_group_size_scale("steady_consensus_5m_maker"),
+        Decimal::ONE
+    );
+    assert_eq!(
+        g.strategy_group_size_scale("calm_favorite_5m_maker"),
+        Decimal::ONE
+    );
+    assert_eq!(
+        g.strategy_group_size_scale("pair_mid_5m_maker"),
+        Decimal::ONE
+    );
+    g.set_auto_route(false);
+    assert_eq!(
+        g.strategy_group_size_scale("reversion_fade_5m_maker"),
+        Decimal::ONE
     );
 }
 

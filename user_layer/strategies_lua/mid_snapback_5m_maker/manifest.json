@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "483105b03ae155eb04957648c040d9719a0e9ec9f56823af07fc0256cdb1ef46",
+  "sha256": "4f727ebfa913a1733f4fcf00bd45126c9f8784c00ff3437cf01667d666349a1f",
   "author": "BlitzkriegBot",
   "description": "V-Snapback Inflection 5m: catches short-term spot exhaustion (20s move >= 5 bps reversing >= 2.5 bps in 5s) by crossing tight ask in 0.24-0.54 convexity zone.",
   "holds_to_settlement": true,
@@ -43,7 +43,7 @@
     },
     "max_time_left": {
       "type": "int",
-      "default": "245",
+      "default": "180",
       "min": "30",
       "max": "285"
     },

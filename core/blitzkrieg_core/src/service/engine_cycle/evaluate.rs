@@ -1961,6 +1961,9 @@ impl Core {
         let mut payoff_scale = self
             .spot_panic_guard
             .payoff_size_scale(strategy_name, req.price);
+        let group_scale = self
+            .spot_panic_guard
+            .strategy_group_size_scale(strategy_name);
         let mut dd_scale = Decimal::ONE;
         let mut kelly_scale = Decimal::ONE;
         let mut corr_scale = Decimal::ONE;
@@ -2169,6 +2172,7 @@ impl Core {
         }
         let downside_scale = early_scale
             * payoff_scale
+            * group_scale
             * regime_scale
             * dd_scale
             * probation_scale
@@ -2215,6 +2219,7 @@ impl Core {
                     req_size = %req.size,
                     scaled = %scaled,
                     venue_floor = %venue_floor,
+                    group_scale = %group_scale,
                     dd_scale = %dd_scale,
                     probation_scale = %probation_scale,
                     calib_scale = %calib_scale,
@@ -2239,6 +2244,7 @@ impl Core {
                     price = %req.price,
                     early_scale = %early_scale,
                     payoff_scale = %payoff_scale,
+                    group_scale = %group_scale,
                     regime_scale = %regime_scale,
                     dd_scale = %dd_scale,
                     probation_scale = %probation_scale,

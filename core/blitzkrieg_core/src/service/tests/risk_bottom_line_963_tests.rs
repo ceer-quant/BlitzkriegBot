@@ -1240,6 +1240,193 @@ fn pair_strategy_single_leg_maker_is_exempt_from_stale_maker_entry_sweep() {
 }
 
 #[test]
+fn stale_maker_entry_sweep_cancels_resting_directional_buy_on_adverse_5s_spot_move() {
+    let mut c = Core::new(CoreConfig {
+        risk: RiskConfig {
+            max_order_notional: dec!(100),
+            ..Default::default()
+        },
+        dry_seed_balance: dec!(1000),
+        maker_entry_stale_ttl_ms: 60_000,
+        maker_entry_max_drift: dec!(0.10),
+        ..Default::default()
+    });
+    c.spot_panic_guard =
+        crate::spot_panic::SpotPanicGuard::new(crate::spot_panic::SpotPanicConfig {
+            auto_route: true,
+            ..Default::default()
+        });
+    c.hedge_config.enabled = true;
+    c.set_balance(dec!(1000));
+    let t0 = 1_700_000_000_000i64;
+
+    // Seed calm BTC spot (>= 3 samples for 5s return window) so auto_route is Calm.
+    c.spot_panic_guard.on_spot("BTC", dec!(60_000), t0 - 2_000);
+    c.spot_panic_guard.on_spot("BTC", dec!(60_000), t0);
+    c.book_snapshot(
+        "tok-btc-up",
+        vec![(dec!(0.50), dec!(100))],
+        vec![(dec!(0.52), dec!(100))],
+        t0,
+    );
+    c.book_snapshot(
+        "tok-btc-dn",
+        vec![(dec!(0.48), dec!(100))],
+        vec![(dec!(0.50), dec!(100))],
+        t0,
+    );
+    c.book_snapshot(
+        "tok-pair-up",
+        vec![(dec!(0.46), dec!(100))],
+        vec![(dec!(0.48), dec!(100))],
+        t0,
+    );
+
+    let mut up_req = fault_order_on("tok-btc-up", "BTC", "up", dec!(0.50), dec!(10), "adv5s-up");
+    up_req.condition_id = "cond-adv-up".into();
+    up_req.mode = FillPolicy::Maker;
+    up_req.strategy = "steady_consensus_5m_maker".into();
+    let (up_id, _) = c.place(up_req, -1, t0).expect("up directional rests");
+
+    let mut dn_req = fault_order_on(
+        "tok-btc-dn",
+        "BTC",
+        "down",
+        dec!(0.48),
+        dec!(10),
+        "adv5s-dn",
+    );
+    dn_req.condition_id = "cond-adv-dn".into();
+    dn_req.mode = FillPolicy::Maker;
+    dn_req.strategy = "calm_favorite_5m_maker".into();
+    let (dn_id, _) = c.place(dn_req, -1, t0).expect("down directional rests");
+
+    let mut pair_req = fault_order_on(
+        "tok-pair-up",
+        "BTC",
+        "up",
+        dec!(0.46),
+        dec!(10),
+        "adv5s-pair",
+    );
+    pair_req.condition_id = "cond-adv-pair".into();
+    pair_req.mode = FillPolicy::Maker;
+    pair_req.strategy = "pair_mid_5m_maker".into();
+    let (pair_id, _) = c.place(pair_req, -1, t0).expect("pair rests");
+
+    // 3s later, BTC drops -6 bps (60000 -> 59964): adverse for UP, favorable for DOWN.
+    let t1 = t0 + 3_000;
+    c.spot_panic_guard.on_spot("BTC", dec!(59_964), t1);
+    c.run_stale_maker_entry_sweep(t1);
+
+    assert_eq!(
+        c.ome().get(&up_id).map(|o| o.status),
+        Some(OrderStatus::Cancelled),
+        "adverse 5s spot move (<= -4 bps) must cancel resting directional Maker BUY"
+    );
+    assert_eq!(
+        c.ome().get(&dn_id).map(|o| o.status),
+        Some(OrderStatus::Live),
+        "favorable 5s spot move must keep resting directional Maker BUY live"
+    );
+    assert_eq!(
+        c.ome().get(&pair_id).map(|o| o.status),
+        Some(OrderStatus::Live),
+        "pair_* maker leg remains exempt from adverse 5s spot sweep"
+    );
+}
+
+#[test]
+fn smart_route_condition_dedup_blocks_opposite_self_hedge_and_same_asset_stack() {
+    let mut c = Core::new(CoreConfig {
+        risk: RiskConfig {
+            max_order_notional: dec!(100),
+            ..Default::default()
+        },
+        dry_seed_balance: dec!(1000),
+        positions: PositionConfig {
+            max_positions: 10,
+            max_positions_per_asset: 5,
+            max_same_direction_per_round: 5,
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+    c.spot_panic_guard =
+        crate::spot_panic::SpotPanicGuard::new(crate::spot_panic::SpotPanicConfig {
+            auto_route: true,
+            ..Default::default()
+        });
+    c.set_balance(dec!(1000));
+    let t0 = 1_700_000_000_000i64;
+    let slot = 1_700_000_000i64;
+    c.spot_panic_guard.on_spot("BTC", dec!(60_000), t0);
+
+    c.book_snapshot(
+        "tok-btc-up",
+        vec![(dec!(0.50), dec!(100))],
+        vec![(dec!(0.52), dec!(100))],
+        t0,
+    );
+    c.book_snapshot(
+        "tok-btc-dn",
+        vec![(dec!(0.48), dec!(100))],
+        vec![(dec!(0.50), dec!(100))],
+        t0,
+    );
+    c.book_snapshot(
+        "tok-btc-up-2",
+        vec![(dec!(0.50), dec!(100))],
+        vec![(dec!(0.52), dec!(100))],
+        t0,
+    );
+
+    let mut first = fault_order_on("tok-btc-up", "BTC", "up", dec!(0.50), dec!(5), "dedup-1");
+    first.mode = FillPolicy::Maker;
+    first.condition_id = "cond-btc-r1".into();
+    first.round_slot = slot;
+    first.strategy = "steady_consensus_5m_maker".into();
+    c.place(first, -1, t0)
+        .expect("first directional entry rests");
+
+    // Opposite direction on the same condition_id must be blocked (no self-hedging across strategies).
+    let mut opp = fault_order_on(
+        "tok-btc-dn",
+        "BTC",
+        "down",
+        dec!(0.50),
+        dec!(5),
+        "dedup-opp",
+    );
+    opp.condition_id = "cond-btc-r1".into();
+    opp.round_slot = slot;
+    opp.strategy = "reversion_fade_5m_maker".into();
+    let err_opp = c.place(opp, 0, t0).unwrap_err();
+    assert!(
+        err_opp.message.contains("smart_route_condition_dedup"),
+        "expected opposite-direction self-hedge block, got: {err_opp}"
+    );
+
+    // Same direction on the same asset in the same round must be blocked even with a different condition_id.
+    let mut stack = fault_order_on(
+        "tok-btc-up-2",
+        "BTC",
+        "up",
+        dec!(0.52),
+        dec!(5),
+        "dedup-stack",
+    );
+    stack.condition_id = "cond-btc-alt".into();
+    stack.round_slot = slot;
+    stack.strategy = "calm_favorite_5m_maker".into();
+    let err_stack = c.place(stack, 0, t0).unwrap_err();
+    assert!(
+        err_stack.message.contains("smart_route_condition_dedup"),
+        "expected same-asset same-direction stacking block, got: {err_stack}"
+    );
+}
+
+#[test]
 fn pair_strategy_completion_allows_one_dollar_or_above_for_stop_loss_hedge() {
     let mut c = Core::new(CoreConfig {
         risk: RiskConfig {
@@ -1519,17 +1706,46 @@ fn tiered_quant_sizing_uses_total_equity_allows_kelly_upside_and_respects_probat
     );
 
     // 2. Strong positive Kelly edge at 0.55 (fair prob > 0.80) scales UP above 10 shares
-    //    even though cash balance fell to $75 (total equity is still $100 -> dd_scale = 1.0).
+    //    for a core steady strategy even though cash balance fell to $75 (total equity is still $100 -> dd_scale = 1.0).
     let mut strong = fault_order_on("tok-up-k", "BTC", "up", dec!(0.55), dec!(10), "kelly-up");
     strong.mode = FillPolicy::Maker;
-    strong.strategy = "reversion_fade_5m_maker".into();
+    strong.strategy = "steady_consensus_5m_maker".into();
     strong.round_slot = slot;
-    assert!(c.apply_tiered_quant_sizing(&mut strong, "reversion_fade_5m_maker", 100, true, t_now));
+    assert!(c.apply_tiered_quant_sizing(
+        &mut strong,
+        "steady_consensus_5m_maker",
+        100,
+        true,
+        t_now
+    ));
     assert!(
         strong.size > dec!(10) && strong.size <= dec!(13.5),
         "positive Kelly edge must scale above default 10 shares, got {}",
         strong.size
     );
+
+    // 2b. Low-price contrarian/fade maker carries 0.65x strategy-group throttle under auto_route,
+    //     sizing strictly smaller than the core steady strategy under identical edge.
+    c.spot_panic_guard.set_auto_route(true);
+    let mut fade = fault_order_on(
+        "tok-up-fade",
+        "BTC",
+        "up",
+        dec!(0.55),
+        dec!(10),
+        "kelly-fade",
+    );
+    fade.mode = FillPolicy::Maker;
+    fade.strategy = "reversion_fade_5m_maker".into();
+    fade.round_slot = slot;
+    assert!(c.apply_tiered_quant_sizing(&mut fade, "reversion_fade_5m_maker", 100, true, t_now));
+    assert!(
+        fade.size < strong.size,
+        "contrarian fade strategy must size smaller ({}) than core steady ({}) under auto_route",
+        fade.size,
+        strong.size
+    );
+    c.spot_panic_guard.set_auto_route(false);
 
     // 3. Admitted Probation strategy applies 0.25x throttle and is NOT clobbered back to min_shares=10.
     c.lifecycle_registry.admit("late_drift_5m_maker");
