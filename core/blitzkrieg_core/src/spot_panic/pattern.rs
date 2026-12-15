@@ -9,7 +9,7 @@
 use super::{BID_DRAIN_WINDOW_MS, SpotPanicGuard, SpotPanicLevel, WINDOW_1M_MS, WINDOW_3M_MS};
 
 const WINDOW_SQUEEZE_FAST_MS: i64 = 45_000;
-const PATTERN_DWELL_MS: i64 = 300_000;
+const PATTERN_DWELL_MS: i64 = 30_000;
 const MIN_ER_SAMPLES: usize = 4;
 
 /// Microstructure price-action & liquidity pattern detected in real time.
@@ -36,8 +36,8 @@ impl MarketPattern {
         }
     }
 
-    /// Whether this pattern represents defensive/stress microstructure
-    /// (still subject to `PATTERN_DWELL_MS` hysteresis to prevent pool thrashing).
+    /// Defensive patterns preempt dwell hysteresis immediately so protective
+    /// routing reacts to washouts or localized depth vacuums without delay.
     pub fn is_defensive(self) -> bool {
         matches!(self, Self::ChopWhipsaw | Self::ThinBookStress)
     }
@@ -144,9 +144,8 @@ impl SpotPanicGuard {
         }
     }
 
-    /// Advances the microstructure pattern state machine with uniform 300s
-    /// (1 full 5m round) dwell hysteresis across all pattern transitions so
-    /// transient whipsaw/depth flickers cannot thrash the active strategy pool.
+    /// Advances the microstructure pattern state machine with 30s dwell
+    /// hysteresis (defensive patterns preempt immediately).
     pub(super) fn refresh_market_pattern(&mut self, now_ms: i64) {
         if !self.cfg.enabled || now_ms <= 0 {
             return;
@@ -164,7 +163,9 @@ impl SpotPanicGuard {
             self.pattern_state.reason = reason;
             return;
         }
-        if now_ms >= self.pattern_state.hold_until_ms {
+        let can_switch = now_ms >= self.pattern_state.hold_until_ms
+            || (candidate.is_defensive() && !prev.is_defensive());
+        if can_switch {
             self.pattern_state.active = candidate;
             self.pattern_state.confidence_pct = conf;
             self.pattern_state.reason = reason;
@@ -193,10 +194,14 @@ impl SpotPanicGuard {
             MarketPattern::ChopWhipsaw => pool
                 .into_iter()
                 .filter(|&s| {
-                    !matches!(
-                        s,
-                        "late_drift_5m_maker" | "trend_pullback_5m_maker" | "btc_lead_lag_5m_taker"
-                    )
+                    s.starts_with("pair_")
+                        || matches!(
+                            s,
+                            "reversion_fade_5m_maker"
+                                | "squeeze_fade_5m_maker"
+                                | "consensus_fade_5m_maker"
+                                | "obi_pressure_5m_maker"
+                        )
                 })
                 .collect(),
             MarketPattern::VolSqueeze => pool
@@ -207,32 +212,17 @@ impl SpotPanicGuard {
                             s,
                             "vol_squeeze_5m_maker"
                                 | "squeeze_fade_5m_maker"
-                                | "mid_snapback_5m_maker"
                                 | "obi_pressure_5m_maker"
                         )
                 })
                 .collect(),
             MarketPattern::Divergence => pool
                 .into_iter()
-                .filter(|&s| {
-                    !matches!(
-                        s,
-                        "elevated_agree_5m_maker"
-                            | "late_drift_5m_maker"
-                            | "steady_consensus_5m_maker"
-                            | "calm_favorite_5m_maker"
-                            | "steady_anchor_5m_maker"
-                    )
-                })
+                .filter(|&s| !matches!(s, "elevated_agree_5m_maker" | "late_drift_5m_maker"))
                 .collect(),
             MarketPattern::ThinBookStress => pool
                 .into_iter()
-                .filter(|&s| {
-                    !matches!(
-                        s,
-                        "late_drift_5m_maker" | "trend_pullback_5m_maker" | "btc_lead_lag_5m_taker"
-                    )
-                })
+                .filter(|&s| s.starts_with("pair_") || s == "obi_pressure_5m_maker")
                 .collect(),
         }
     }
@@ -267,7 +257,7 @@ impl SpotPanicGuard {
     }
 
     fn classify_raw_pattern(&self, m: &MarketPatternMetrics) -> (MarketPattern, u8, String) {
-        if m.drained_tokens >= 2 && m.drained_tokens < self.cfg.drain_tokens_trigger {
+        if m.drained_tokens >= 1 && m.drained_tokens < self.cfg.drain_tokens_trigger {
             let conf = 75u8.saturating_add((m.drained_tokens as u8).saturating_mul(8).min(20));
             return (
                 MarketPattern::ThinBookStress,

@@ -674,20 +674,8 @@ impl std::error::Error for PolicyParseError {}
 /// quietly sit in the panel's receivable number forever.
 pub const RECEIVABLE_MAX_AGE_MS_DEFAULT: i64 = 172_800_000;
 
-/// Default production cold-start entry warmup window (60 seconds).
-pub const STARTUP_ENTRY_WARMUP_MS_DEFAULT: i64 = 60_000;
-
-/// Cold-start early-loss guard window after boot (15 minutes).
-pub const COLD_START_EARLY_WINDOW_MS: i64 = 900_000;
-
-/// Per-account entry cooldown after a losing trade inside the cold-start early window (1 round = 5 minutes).
-pub const COLD_START_LOSS_COOLDOWN_MS: i64 = 300_000;
-
-/// Number of initial closed trades kept in cold-start probe mode until the first win.
-pub const COLD_START_PROBE_TRADES: u32 = 2;
-
-/// Probe size multiplier for directional opening entries during cold-start probe mode (0.50x).
-pub const COLD_START_PROBE_SIZE_SCALE: Decimal = Decimal::from_parts(50, 0, 0, false, 2);
+/// Default production cold-start entry warmup window (15 seconds).
+pub const STARTUP_ENTRY_WARMUP_MS_DEFAULT: i64 = 15_000;
 
 /// Default stale TTL for single-leg resting Maker opening BUY orders (15 seconds).
 pub const MAKER_ENTRY_STALE_TTL_MS_DEFAULT: i64 = 15_000;

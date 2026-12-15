@@ -34,10 +34,6 @@ pub const MAX_POSITIONS_SETTING: &str = "positions.max_positions";
 pub const MIN_SHARES_SETTING: &str = "engine.min_shares";
 pub const MAX_SHARES_SETTING: &str = "engine.max_shares";
 
-/// The `account_settings` key carrying the cold-start shield warmup window
-/// in seconds (`0` = disabled, `1..=600` = enabled).
-pub const COLD_START_WARMUP_SEC_SETTING: &str = "cold_start.warmup_sec";
-
 /// The `account_settings` key carrying an account's round-duration anchor in
 /// seconds — the `ACCOUNT_<ID>_ROUND_DURATION_SEC` key's DB twin (same
 /// spelling the SQLite store backend uses, one name for one fact).

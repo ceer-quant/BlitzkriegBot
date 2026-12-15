@@ -138,17 +138,6 @@ pub struct LuaManifest {
     /// package keeps today's `MakerThenTaker` behaviour byte-identically.
     #[serde(default)]
     pub entry_maker: bool,
-    /// Optional per-strategy MakerThenTaker escalation timeout in milliseconds
-    /// (e.g. `500` ms Maker buffer for momentum strategies before escalating
-    /// to Taker). `None` keeps the kernel-wide `entry_maker_timeout_ms`.
-    #[serde(default)]
-    pub entry_maker_timeout_ms: Option<i64>,
-    /// Passive repricing guard: when `true`, the kernel clamps opening passive
-    /// BUY limits strictly below live `best_ask` (`best_ask - 0.01`) so a
-    /// 1-tick downward move between Lua eval and OME admission does not fire
-    /// tick-0 `WouldCross` Taker escalation. Default `false`.
-    #[serde(default)]
-    pub passive_reprice: bool,
     /// Entry-gate exemptions (E2-b, the dylib declaration surface's Lua
     /// mirror). Default: nothing declared = fully gated.
     #[serde(default)]
@@ -322,10 +311,6 @@ pub struct LoadedLua {
     /// every entry this strategy emits is submitted post-only and never
     /// escalates to taker.
     pub entry_maker: bool,
-    /// Optional per-strategy MakerThenTaker escalation timeout override (ms).
-    pub entry_maker_timeout_ms: Option<i64>,
-    /// Passive repricing guard declaration (`false` when absent).
-    pub passive_reprice: bool,
     /// The manifest's entry-gate exemptions. `none()` when absent — every
     /// existing package keeps today's fully-gated behaviour.
     pub gate_exemptions: GateExemptions,
@@ -532,8 +517,6 @@ pub fn load_lua_package(dir: &Path) -> Result<LoadedLua, String> {
         atomic_batch: manifest.atomic_batch,
         trailing_exit: manifest.trailing_exit,
         entry_maker: manifest.entry_maker,
-        entry_maker_timeout_ms: manifest.entry_maker_timeout_ms,
-        passive_reprice: manifest.passive_reprice,
         gate_exemptions: GateExemptions {
             timing: manifest.gate_exemptions.timing,
             momentum: manifest.gate_exemptions.momentum,
@@ -580,11 +563,6 @@ pub struct LuaEngineAdapter {
     /// entry this strategy emits is submitted post-only (`FillPolicy::Maker`)
     /// and never escalates to taker. `false` = today's `MakerThenTaker`.
     entry_maker: bool,
-    /// Optional per-strategy MakerThenTaker escalation timeout override (ms).
-    entry_maker_timeout_ms: Option<i64>,
-    /// Passive repricing guard: clamp opening passive BUY limits strictly below
-    /// live `best_ask` (`best_ask - 0.01`) before OME admission.
-    passive_reprice: bool,
     /// The strategy's cell of the shared ParamRegistry, when one is attached
     /// (E2-c plumbing; a cell exists only for strategies that declared
     /// evolvable knobs).
@@ -660,8 +638,6 @@ impl LuaEngineAdapter {
             consumes_pair_book_stats: false,
             trailing_exit: None,
             entry_maker: false,
-            entry_maker_timeout_ms: None,
-            passive_reprice: false,
             params_cell: None,
             defaults: tunables,
             string_names,
@@ -699,8 +675,6 @@ impl LuaEngineAdapter {
             consumes_pair_book_stats: false,
             trailing_exit: None,
             entry_maker: false,
-            entry_maker_timeout_ms: None,
-            passive_reprice: false,
             params_cell: None,
             defaults: tunables,
             string_names: Vec::new(),
@@ -768,19 +742,6 @@ impl LuaEngineAdapter {
     /// chase a `MakerThenTaker` entry arms never exists for this package.
     pub fn declare_entry_maker(mut self, entry_maker: bool) -> Self {
         self.entry_maker = entry_maker;
-        self
-    }
-
-    /// Stamp the manifest's optional per-strategy MakerThenTaker escalation
-    /// timeout override in milliseconds.
-    pub fn declare_entry_maker_timeout_ms(mut self, timeout_ms: Option<i64>) -> Self {
-        self.entry_maker_timeout_ms = timeout_ms;
-        self
-    }
-
-    /// Stamp the manifest's passive repricing guard declaration.
-    pub fn declare_passive_reprice(mut self, passive_reprice: bool) -> Self {
-        self.passive_reprice = passive_reprice;
         self
     }
 
@@ -1183,14 +1144,6 @@ impl EngineStrategy for LuaEngineAdapter {
         self.entry_maker
     }
 
-    fn entry_maker_timeout_ms(&self) -> Option<i64> {
-        self.entry_maker_timeout_ms
-    }
-
-    fn passive_reprice(&self) -> bool {
-        self.passive_reprice
-    }
-
     fn atomic_batch(&self) -> bool {
         self.atomic_batch
     }
@@ -1286,8 +1239,6 @@ impl EngineStrategy for LuaEngineAdapter {
             source,
             holds_to_settlement: self.holds_to_settlement,
             entry_maker: self.entry_maker,
-            entry_maker_timeout_ms: self.entry_maker_timeout_ms,
-            passive_reprice: self.passive_reprice,
             atomic_batch: self.atomic_batch,
             gate_exemptions: self.gate_exemptions,
             fee_cell: Arc::clone(&self.fee_cell),
@@ -1377,8 +1328,6 @@ struct LuaShadowFactory {
     source: PackageSource,
     holds_to_settlement: bool,
     entry_maker: bool,
-    entry_maker_timeout_ms: Option<i64>,
-    passive_reprice: bool,
     atomic_batch: bool,
     gate_exemptions: GateExemptions,
     fee_cell: Arc<Mutex<Option<FeeScheduleView>>>,
@@ -1412,8 +1361,6 @@ impl ShadowFactory for LuaShadowFactory {
         let twin = LuaEngineAdapter::new_with_fee(twin, bag, Arc::clone(&self.fee_cell))
             .declare(self.holds_to_settlement, self.gate_exemptions)
             .declare_entry_maker(self.entry_maker)
-            .declare_entry_maker_timeout_ms(self.entry_maker_timeout_ms)
-            .declare_passive_reprice(self.passive_reprice)
             .declare_atomic_batch(self.atomic_batch);
         Some(Box::new(twin))
     }

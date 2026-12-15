@@ -971,24 +971,6 @@ impl Engine {
             .is_some_and(|s| s.strategy.entry_maker())
     }
 
-    /// Optional per-strategy MakerThenTaker escalation timeout in milliseconds.
-    pub fn strategy_entry_maker_timeout_ms(&self, name: &str) -> Option<i64> {
-        self.strategies
-            .iter()
-            .find(|s| s.strategy.name() == name)
-            .and_then(|s| s.strategy.entry_maker_timeout_ms())
-            .filter(|ms| *ms > 0)
-    }
-
-    /// Whether the named strategy clamps passive BUY limits strictly below live
-    /// `best_ask` at admission to prevent tick-0 `WouldCross` Taker escalation.
-    pub fn strategy_passive_reprice(&self, name: &str) -> bool {
-        self.strategies
-            .iter()
-            .find(|s| s.strategy.name() == name)
-            .is_some_and(|s| s.strategy.passive_reprice())
-    }
-
     /// RFC-645 A-1 (决议③): whether the named strategy's DECLARATION to
     /// consume the pair-book statistics surface is ACCEPTED. The predicate is
     /// deliberately three-legged and fail-closed:

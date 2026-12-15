@@ -15,9 +15,8 @@
 //!      drawdown-penalized EV score `> 0`.
 //!    - Retirement (`Probation | Active -> Retired`): `verified_max_drawdown_usd >
 //!      max_retirement_drawdown_usd`, OR rolling window (`>= min_retirement_trades`)
-//!      has 95% Bootstrap CI `upper_95 < 0` or (`mean < retirement_ev_floor_usd`
-//!      with negative verified net PnL), OR operator `force_retire = true`.
-//!      Auto-disables and archives an immutable
+//!      has 95% Bootstrap CI `upper_95 < 0` or `lower_95 < retirement_ev_floor_usd`,
+//!      OR operator `force_retire = true`. Auto-disables and archives an immutable
 //!      [`ArchivedStrategyRecord`].
 //! 3. **No-bypass monotonic override**: [`OperatorGateOverride`] can ONLY tighten
 //!    thresholds or force retirement (`apply_tighten_only`), never loosen or bypass
@@ -307,15 +306,10 @@ pub fn evaluate_lifecycle_gate(
                     "rolling_ev_negative_ci: rolling_n={} upper_95=${} < 0",
                     rci.sample_size, rci.upper_95
                 ))
-            } else if rci.mean < eff_cfg.retirement_ev_floor_usd
-                && ev_report.verified_net_pnl_usd < Decimal::ZERO
-            {
+            } else if rci.lower_95 < eff_cfg.retirement_ev_floor_usd {
                 Some(format!(
-                    "rolling_ev_floor_breach: rolling_n={} mean=${} < floor=${} (net_pnl=${})",
-                    rci.sample_size,
-                    rci.mean,
-                    eff_cfg.retirement_ev_floor_usd,
-                    ev_report.verified_net_pnl_usd
+                    "rolling_ev_floor_breach: rolling_n={} lower_95=${} < floor=${}",
+                    rci.sample_size, rci.lower_95, eff_cfg.retirement_ev_floor_usd
                 ))
             } else {
                 None
@@ -525,31 +519,11 @@ impl StrategyLifecycleRegistry {
         }
     }
 
-    /// Detects pre-PR-#749 legacy false-burial records where a net-profitable
-    /// high-variance strategy (e.g. `obi_pressure_5m_maker`, `reversion_fade_5m_maker`,
-    /// `squeeze_fade_5m_maker`) was erroneously retired purely because its 95%
-    /// bootstrap `lower_95` dipped below `-$0.50` while `verified_net_pnl_usd >= 0`.
-    fn is_legacy_false_ev_floor_burial(rec: &ArchivedStrategyRecord) -> bool {
-        rec.reason.starts_with("rolling_ev_floor_breach:")
-            && rec.reason.contains("lower_95=")
-            && rec.ev_report.verified_net_pnl_usd >= Decimal::ZERO
-    }
-
     /// Restore persisted degradation timers and archived graveyard records across
     /// process restarts. Preserves the earliest non-zero degradation timestamp per
-    /// strategy and keeps every validly archived strategy in `Retired` state, while
-    /// self-healing legacy pre-#749 false `lower_95` burials of profitable strategies.
+    /// strategy and keeps every archived strategy in `Retired` state.
     pub fn import_persistence_state(&mut self, state: LifecyclePersistenceState) {
         for rec in state.archived {
-            if Self::is_legacy_false_ev_floor_burial(&rec) {
-                tracing::warn!(
-                    strategy = %rec.strategy,
-                    verified_net_pnl_usd = %rec.ev_report.verified_net_pnl_usd,
-                    reason = %rec.reason,
-                    "lifecycle_graveyard: ignoring legacy false-burial record for net-profitable strategy"
-                );
-                continue;
-            }
             self.states
                 .insert(rec.strategy.clone(), LifecycleState::Retired);
             self.degraded_since_ms.remove(&rec.strategy);
@@ -996,101 +970,5 @@ mod tests {
             reg.active_size_scale("mined_calm_late_lockin"),
             Decimal::ONE
         );
-    }
-
-    #[test]
-    fn profitable_high_variance_strategy_is_never_retired_by_ev_floor() {
-        let mut reg = StrategyLifecycleRegistry::new(LifecycleGateConfig::default());
-        // 31 trades across distinct 5m rounds: 26 wins of +$7.00 and 5 losses of -$22.00
-        // -> net PnL = +$72.00 (mean +$2.32/trade), wide binary-option variance so lower_95 < -$0.50.
-        // Must NOT be retired by `rolling_ev_floor_breach`.
-        let t0 = 1_700_000_000_000i64;
-        let trades: Vec<_> = (0..31)
-            .map(|i| {
-                let pnl = if i % 6 == 0 && i > 0 {
-                    dec!(-22.00)
-                } else {
-                    dec!(7.00)
-                };
-                let mut t = make_trade("obi_pressure_5m_maker", i, pnl, false);
-                t.exit_time = t0 + i * 300_000;
-                t.entry_time = t.exit_time - 30_000;
-                t
-            })
-            .collect();
-        let d = reg.evaluate_and_apply("obi_pressure_5m_maker", &trades, t0 + 31 * 300_000);
-        let rci = d.rolling_bootstrap_ci.as_ref().expect("rolling CI present");
-        assert!(
-            rci.mean > dec!(2.0),
-            "expected strong positive mean, got {}",
-            rci.mean
-        );
-        assert!(
-            rci.lower_95 < dec!(-0.50),
-            "test setup expects wide CI lower_95 < -$0.50, got {}",
-            rci.lower_95
-        );
-        assert_ne!(
-            d.next_state,
-            LifecycleState::Retired,
-            "profitable high-variance strategy must not be retired: {}",
-            d.reason
-        );
-        assert!(d.archived_record.is_none());
-    }
-
-    #[test]
-    fn import_persistence_state_heals_legacy_false_ev_floor_burial_of_profitable_strategies() {
-        let mut reg = StrategyLifecycleRegistry::new(LifecycleGateConfig::default());
-        let mut profitable_ev = empty_ev_report("obi_pressure_5m_maker");
-        profitable_ev.total_trades = 31;
-        profitable_ev.verified_trades = 31;
-        profitable_ev.total_net_pnl_usd = dec!(79.81);
-        profitable_ev.verified_net_pnl_usd = dec!(79.81);
-
-        let mut losing_ev = empty_ev_report("bad_bleeder_5m_maker");
-        losing_ev.total_trades = 30;
-        losing_ev.verified_trades = 30;
-        losing_ev.total_net_pnl_usd = dec!(-45.00);
-        losing_ev.verified_net_pnl_usd = dec!(-45.00);
-
-        let persisted = LifecyclePersistenceState {
-            degraded_since_ms: BTreeMap::new(),
-            archived: vec![
-                ArchivedStrategyRecord {
-                    strategy: "obi_pressure_5m_maker".to_string(),
-                    retired_at_ms: 1_797_264_422_814,
-                    previous_state: LifecycleState::Probation,
-                    reason:
-                        "rolling_ev_floor_breach: rolling_n=31 lower_95=$-0.7646 < floor=$-0.50"
-                            .to_string(),
-                    ev_report: profitable_ev,
-                    rolling_bootstrap_ci: None,
-                },
-                ArchivedStrategyRecord {
-                    strategy: "bad_bleeder_5m_maker".to_string(),
-                    retired_at_ms: 1_797_264_422_814,
-                    previous_state: LifecycleState::Probation,
-                    reason: "rolling_ev_floor_breach: rolling_n=30 lower_95=$-2.50 < floor=$-0.50"
-                        .to_string(),
-                    ev_report: losing_ev,
-                    rolling_bootstrap_ci: None,
-                },
-            ],
-        };
-
-        reg.import_persistence_state(persisted);
-        assert_ne!(
-            reg.state_of("obi_pressure_5m_maker"),
-            LifecycleState::Retired,
-            "legacy lower_95 false burial of net-profitable strategy must self-heal on import"
-        );
-        assert_eq!(
-            reg.state_of("bad_bleeder_5m_maker"),
-            LifecycleState::Retired,
-            "genuinely losing strategy must remain retired"
-        );
-        assert_eq!(reg.archived_records().len(), 1);
-        assert_eq!(reg.archived_records()[0].strategy, "bad_bleeder_5m_maker");
     }
 }

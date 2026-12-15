@@ -310,11 +310,6 @@ pub struct Core {
     /// ignores it: its opening cash is the venue's, and its identity telescopes
     /// across polls instead.
     started_at_ms: i64,
-    /// Cold-start shield session counters (active only when `startup_entry_warmup_ms > 0`).
-    cold_start_closed_trades: u32,
-    cold_start_wins: u32,
-    /// Per-account entry cooldown triggered by an early loss within `COLD_START_EARLY_WINDOW_MS`.
-    cold_start_cooldown_until_ms: HashMap<String, i64>,
     /// Non-blocking bounded alert broadcaster to external NotifyPlugins.
     notify: Arc<crate::notify::NotifyDispatcher>,
     /// Optional mirror of every market-data event into a JSONL archive (P-1.3).
@@ -1021,8 +1016,6 @@ pub(super) fn build_lua_scope(
         .declare_atomic_batch(loaded.atomic_batch)
         .declare_trailing_exit(loaded.trailing_exit)
         .declare_entry_maker(loaded.entry_maker)
-        .declare_entry_maker_timeout_ms(loaded.entry_maker_timeout_ms)
-        .declare_passive_reprice(loaded.passive_reprice)
         // RFC-645 A-1: the arbiter package's statistics declaration follows
         // the name, exactly as the default-scope load path stamps it.
         .declare_pair_book_stats(name == ARB_STRATEGY);

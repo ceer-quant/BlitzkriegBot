@@ -367,7 +367,7 @@ function bk_evaluate()
     local min_px = num_param(params, "min_px", 0.25)
     local max_px = num_param(params, "max_px", 0.52)
     local min_tl = int_param_num(params, "min_time_left", 40)
-    local max_tl = int_param_num(params, "max_time_left", 180)
+    local max_tl = int_param_num(params, "max_time_left", 240)
     local min_r10 = num_param(params, "min_r10_bps", 6.5)
     local min_r5 = num_param(params, "min_r5_bps", 3.0)
     local min_open_ret = num_param(params, "min_open_ret_bps", 4.0)
@@ -410,7 +410,7 @@ function bk_evaluate()
                                     traded_cond[cid] = true
                                     out.entries[#out.entries + 1] = {
                                         token = tok,
-                                        price = fmt_px(((ba - bb) >= 0.0199) and (ba - 0.01) or bb),
+                                        price = fmt_px(ba),
                                         reason = "thin-book-anchor-5m-maker"
                                     }
                                 end

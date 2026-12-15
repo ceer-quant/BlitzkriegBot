@@ -1056,9 +1056,6 @@ impl Core {
             // instant, so "cash since the seed" and "trades since startedAtMs"
             // describe the same window.
             started_at_ms: now_ms(),
-            cold_start_closed_trades: 0,
-            cold_start_wins: 0,
-            cold_start_cooldown_until_ms: HashMap::new(),
             notify,
             event_archive,
             strategy_accounting: boot_strategy_accounting,

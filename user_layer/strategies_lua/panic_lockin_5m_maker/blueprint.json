@@ -6,7 +6,7 @@
   "meta": {
     "description": "Panic-Regime High-Vol Consensus Lock-In 5m: crosses tight ask in 0.72-0.91 during 20-95s left when 180s vol >= 20 bps, strike distance >= 15 bps, 15s spot >= +2 bps, and >= 3/4 basket assets agree.",
     "holds_to_settlement": true,
-    "entry_maker": true,
+    "entry_maker": false,
     "once_per_round": false,
     "thesis_death": false
   },

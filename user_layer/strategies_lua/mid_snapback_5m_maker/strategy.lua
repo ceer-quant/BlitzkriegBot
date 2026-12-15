@@ -365,7 +365,7 @@ function bk_evaluate()
     local min_px = num_param(params, "min_px", 0.24)
     local max_px = num_param(params, "max_px", 0.54)
     local min_tl = int_param_num(params, "min_time_left", 45)
-    local max_tl = int_param_num(params, "max_time_left", 180)
+    local max_tl = int_param_num(params, "max_time_left", 245)
     local min_r20 = num_param(params, "min_r20_bps", 5.0)
     local min_snap = num_param(params, "min_snap_5s_bps", 2.5)
     local max_spread = num_param(params, "max_spread", 0.02)
@@ -401,7 +401,7 @@ function bk_evaluate()
                                     traded_cond[cid] = true
                                     out.entries[#out.entries + 1] = {
                                         token = tok,
-                                        price = fmt_px(((ba - bb) >= 0.0199) and (ba - 0.01) or bb),
+                                        price = fmt_px(ba),
                                         reason = "mid-snapback-5m-maker"
                                     }
                                 end

@@ -80,9 +80,8 @@ impl Core {
         db: &crate::risk::account_store::AccountRiskDb,
     ) -> Result<(), String> {
         use crate::risk::account_store::{
-            COLD_START_WARMUP_SEC_SETTING, MAX_POSITIONS_SETTING, MAX_SHARES_SETTING,
-            MIN_SHARES_SETTING, ROUND_DURATION_SETTING, SIZE_PCT_SETTING, STRATEGIES_SETTING,
-            TRADING_WINDOWS_SETTING,
+            MAX_POSITIONS_SETTING, MAX_SHARES_SETTING, MIN_SHARES_SETTING, ROUND_DURATION_SETTING,
+            SIZE_PCT_SETTING, STRATEGIES_SETTING, TRADING_WINDOWS_SETTING,
         };
         let settings = db
             .load_settings()
@@ -144,18 +143,6 @@ impl Core {
                     }
                 }
                 self.sync_all_shadow_execution_friction();
-                if let Some(raw) = keys.get(COLD_START_WARMUP_SEC_SETTING) {
-                    match raw.trim().parse::<i64>() {
-                        Ok(sec) if (0..=600).contains(&sec) => {
-                            self.config.startup_entry_warmup_ms = sec * 1_000;
-                        }
-                        _ => tracing::warn!(
-                            account = %account_id,
-                            value = %raw,
-                            "account_settings cold_start.warmup_sec is out of [0, 600] or unparseable — boot value stands"
-                        ),
-                    }
-                }
             }
             if let Some(raw) = keys.get(TRADING_WINDOWS_SETTING) {
                 match serde_json::from_str::<crate::risk::trading_window::AccountTradingWindows>(

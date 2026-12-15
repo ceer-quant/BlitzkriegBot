@@ -3,12 +3,11 @@
   "version": "0.1.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "4e18665c20351275ca78e0871d5ee98aaf714d1e7d217aca7f654606511da6d4",
+  "sha256": "caf26fd4154d5ac357a4f74abe38a68c815b56f61f6fe011211404cf81eb6bda",
   "author": "BlitzkriegBot",
   "description": "Overreaction Mean-Reversion Fade 5m Maker: buys oversold 0.22-0.52 convexity after a >=12c 30s book flush once zero-lag spot stabilizes (5s >= +2 bps, 15s >= -3 bps).",
   "holds_to_settlement": true,
-  "entry_maker": true,
-  "passive_reprice": true,
+  "entry_maker": false,
   "gate_exemptions": {
     "timing": true,
     "momentum": true,
@@ -25,7 +24,7 @@
     },
     "min_px": {
       "type": "decimal",
-      "default": "0.30",
+      "default": "0.22",
       "min": "0.10",
       "max": "0.45"
     },
@@ -43,7 +42,7 @@
     },
     "max_time_left": {
       "type": "int",
-      "default": "180",
+      "default": "235",
       "min": "90",
       "max": "275"
     },

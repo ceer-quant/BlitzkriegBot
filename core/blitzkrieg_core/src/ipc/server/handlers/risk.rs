@@ -173,7 +173,6 @@ pub(crate) async fn handle_risk(
                     .unwrap_or(c.config().max_shares),
             );
             doc.persistence_fault = Some(c.persistence_fault_view(&target_account));
-            doc.cold_start = Some(c.cold_start_view(&target_account, now_ms()));
             if let Some(vars) = &file {
                 crate::cockpit::overlay_risk_limits(vars, &mut doc.exit, &mut doc.account);
             }
@@ -268,11 +267,7 @@ pub(crate) async fn handle_risk(
                                 .filter(|c| {
                                     !matches!(
                                         c.field,
-                                        "sizePct"
-                                            | "maxPositions"
-                                            | "minShares"
-                                            | "maxShares"
-                                            | "startupWarmupSec"
+                                        "sizePct" | "maxPositions" | "minShares" | "maxShares"
                                     )
                                 })
                                 .map(|c| (c.field, c.to.clone()))

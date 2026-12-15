@@ -97,15 +97,12 @@ impl Core {
     /// Replay scheduling is excluded so historical backtest baselines remain
     /// byte-identical.
     pub(crate) fn run_stale_maker_entry_sweep(&mut self, now_ms: i64) {
-        const MAKER_ENTRY_ADVERSE_5S_SPOT_BPS: f64 = -15.0;
-        const CONTRARIAN_ADVERSE_5S_SHOCK_BPS: f64 = -25.0;
         if self.replay_sched() && !self.spot_panic_guard.auto_route_enabled() {
             return;
         }
         let ttl_ms = self.config.maker_entry_stale_ttl_ms;
         let max_drift = self.config.maker_entry_max_drift;
-        let auto_route = self.spot_panic_guard.auto_route_enabled();
-        if ttl_ms <= 0 && max_drift <= Decimal::ZERO && !auto_route {
+        if ttl_ms <= 0 && max_drift <= Decimal::ZERO {
             return;
         }
         let max_book_age_ms = self
@@ -174,31 +171,7 @@ impl Core {
                 }
                 b.best_bid().filter(|px| *px > Decimal::ZERO)
             });
-            let adverse_5s_thresh =
-                if crate::spot_panic::SpotPanicGuard::is_contrarian_fade_strategy(&o.strategy) {
-                    CONTRARIAN_ADVERSE_5S_SHOCK_BPS
-                } else {
-                    MAKER_ENTRY_ADVERSE_5S_SPOT_BPS
-                };
-            let adverse_spot_5s = auto_route
-                && !is_pair_strategy
-                && self
-                    .spot_panic_guard
-                    .spot_return_bps(&o.asset, 5_000, now_ms)
-                    .is_some_and(|r5| {
-                        let dir_sign = if matches!(
-                            crate::service::parse_direction(&o.direction),
-                            crate::model::SignalDirection::Up
-                        ) {
-                            1.0
-                        } else {
-                            -1.0
-                        };
-                        r5 * dir_sign <= adverse_5s_thresh
-                    });
-            let reason = if adverse_spot_5s {
-                Some("adverse_spot_5s")
-            } else if max_drift > Decimal::ZERO
+            let reason = if max_drift > Decimal::ZERO
                 && live_bid.is_some_and(|bid| bid >= o.price + max_drift)
             {
                 Some("adverse_drift")

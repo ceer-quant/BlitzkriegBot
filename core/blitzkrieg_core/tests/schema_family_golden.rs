@@ -105,7 +105,6 @@ fn family_03_risk_limits_result() {
         min_shares: None,
         max_shares: None,
         persistence_fault: None,
-        cold_start: None,
     };
     // §4.4: a Bound crosses the wire as {"value":"<decimal string>","source":
     // "<provenance>"}; Decimal-as-string everywhere else (camelCase).
