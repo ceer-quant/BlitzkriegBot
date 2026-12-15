@@ -625,14 +625,23 @@ impl HedgeRegimeGuard {
         None
     }
 
+    pub fn is_asset_book_shocked(&self, asset: &str, now_ms: i64) -> bool {
+        self.enabled && self.is_asset_book_shocked_at(asset, now_ms)
+    }
+
     /// Gate for FRESH opening non-hedge single-leg `*_maker` BUY entries.
-    /// Blocks all single-leg Maker opening BUYs during 3-coin `TrendShock`
-    /// resonance or single-asset instant book shock, and blocks contrarian/fade
-    /// Makers during a single-asset trend breakout. Callers MUST exempt exits.
+    /// Decoupled from `HedgeRegimeGuard`'s 2-leg strangle `TrendShock` (10bps /
+    /// 90s global cooldown) and single-asset `m.trending` (which starved convex
+    /// single-leg makers like `obi_pressure`, `reversion_fade`, `squeeze_fade`
+    /// during their best volatility windows). Only blocks a single-leg Maker
+    /// on an extreme local Polymarket orderbook mid jump (`>= 0.18` within 5s)
+    /// for that specific asset; directional 5s adverse spot waterfalls are
+    /// guarded separately by `SpotPanicGuard::blocks_smart_route_ev_quality`
+    /// and `run_stale_maker_entry_sweep`. Callers MUST exempt exits.
     pub fn blocks_single_leg_maker_entry(
         &mut self,
         asset: &str,
-        strategy: &str,
+        _strategy: &str,
         now_ms: i64,
     ) -> Option<String> {
         if !self.enabled {
@@ -641,27 +650,11 @@ impl HedgeRegimeGuard {
         if now_ms > self.last_eval_ms {
             self.recompute_global(now_ms, None);
         }
-        if self.state == HedgeMarketRegime::TrendShock {
-            self.blocked_entries = self.blocked_entries.saturating_add(1);
-            let cd = self.cooldown_remaining_sec(now_ms);
-            return Some(format!(
-                "maker_trend_shock: {} (cooldown {}s)",
-                self.reason, cd
-            ));
-        }
         let key = asset.trim().to_ascii_uppercase();
         if self.is_asset_book_shocked_at(&key, now_ms) {
             self.blocked_entries = self.blocked_entries.saturating_add(1);
             return Some(format!(
                 "maker_asset_book_shock: {key} 盘口瞬时剧烈波动冷却中，暂缓单腿 Maker 开仓"
-            ));
-        }
-        if crate::spot_panic::SpotPanicGuard::is_contrarian_fade_strategy(strategy)
-            && self.metrics.get(&key).is_some_and(|m| m.trending)
-        {
-            self.blocked_entries = self.blocked_entries.saturating_add(1);
-            return Some(format!(
-                "maker_contrarian_asset_trend: {key} 单币趋势突破中，禁止逆势 Maker `{strategy}` 接飞刀"
             ));
         }
         None

@@ -1387,13 +1387,14 @@ fn stale_maker_entry_sweep_cancels_resting_directional_buy_on_adverse_5s_spot_mo
 }
 
 #[test]
-fn trend_shock_blocks_and_drains_single_leg_maker_entries() {
+fn book_shock_blocks_single_leg_maker_while_pair_trend_shock_does_not_starve_it() {
     let mut c = Core::new(CoreConfig {
         risk: RiskConfig {
             max_order_notional: dec!(100),
             ..Default::default()
         },
         dry_seed_balance: dec!(1000),
+        maker_entry_stale_ttl_ms: 60_000,
         positions: PositionConfig {
             max_positions: 10,
             max_positions_per_asset: 5,
@@ -1413,13 +1414,14 @@ fn trend_shock_blocks_and_drains_single_leg_maker_entries() {
     );
     resting_req.condition_id = "cond-ts-sol".into();
     resting_req.mode = FillPolicy::Maker;
-    resting_req.strategy = "consensus_fade_5m_maker".into();
+    resting_req.strategy = "obi_pressure_5m_maker".into();
     let (resting_id, status) = c
         .place(resting_req, -1, t0)
         .expect("single-leg maker rests in Chop");
     assert_eq!(status, OrderStatus::Live);
 
-    // Trigger global TrendShock via monotonic BTC breakout (+25 bps over 20s).
+    // 1. Global pair TrendShock (BTC +25 bps over 20s) must NOT drain or block
+    //    single-leg convex Makers (`obi_pressure_5m_maker`, `reversion_fade_5m_maker`).
     for i in 0..11 {
         let px = dec!(60000) + Decimal::from(i * 15);
         c.hedge_regime_guard.on_spot("BTC", px, t0 + i * 2_000);
@@ -1429,33 +1431,61 @@ fn trend_shock_blocks_and_drains_single_leg_maker_entries() {
         crate::service::HedgeMarketRegime::TrendShock
     );
 
-    // Maintenance tick must drain the resting single-leg Maker opening BUY.
     let t_shock = t0 + 21_000;
     c.tick(t_shock).expect("maintenance tick");
     assert_eq!(
         c.ome().get(&resting_id).map(|o| o.status),
-        Some(OrderStatus::Cancelled),
-        "TrendShock drain must cancel resting single-leg Maker opening BUY"
+        Some(OrderStatus::Live),
+        "pair TrendShock must not cancel resting single-leg convex Maker BUY"
     );
 
-    // Fresh single-leg Maker opening BUY during TrendShock must be rejected.
     let mut fresh_req = fault_order_on(
-        "tok-sol-up-2",
-        "SOL",
+        "tok-eth-up",
+        "ETH",
         "up",
-        dec!(0.47),
+        dec!(0.32),
         dec!(20),
         "ts-single-leg-2",
     );
-    fresh_req.condition_id = "cond-ts-sol-2".into();
+    fresh_req.condition_id = "cond-ts-eth".into();
     fresh_req.mode = FillPolicy::Maker;
-    fresh_req.strategy = "consensus_fade_5m_maker".into();
-    let err = c
+    fresh_req.strategy = "reversion_fade_5m_maker".into();
+    let (_, fresh_status) = c
         .place(fresh_req, -1, t_shock + 1_000)
-        .expect_err("TrendShock must block fresh single-leg Maker opening BUY");
+        .expect("pair TrendShock must not starve fresh single-leg convex Maker BUY");
+    assert_eq!(fresh_status, OrderStatus::Live);
+
+    // 2. Direct Polymarket orderbook mid jump (>= 0.18 in 5s) on SOL DOES drain
+    //    resting SOL single-leg Maker and blocks fresh SOL single-leg Maker BUY.
+    let t_book = t_shock + 2_000;
+    c.hedge_regime_guard
+        .on_book_mid("SOL", "tok-sol-up", dec!(0.50), t_book);
+    c.hedge_regime_guard
+        .on_book_mid("SOL", "tok-sol-up", dec!(0.28), t_book + 1_500);
+    c.tick(t_book + 1_600).expect("book shock tick");
+    assert_eq!(
+        c.ome().get(&resting_id).map(|o| o.status),
+        Some(OrderStatus::Cancelled),
+        "direct SOL book shock must cancel resting SOL single-leg Maker BUY"
+    );
+
+    let mut sol_blocked = fault_order_on(
+        "tok-sol-up-2",
+        "SOL",
+        "up",
+        dec!(0.30),
+        dec!(20),
+        "ts-single-leg-3",
+    );
+    sol_blocked.condition_id = "cond-ts-sol-2".into();
+    sol_blocked.mode = FillPolicy::Maker;
+    sol_blocked.strategy = "obi_pressure_5m_maker".into();
+    let err = c
+        .place(sol_blocked, -1, t_book + 2_000)
+        .expect_err("direct SOL book shock must block fresh SOL single-leg Maker BUY");
     assert!(
-        err.message.contains("maker_trend_shock"),
-        "expected maker_trend_shock rejection, got: {}",
+        err.message.contains("maker_asset_book_shock"),
+        "expected maker_asset_book_shock rejection, got: {}",
         err.message
     );
 }
