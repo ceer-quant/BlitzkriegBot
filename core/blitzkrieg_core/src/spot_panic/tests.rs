@@ -1080,6 +1080,55 @@ fn smart_route_ev_quality_suppresses_wide_spread_short_reversal_and_weak_momentu
         )
         .is_none()
     );
+
+    // 4. Severe 5s adverse spot waterfall (<= -10 bps) vetoes ALL non-pair makers,
+    //    including low-price (< 0.45) and contrarian fade makers, while keeping
+    //    aligned direction and pair_* exempt.
+    let t4 = t3 + 10_000;
+    g.on_spot("SOL", dec!(100.00), t4 - 8_000);
+    g.on_spot("SOL", dec!(100.00), t4 - 3_000);
+    g.on_spot("SOL", dec!(99.88), t4); // -12 bps in 3s
+    let err_low_fade = g
+        .blocks_smart_route_ev_quality(
+            "SOL",
+            "consensus_fade_5m_maker",
+            true,
+            dec!(0.35),
+            Some(dec!(0.34)),
+            Some(dec!(0.36)),
+            90,
+            t4,
+        )
+        .expect("severe -12 bps 5s waterfall must veto low-price contrarian fade maker");
+    assert!(err_low_fade.contains("smart_route_severe_5s_shock"));
+    assert!(
+        g.blocks_smart_route_ev_quality(
+            "SOL",
+            "consensus_fade_5m_maker",
+            false,
+            dec!(0.35),
+            Some(dec!(0.34)),
+            Some(dec!(0.36)),
+            90,
+            t4,
+        )
+        .is_none(),
+        "favorable 5s spot move (DOWN during -12 bps dump) must remain admitted"
+    );
+    assert!(
+        g.blocks_smart_route_ev_quality(
+            "SOL",
+            "pair_mid_5m_maker",
+            true,
+            dec!(0.35),
+            Some(dec!(0.34)),
+            Some(dec!(0.36)),
+            90,
+            t4,
+        )
+        .is_none(),
+        "pair_* maker remains exempt from severe 5s directional waterfall veto"
+    );
 }
 
 #[test]

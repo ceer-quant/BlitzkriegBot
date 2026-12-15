@@ -858,6 +858,23 @@ impl Core {
                     return Err(CoreError::new(CoreErrorCode::RiskRejected, reason));
                 }
             }
+            // Single-leg Maker TrendShock & book-shock gate:
+            // prevents passive single-leg `*_maker` strategies (especially contrarian
+            // fades like `consensus_fade_5m_maker`) from placing fresh opening BUYs
+            // into a 3-coin TrendShock resonance, single-asset book shock, or (for
+            // contrarian fades) a single-asset trend breakout. Never blocks closes.
+            if live_or_auto_route
+                && !is_hedge_req
+                && req.mode == FillPolicy::Maker
+                && !crate::risk::is_close_intent(&req.internal_key)
+                && let Some(reason) = self.hedge_regime_guard.blocks_single_leg_maker_entry(
+                    &req.asset,
+                    &req.strategy,
+                    now_ms,
+                )
+            {
+                return Err(CoreError::new(CoreErrorCode::RiskRejected, reason));
+            }
             // Serial single-asset pair lock (live/dry and `--auto-route` replay, tied to regime gate):
             // at most one non-arb, non-atomic-batch `pair_*` condition may be
             // actively resting or unpaired per account at any time, preventing

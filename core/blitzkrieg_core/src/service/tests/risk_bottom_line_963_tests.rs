@@ -1371,7 +1371,92 @@ fn stale_maker_entry_sweep_cancels_resting_directional_buy_on_adverse_5s_spot_mo
     assert_eq!(
         c.ome().get(&fade_id).map(|o| o.status),
         Some(OrderStatus::Live),
-        "contrarian fade maker remains exempt from adverse 5s spot sweep"
+        "contrarian fade maker remains exempt from moderate -16 bps adverse 5s spot sweep"
+    );
+
+    // 4s later, ETH crashes -26 bps (3000 -> 2992.2): extreme 5s waterfall (<= -25 bps)
+    // must cancel even resting contrarian fade Maker BUYs.
+    let t3 = t0 + 4_000;
+    c.spot_panic_guard.on_spot("ETH", dec!(2_992.2), t3);
+    c.run_stale_maker_entry_sweep(t3);
+    assert_eq!(
+        c.ome().get(&fade_id).map(|o| o.status),
+        Some(OrderStatus::Cancelled),
+        "severe <= -25 bps 5s spot waterfall must cancel resting contrarian fade Maker BUY"
+    );
+}
+
+#[test]
+fn trend_shock_blocks_and_drains_single_leg_maker_entries() {
+    let mut c = Core::new(CoreConfig {
+        risk: RiskConfig {
+            max_order_notional: dec!(100),
+            ..Default::default()
+        },
+        dry_seed_balance: dec!(1000),
+        positions: PositionConfig {
+            max_positions: 10,
+            max_positions_per_asset: 5,
+            max_same_direction_per_round: 5,
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+    let t0 = 1_750_000_000_000i64;
+    let mut resting_req = fault_order_on(
+        "tok-sol-up",
+        "SOL",
+        "up",
+        dec!(0.47),
+        dec!(20),
+        "ts-single-leg-1",
+    );
+    resting_req.condition_id = "cond-ts-sol".into();
+    resting_req.mode = FillPolicy::Maker;
+    resting_req.strategy = "consensus_fade_5m_maker".into();
+    let (resting_id, status) = c
+        .place(resting_req, -1, t0)
+        .expect("single-leg maker rests in Chop");
+    assert_eq!(status, OrderStatus::Live);
+
+    // Trigger global TrendShock via monotonic BTC breakout (+25 bps over 20s).
+    for i in 0..11 {
+        let px = dec!(60000) + Decimal::from(i * 15);
+        c.hedge_regime_guard.on_spot("BTC", px, t0 + i * 2_000);
+    }
+    assert_eq!(
+        c.hedge_regime_guard.state(),
+        crate::service::HedgeMarketRegime::TrendShock
+    );
+
+    // Maintenance tick must drain the resting single-leg Maker opening BUY.
+    let t_shock = t0 + 21_000;
+    c.tick(t_shock).expect("maintenance tick");
+    assert_eq!(
+        c.ome().get(&resting_id).map(|o| o.status),
+        Some(OrderStatus::Cancelled),
+        "TrendShock drain must cancel resting single-leg Maker opening BUY"
+    );
+
+    // Fresh single-leg Maker opening BUY during TrendShock must be rejected.
+    let mut fresh_req = fault_order_on(
+        "tok-sol-up-2",
+        "SOL",
+        "up",
+        dec!(0.47),
+        dec!(20),
+        "ts-single-leg-2",
+    );
+    fresh_req.condition_id = "cond-ts-sol-2".into();
+    fresh_req.mode = FillPolicy::Maker;
+    fresh_req.strategy = "consensus_fade_5m_maker".into();
+    let err = c
+        .place(fresh_req, -1, t_shock + 1_000)
+        .expect_err("TrendShock must block fresh single-leg Maker opening BUY");
+    assert!(
+        err.message.contains("maker_trend_shock"),
+        "expected maker_trend_shock rejection, got: {}",
+        err.message
     );
 }
 

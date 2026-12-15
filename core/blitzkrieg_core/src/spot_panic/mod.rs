@@ -133,6 +133,9 @@ pub const SMART_ROUTE_SEVERE_OBI_FLOOR: Decimal = dec!(-0.75);
 pub const L2_OBI_TOP_LEVELS: usize = 3;
 /// Minimum signed 5s spot return (bps) required so we never enter into an active reversal.
 const SMART_ROUTE_MIN_5S_RETURN_BPS: f64 = -2.0;
+/// Severe 5s adverse spot shock (bps) that vetoes ALL non-pair `*_maker` entries
+/// regardless of price band (< 0.45) or contrarian-fade exemption.
+const SMART_ROUTE_SEVERE_5S_SHOCK_BPS: f64 = -10.0;
 /// Minimum signed 60s underlying spot momentum (bps) vetoing severe counter-trend crashes.
 const SMART_ROUTE_MIN_60S_RETURN_BPS: f64 = -15.0;
 /// Minimum bps displacement vs round open to count an asset's directional vote
@@ -1028,8 +1031,22 @@ impl SpotPanicGuard {
             || !self.auto_route
             || !strategy.ends_with("_maker")
             || strategy.starts_with("pair_")
-            || price < SMART_ROUTE_MID_BAND_FLOOR
         {
+            return None;
+        }
+        let dir_sign = if is_up { 1.0 } else { -1.0 };
+        // 0. Severe 5s adverse spot waterfall veto (<= -10 bps): applies across ALL
+        //    price bands (including < 0.45) and ALL non-pair makers (including
+        //    contrarian fades) so passive bids never step into an active toxic sweep.
+        if let Some(r5) = self.spot_return_bps(asset, 5_000, now_ms) {
+            let signed_5 = r5 * dir_sign;
+            if signed_5 <= SMART_ROUTE_SEVERE_5S_SHOCK_BPS {
+                return Some(format!(
+                    "smart_route_severe_5s_shock: {asset} 5s spot return {signed_5:+.2} bps <= {SMART_ROUTE_SEVERE_5S_SHOCK_BPS:.1} bps against trade direction (strategy `{strategy}`)"
+                ));
+            }
+        }
+        if price < SMART_ROUTE_MID_BAND_FLOOR {
             return None;
         }
         // 1. Tight-book spread check (reject wide/vacuum books > 2c) for >= 0.45.
@@ -1046,8 +1063,7 @@ impl SpotPanicGuard {
         }
 
         // 2. 5-second short-window reversal veto (never buy into an active pullback) for >= 0.45.
-        //    Exempt contrarian/reversion fade makers that intentionally enter into pullbacks.
-        let dir_sign = if is_up { 1.0 } else { -1.0 };
+        //    Exempt contrarian/reversion fade makers for mild pullbacks (> -10 bps).
         if !Self::is_contrarian_fade_strategy(strategy)
             && let Some(r5) = self.spot_return_bps(asset, 5_000, now_ms)
         {

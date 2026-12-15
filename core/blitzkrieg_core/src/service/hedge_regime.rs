@@ -625,6 +625,48 @@ impl HedgeRegimeGuard {
         None
     }
 
+    /// Gate for FRESH opening non-hedge single-leg `*_maker` BUY entries.
+    /// Blocks all single-leg Maker opening BUYs during 3-coin `TrendShock`
+    /// resonance or single-asset instant book shock, and blocks contrarian/fade
+    /// Makers during a single-asset trend breakout. Callers MUST exempt exits.
+    pub fn blocks_single_leg_maker_entry(
+        &mut self,
+        asset: &str,
+        strategy: &str,
+        now_ms: i64,
+    ) -> Option<String> {
+        if !self.enabled {
+            return None;
+        }
+        if now_ms > self.last_eval_ms {
+            self.recompute_global(now_ms, None);
+        }
+        if self.state == HedgeMarketRegime::TrendShock {
+            self.blocked_entries = self.blocked_entries.saturating_add(1);
+            let cd = self.cooldown_remaining_sec(now_ms);
+            return Some(format!(
+                "maker_trend_shock: {} (cooldown {}s)",
+                self.reason, cd
+            ));
+        }
+        let key = asset.trim().to_ascii_uppercase();
+        if self.is_asset_book_shocked_at(&key, now_ms) {
+            self.blocked_entries = self.blocked_entries.saturating_add(1);
+            return Some(format!(
+                "maker_asset_book_shock: {key} 盘口瞬时剧烈波动冷却中，暂缓单腿 Maker 开仓"
+            ));
+        }
+        if crate::spot_panic::SpotPanicGuard::is_contrarian_fade_strategy(strategy)
+            && self.metrics.get(&key).is_some_and(|m| m.trending)
+        {
+            self.blocked_entries = self.blocked_entries.saturating_add(1);
+            return Some(format!(
+                "maker_contrarian_asset_trend: {key} 单币趋势突破中，禁止逆势 Maker `{strategy}` 接飞刀"
+            ));
+        }
+        None
+    }
+
     /// Mathematical positive-expectancy gate for FRESH opening `pair_*` BUY legs:
     /// 1. Refuses skewed opening legs priced `> 0.50` (which blow up into `> 1.50`
     ///    rescue pairs when spot reverses).
