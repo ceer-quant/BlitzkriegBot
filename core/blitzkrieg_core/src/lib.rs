@@ -144,6 +144,8 @@ pub mod risk;
 /// are DTO/persistence helpers the service layer shares, not IPC-transport
 /// state.
 pub mod runtime_config;
+/// Staged 1,000-trades/day capacity and live-shadow stress validator.
+pub mod scale_stress;
 pub mod scanner;
 /// #824 cycle-1: the single serde contract between the Rust core and Node,
 /// hoisted to the crate top level so the service layer stops reaching through
