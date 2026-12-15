@@ -348,6 +348,22 @@ impl Core {
             ));
         }
 
+        if let Some(to) = patch.startup_warmup_sec {
+            if !(0..=600).contains(&to) {
+                return Err(CoreError::new(
+                    CoreErrorCode::InvalidParams,
+                    format!("startupWarmupSec must be in [0, 600], got {to}; nothing was applied"),
+                ));
+            }
+            let cur_warmup_sec = self.config.startup_entry_warmup_ms.max(0) / 1_000;
+            changes.push(SystemicLimitChange {
+                field: "startupWarmupSec",
+                from: cur_warmup_sec.to_string(),
+                to: to.to_string(),
+                effect: "live",
+            });
+        }
+
         if changes.is_empty() {
             return Err(CoreError::new(
                 CoreErrorCode::InvalidParams,
@@ -363,7 +379,7 @@ impl Core {
             .filter(|c| {
                 !matches!(
                     c.field,
-                    "sizePct" | "maxPositions" | "minShares" | "maxShares"
+                    "sizePct" | "maxPositions" | "minShares" | "maxShares" | "startupWarmupSec"
                 )
             })
             .cloned()
@@ -434,6 +450,9 @@ impl Core {
                     engine.set_share_band(new_min_shares, new_max_shares);
                 }
             }
+        }
+        if let Some(to) = patch.startup_warmup_sec {
+            self.config.startup_entry_warmup_ms = to * 1_000;
         }
 
         // The ONE durable-write exit (issue #1199 T-03, zeroed): the carrier
@@ -523,6 +542,24 @@ impl Core {
                     })?;
                 persisted = true;
             }
+            if let Some(to) = patch.startup_warmup_sec {
+                let default_scope_id = crate::model::default_account_id();
+                store
+                    .put_setting(
+                        crate::store::AccountScope::new(&default_scope_id),
+                        crate::risk::account_store::COLD_START_WARMUP_SEC_SETTING,
+                        Some(&to.to_string()),
+                    )
+                    .map_err(|e| {
+                        CoreError::new(
+                            CoreErrorCode::Internal,
+                            format!(
+                                "startupWarmupSec NOT applied: the account_settings store write failed ({e})"
+                            ),
+                        )
+                    })?;
+                persisted = true;
+            }
         }
         for c in &changes {
             tracing::info!(
@@ -601,6 +638,41 @@ impl Core {
             });
         }
         Ok(false)
+    }
+
+    /// Live cold-start shield configuration & session status for `risk.limits`.
+    pub fn cold_start_view(
+        &self,
+        account_id: &str,
+        now_ms: i64,
+    ) -> crate::schema::ColdStartShieldView {
+        let warmup_ms = self.config.startup_entry_warmup_ms.max(0);
+        let warmup_sec = warmup_ms / 1_000;
+        let elapsed_ms = now_ms.saturating_sub(self.started_at_ms);
+        let in_warmup = warmup_ms > 0 && elapsed_ms < warmup_ms;
+        let warmup_remaining_sec = if in_warmup {
+            (warmup_ms - elapsed_ms + 999) / 1_000
+        } else {
+            0
+        };
+        let cooldown_remaining_sec = self
+            .cold_start_cooldown_until_ms
+            .get(account_id)
+            .copied()
+            .filter(|&until| until > now_ms)
+            .map(|until| (until - now_ms + 999) / 1_000)
+            .unwrap_or(0);
+        crate::schema::ColdStartShieldView {
+            warmup_sec,
+            in_warmup,
+            warmup_remaining_sec,
+            in_probe: self.in_cold_start_probe(),
+            closed_trades: self.cold_start_closed_trades,
+            wins: self.cold_start_wins,
+            probe_trades_target: crate::service::COLD_START_PROBE_TRADES,
+            probe_size_scale: crate::service::COLD_START_PROBE_SIZE_SCALE,
+            cooldown_remaining_sec,
+        }
     }
 }
 

@@ -39,7 +39,7 @@ export const EXIT_FIELD_DEFS: readonly ExitFieldDef[] = [
   { key: 'takeProfitPct', label: '止盈', unit: '%', kind: 'pos-decimal', group: 'main' },
   { key: 'ceilingTpPrice', label: '天花板止盈价', hint: '0 = 关闭，买一达此价即吃单落袋', unit: 'USD', kind: 'price', group: 'main' },
   { key: 'floorStopPrice', label: '地板止损价', hint: '0 = 关闭，价格跌至此价即吃单止损', unit: 'USD', kind: 'price', group: 'main' },
-  { key: 'holderBreakevenTriggerPct', label: '持仓保本触发浮盈', hint: '0 = 关闭，浮盈达此比例后回踩入场价即吃单保本', unit: '%', kind: 'nonneg-decimal', group: 'main' },
+  { key: 'holderBreakevenTriggerPct', label: '持仓保本触发浮盈', hint: '0 = 关闭，二段锁利：浮盈达阈值锁定 +5%，达 +50% 锁定 +20%', unit: '%', kind: 'nonneg-decimal', group: 'main' },
 
   // 1. 时间与基础模式
   { key: 'forceExitSec', label: '到期前强平', hint: '0 = 关闭', unit: '秒', kind: 'nonneg-int', group: 'time-mode' },

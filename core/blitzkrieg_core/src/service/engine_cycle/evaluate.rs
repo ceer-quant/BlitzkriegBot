@@ -30,6 +30,71 @@ impl Core {
         warmup > 0 && now_ms.saturating_sub(self.started_at_ms) < warmup
     }
 
+    /// Whether this opening BUY falls inside the partial round already in
+    /// progress when the process booted (`round_slot <= boot_slot`).
+    pub(super) fn in_boot_partial_round(&self, req: &crate::model::OrderRequest) -> bool {
+        if self.config.startup_entry_warmup_ms <= 0 || req.round_slot <= 0 {
+            return false;
+        }
+        let dur = self
+            .round_family_of_token(req.account_id.as_str(), &req.token_id)
+            .max(1);
+        let boot_slot = (self.started_at_ms.div_euclid(1_000) / dur) * dur;
+        req.round_slot <= boot_slot
+    }
+
+    /// Whether the session is in cold-start probe mode (active only when
+    /// `startup_entry_warmup_ms > 0`, before the first win and within the
+    /// first `COLD_START_PROBE_TRADES` closed trades).
+    pub(crate) fn in_cold_start_probe(&self) -> bool {
+        self.config.startup_entry_warmup_ms > 0
+            && self.cold_start_wins == 0
+            && self.cold_start_closed_trades < crate::service::COLD_START_PROBE_TRADES
+    }
+
+    /// Strategies allowed to open new positions during cold-start probe mode:
+    /// steady mid-band makers plus pair-arb and hedge strategies.
+    pub(super) fn is_cold_start_probe_allowed(strategy: &str) -> bool {
+        crate::position::is_hedge_strategy(strategy)
+            || strategy.starts_with("pair_")
+            || matches!(
+                strategy,
+                "steady_consensus_5m_maker" | "calm_favorite_5m_maker" | "steady_anchor_5m_maker"
+            )
+    }
+
+    /// Cold-start shield gate for non-close opening BUY entries (exempting
+    /// `is_hedge_taker_rescue`). Returns the rejection bucket name if blocked.
+    pub(super) fn cold_start_entry_block_reason(
+        &mut self,
+        req: &crate::model::OrderRequest,
+        now_ms: i64,
+    ) -> Option<&'static str> {
+        if self.config.startup_entry_warmup_ms <= 0
+            || req.side != crate::model::Side::Buy
+            || crate::risk::is_close_intent(&req.internal_key)
+        {
+            return None;
+        }
+        if let Some(&until) = self
+            .cold_start_cooldown_until_ms
+            .get(req.account_id.as_str())
+        {
+            if now_ms < until {
+                return Some("cold_start.early_loss_cooldown");
+            }
+            self.cold_start_cooldown_until_ms
+                .remove(req.account_id.as_str());
+        }
+        if self.in_boot_partial_round(req) {
+            return Some("cold_start.partial_boot_round");
+        }
+        if self.in_cold_start_probe() && !Self::is_cold_start_probe_allowed(&req.strategy) {
+            return Some("cold_start.probe_strategy_filter");
+        }
+        None
+    }
+
     pub(super) fn fast_eval_due(&self, now_ms: i64) -> bool {
         self.fast_path.fast_eval_wake
             || now_ms >= self.fast_path.fast_next_timing_ms
@@ -593,6 +658,31 @@ impl Core {
             let is_hedge_taker_rescue = self.is_hedge_taker_rescue(&req);
             if is_hedge_taker_rescue {
                 self.retire_resting_maker_for_hedge_rescue(&req, now_ms);
+            }
+            if !is_hedge_taker_rescue
+                && let Some(cause) = self.cold_start_entry_block_reason(&req, now_ms)
+            {
+                let reject_key = format!("{name}|{cause}|{}", req.account_id);
+                if self.entry_reject_logged.insert(reject_key) {
+                    tracing::info!(
+                        target: "strategy",
+                        strategy = %name,
+                        account = %req.account_id,
+                        cause = %cause,
+                        "entry rejected by cold-start shield"
+                    );
+                    if self.entry_reject_logged.len() > 512 {
+                        self.entry_reject_logged.clear();
+                    }
+                }
+                self.stats.note_place_rejected(req.account_id.as_str());
+                let acc = self
+                    .strategy_accounting
+                    .entry(strategy_acc_key(&name, req.account_id.as_str()))
+                    .or_default();
+                acc.rejected += 1;
+                *acc.rejection_causes.entry(cause.to_string()).or_default() += 1;
+                continue;
             }
             if !is_hedge_taker_rescue
                 && let Some(&until) = self.policy_cooldowns.get(req.account_id.as_str())
@@ -1305,6 +1395,31 @@ impl Core {
             let is_hedge_taker_rescue = self.is_hedge_taker_rescue(&req);
             if is_hedge_taker_rescue {
                 self.retire_resting_maker_for_hedge_rescue(&req, now_ms);
+            }
+            if !is_hedge_taker_rescue
+                && let Some(cause) = self.cold_start_entry_block_reason(&req, now_ms)
+            {
+                let reject_key = format!("{name}|{cause}|{}", req.account_id);
+                if self.entry_reject_logged.insert(reject_key) {
+                    tracing::info!(
+                        target: "strategy",
+                        strategy = %name,
+                        account = %req.account_id,
+                        cause = %cause,
+                        "entry rejected by cold-start shield"
+                    );
+                    if self.entry_reject_logged.len() > 512 {
+                        self.entry_reject_logged.clear();
+                    }
+                }
+                self.stats.note_place_rejected(req.account_id.as_str());
+                let acc = self
+                    .strategy_accounting
+                    .entry(strategy_acc_key(&name, req.account_id.as_str()))
+                    .or_default();
+                acc.rejected += 1;
+                *acc.rejection_causes.entry(cause.to_string()).or_default() += 1;
+                continue;
             }
             let req_is_hedge = crate::position::is_hedge_strategy(&req.strategy);
             let already_placed = cycle_placed
@@ -2170,6 +2285,12 @@ impl Core {
                 payoff_scale = payoff_scale.max(floor);
             }
         }
+        let cold_start_scale = if self.in_cold_start_probe() {
+            kelly_scale = kelly_scale.min(Decimal::ONE);
+            crate::service::COLD_START_PROBE_SIZE_SCALE
+        } else {
+            Decimal::ONE
+        };
         let downside_scale = early_scale
             * payoff_scale
             * group_scale
@@ -2178,7 +2299,8 @@ impl Core {
             * probation_scale
             * corr_scale
             * calib_scale
-            * obi_scale;
+            * obi_scale
+            * cold_start_scale;
         let combined_scale = (downside_scale * kelly_scale)
             .clamp(
                 rust_decimal_macros::dec!(0.15),
@@ -2203,14 +2325,21 @@ impl Core {
             // minimum lot (or below half the floor under active drawdown /
             // probation / overconfidence scaling), SKIP the trade rather than
             // rounding back up to 5 full shares and violating risk budgets.
+            // Exclude cold-start probe scaling alone so minimum-lot accounts
+            // can still complete probe trades at the 5-share venue floor.
             let severe_risk_throttle = dd_scale < Decimal::ONE
                 || probation_scale < Decimal::ONE
                 || calib_scale < Decimal::ONE
                 || corr_scale < Decimal::ONE;
+            let non_cold_start_scale = if cold_start_scale < Decimal::ONE {
+                (combined_scale / cold_start_scale).round_dp(4)
+            } else {
+                combined_scale
+            };
             if is_live_poly
                 && combined_scale < Decimal::ONE
                 && scaled < venue_floor
-                && (combined_scale <= rust_decimal_macros::dec!(0.50)
+                && (non_cold_start_scale <= rust_decimal_macros::dec!(0.50)
                     || (severe_risk_throttle && scaled < venue_floor / Decimal::TWO))
             {
                 tracing::info!(
@@ -2578,9 +2707,245 @@ mod startup_warmup_tests {
 
     #[test]
     fn startup_warmup_disabled_when_zero() {
-        let core = Core::new(CoreConfig::default());
+        let mut core = Core::new(CoreConfig::default());
         let t0 = core.started_at_ms();
         assert!(!core.in_startup_warmup(t0));
+        assert!(!core.in_cold_start_probe());
+        let req = crate::model::OrderRequest {
+            strategy: "late_drift_5m_maker".into(),
+            asset: "BTC".into(),
+            direction: "up".into(),
+            token_id: "tok-btc-up".into(),
+            condition_id: "cond-btc".into(),
+            side: crate::model::Side::Buy,
+            price: rust_decimal_macros::dec!(0.55),
+            size: rust_decimal_macros::dec!(10),
+            mode: crate::model::FillPolicy::Maker,
+            internal_key: "k-neutral".into(),
+            round_slot: (t0.div_euclid(1_000) / 300) * 300,
+            account_id: crate::model::default_account_id(),
+        };
+        assert_eq!(core.cold_start_entry_block_reason(&req, t0), None);
+    }
+
+    #[test]
+    fn cold_start_shield_blocks_boot_partial_round_and_filters_probe_strategies() {
+        use crate::model::{FillPolicy, OrderRequest, Side, default_account_id};
+        use rust_decimal_macros::dec;
+
+        assert_eq!(crate::service::STARTUP_ENTRY_WARMUP_MS_DEFAULT, 60_000);
+        let mut core = Core::new(CoreConfig {
+            startup_entry_warmup_ms: crate::service::STARTUP_ENTRY_WARMUP_MS_DEFAULT,
+            trade_log_path: None,
+            order_log_path: None,
+            position_log_path: None,
+            ..Default::default()
+        });
+        let t0 = core.started_at_ms();
+        let boot_slot = (t0.div_euclid(1_000) / 300) * 300;
+        let next_slot = boot_slot + 300;
+        let after_warmup = t0 + 60_000;
+
+        let mk_req = |strategy: &str, round_slot: i64| OrderRequest {
+            strategy: strategy.into(),
+            asset: "BTC".into(),
+            direction: "up".into(),
+            token_id: "tok-btc-up".into(),
+            condition_id: "cond-btc".into(),
+            side: Side::Buy,
+            price: dec!(0.55),
+            size: dec!(10),
+            mode: FillPolicy::Maker,
+            internal_key: format!("k-{strategy}-{round_slot}"),
+            round_slot,
+            account_id: default_account_id(),
+        };
+
+        // Partial round in progress at boot is skipped even for probe-allowed strategies.
+        assert_eq!(
+            core.cold_start_entry_block_reason(
+                &mk_req("steady_consensus_5m_maker", boot_slot),
+                after_warmup
+            ),
+            Some("cold_start.partial_boot_round")
+        );
+
+        // Next full round: non-probe directional strategies are blocked, steady/pair/hedge allowed.
+        assert_eq!(
+            core.cold_start_entry_block_reason(
+                &mk_req("late_drift_5m_maker", next_slot),
+                after_warmup
+            ),
+            Some("cold_start.probe_strategy_filter")
+        );
+        assert_eq!(
+            core.cold_start_entry_block_reason(
+                &mk_req("steady_consensus_5m_maker", next_slot),
+                after_warmup
+            ),
+            None
+        );
+        assert_eq!(
+            core.cold_start_entry_block_reason(
+                &mk_req("pair_discount_arb", next_slot),
+                after_warmup
+            ),
+            None
+        );
+
+        // Probe mode scales directional size to 0.50x (10 -> 5 shares).
+        let mut probe_req = mk_req("steady_consensus_5m_maker", next_slot);
+        assert!(core.apply_tiered_quant_sizing(
+            &mut probe_req,
+            "steady_consensus_5m_maker",
+            120,
+            true,
+            after_warmup
+        ));
+        assert_eq!(probe_req.size, dec!(5));
+
+        // First winning trade exits probe mode immediately.
+        core.record_breaker_outcome(
+            "steady_consensus_5m_maker",
+            &default_account_id(),
+            dec!(1.20),
+            after_warmup + 1_000,
+        );
+        assert!(!core.in_cold_start_probe());
+        assert_eq!(
+            core.cold_start_entry_block_reason(
+                &mk_req("late_drift_5m_maker", next_slot),
+                after_warmup + 2_000
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn cold_start_early_loss_arms_one_round_cooldown_within_15m_only() {
+        use crate::model::{FillPolicy, OrderRequest, Side, default_account_id};
+        use rust_decimal_macros::dec;
+
+        let mut core = Core::new(CoreConfig {
+            startup_entry_warmup_ms: crate::service::STARTUP_ENTRY_WARMUP_MS_DEFAULT,
+            trade_log_path: None,
+            order_log_path: None,
+            position_log_path: None,
+            ..Default::default()
+        });
+        let t0 = core.started_at_ms();
+        let next_slot = ((t0.div_euclid(1_000) / 300) + 1) * 300;
+        let req = OrderRequest {
+            strategy: "steady_consensus_5m_maker".into(),
+            asset: "BTC".into(),
+            direction: "up".into(),
+            token_id: "tok-btc-up".into(),
+            condition_id: "cond-btc".into(),
+            side: Side::Buy,
+            price: dec!(0.55),
+            size: dec!(10),
+            mode: FillPolicy::Maker,
+            internal_key: "k-probe".into(),
+            round_slot: next_slot,
+            account_id: default_account_id(),
+        };
+
+        // Loss at +5m (inside 15m window) arms 5m (300s) cooldown.
+        let loss_at = t0 + 300_000;
+        core.record_breaker_outcome(
+            "steady_consensus_5m_maker",
+            &default_account_id(),
+            dec!(-0.80),
+            loss_at,
+        );
+        assert_eq!(
+            core.cold_start_entry_block_reason(&req, loss_at + 10_000),
+            Some("cold_start.early_loss_cooldown")
+        );
+        assert_eq!(
+            core.cold_start_entry_block_reason(&req, loss_at + 299_999),
+            Some("cold_start.early_loss_cooldown")
+        );
+        // Cooldown expires cleanly at +300s.
+        assert_eq!(
+            core.cold_start_entry_block_reason(&req, loss_at + 300_000),
+            None
+        );
+
+        // Loss at +16m (past 15m window) does NOT arm cold-start cooldown, and 2nd closed trade exits probe.
+        let late_loss_at = t0 + 960_000;
+        core.record_breaker_outcome(
+            "steady_consensus_5m_maker",
+            &default_account_id(),
+            dec!(-0.50),
+            late_loss_at,
+        );
+        assert!(!core.in_cold_start_probe());
+        assert_eq!(
+            core.cold_start_entry_block_reason(&req, late_loss_at + 1_000),
+            None
+        );
+    }
+
+    #[test]
+    fn cold_start_view_and_set_systemic_startup_warmup_sec() {
+        use crate::model::default_account_id;
+        use crate::schema::SetSystemicLimitsParams;
+        use rust_decimal_macros::dec;
+
+        let mut core = Core::new(CoreConfig {
+            startup_entry_warmup_ms: 60_000,
+            trade_log_path: None,
+            order_log_path: None,
+            position_log_path: None,
+            ..Default::default()
+        });
+        let acct = default_account_id().to_string();
+        let t0 = core.started_at_ms();
+
+        let v0 = core.cold_start_view(&acct, t0 + 15_000);
+        assert_eq!(v0.warmup_sec, 60);
+        assert!(v0.in_warmup);
+        assert_eq!(v0.warmup_remaining_sec, 45);
+        assert!(v0.in_probe);
+        assert_eq!(v0.probe_trades_target, 2);
+        assert_eq!(v0.probe_size_scale, dec!(0.50));
+        assert_eq!(v0.cooldown_remaining_sec, 0);
+
+        // Hot-update to 0 disables cold-start shield immediately.
+        let update = core
+            .apply_systemic_limits(
+                &SetSystemicLimitsParams {
+                    account_id: Some(acct.clone()),
+                    startup_warmup_sec: Some(0),
+                    ..Default::default()
+                },
+                "uid:test",
+                t0 + 15_000,
+            )
+            .expect("set startupWarmupSec=0");
+        assert_eq!(update.applied.len(), 1);
+        assert_eq!(update.applied[0].field, "startupWarmupSec");
+        assert_eq!(update.applied[0].from, "60");
+        assert_eq!(update.applied[0].to, "0");
+        let v1 = core.cold_start_view(&acct, t0 + 15_000);
+        assert_eq!(v1.warmup_sec, 0);
+        assert!(!v1.in_warmup);
+        assert!(!v1.in_probe);
+
+        // Out-of-range (> 600) is refused fail-closed.
+        let err = core
+            .apply_systemic_limits(
+                &SetSystemicLimitsParams {
+                    account_id: Some(acct),
+                    startup_warmup_sec: Some(601),
+                    ..Default::default()
+                },
+                "uid:test",
+                t0 + 15_000,
+            )
+            .unwrap_err();
+        assert!(err.message.contains("startupWarmupSec"));
     }
 
     struct WallClockStub;

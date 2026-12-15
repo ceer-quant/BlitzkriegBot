@@ -127,6 +127,17 @@ const ROW_DEFS: RiskRowDef[] = [
       ? { value: String(riskDoc.value.maxShares), source: Number(riskDoc.value.maxShares) > 0 ? 'flag' : 'default' }
       : undefined,
   },
+  {
+    field: 'startupWarmupSec',
+    label: '冷启动预热时长',
+    unit: '秒',
+    int: true,
+    max: 600,
+    hint: '0 = 关闭',
+    bound: () => riskDoc.value?.coldStart !== undefined
+      ? { value: String(riskDoc.value.coldStart.warmupSec), source: riskDoc.value.coldStart.warmupSec > 0 ? 'flag' : 'default' }
+      : undefined,
+  },
 ]
 
 const ADVANCED_LIMIT_FIELDS = ['maxSingleLossUsd', 'maxPositionSize', 'minShares', 'maxShares'] as const
@@ -175,7 +186,7 @@ function buildPatch(): Record<string, string | number> | string {
     if (!Number.isFinite(n) || n < 0) return `${r.label}：必须是 ≥ 0 的数字（0 = 关闭/不限）`
     if (r.max !== undefined && n > r.max) return `${r.label}：不能超过 ${r.max}`
     if (r.int && !Number.isInteger(n)) return `${r.label}：必须是整数`
-    patch[r.field] = r.field === 'maxPositions' ? n : raw
+    patch[r.field] = (r.field === 'maxPositions' || r.field === 'startupWarmupSec') ? n : raw
   }
   return patch
 }
@@ -213,6 +224,16 @@ function exitPriceText(v: unknown): string {
 const ceilingTpSupported = computed(() => riskDoc.value?.exit.ceilingTpPrice !== undefined)
 const floorStopSupported = computed(() => riskDoc.value?.exit.floorStopPrice !== undefined)
 const holderBreakevenSupported = computed(() => riskDoc.value?.exit.holderBreakevenTriggerPct !== undefined)
+const coldStartSupported = computed(() => riskDoc.value?.coldStart !== undefined)
+const coldStartStatus = computed(() => {
+  const cs = riskDoc.value?.coldStart
+  if (!cs) return { text: '内核不支持', variant: 'default' as const }
+  if (cs.warmupSec <= 0) return { text: '已关闭', variant: 'default' as const }
+  if (cs.cooldownRemainingSec > 0) return { text: `早亏冷静 ${cs.cooldownRemainingSec}s`, variant: 'down' as const }
+  if (cs.inWarmup) return { text: `预热中 ${cs.warmupRemainingSec}s`, variant: 'gold' as const }
+  if (cs.inProbe) return { text: `探针 ${cs.closedTrades}/${cs.probeTradesTarget}`, variant: 'gold' as const }
+  return { text: '已就绪', variant: 'up' as const }
+})
 
 function trailingOn(): boolean {
   return (editBufs.value['trailingEnabled'] ?? 'false') === 'true'
@@ -472,6 +493,33 @@ onMounted(() => void loadRisk())
             </span>
           </div>
 
+          <div class="flex flex-wrap items-center justify-between gap-2 border-t border-line py-1.5 text-[12px]" data-cold-start-row>
+            <div class="min-w-0 flex-1">
+              <div class="flex items-center gap-1.5">
+                <span class="text-fg">冷启动保护</span>
+                <Badge :variant="coldStartStatus.variant" dot>{{ coldStartStatus.text }}</Badge>
+              </div>
+              <p class="mt-0.5 text-[10.5px] leading-snug text-faint-fg">
+                开机跳过当前半轮，前 2 笔（或首胜前）仅稳健策略半仓探针，前 15 分钟亏损暂停 1 轮（0 = 关闭）
+              </p>
+            </div>
+            <span class="flex items-center gap-1.5">
+              <span class="text-[11px] text-faint-fg">预热</span>
+              <Input
+                v-model="editBufs['startupWarmupSec']"
+                class="num h-7 w-20 text-right text-[12px]"
+                type="number"
+                min="0"
+                max="600"
+                step="1"
+                :disabled="!coldStartSupported"
+                placeholder="60"
+                aria-label="冷启动预热时长"
+              />
+              <span class="w-8 text-[11px] text-faint-fg">秒</span>
+            </span>
+          </div>
+
           <div class="flex items-center justify-between gap-3 border-t border-line py-1.5 text-[12px]">
             <div>
               <span class="text-fg">止损</span>
@@ -553,7 +601,7 @@ onMounted(() => void loadRisk())
           <div class="flex items-center justify-between gap-3 border-t border-line py-1.5 text-[12px]">
             <div>
               <span class="text-fg">持仓保本触发浮盈</span>
-              <span class="ml-1.5 text-[10.5px] text-faint-fg">当前 {{ exitPctText(riskDoc.exit.holderBreakevenTriggerPct) }}（0 = 关闭）</span>
+              <span class="ml-1.5 text-[10.5px] text-faint-fg">当前 {{ exitPctText(riskDoc.exit.holderBreakevenTriggerPct) }}（0 = 关闭，二段锁利：达阈值锁 +5%，+50% 锁 +20%）</span>
             </div>
             <span class="flex items-center gap-1.5">
               <Input
@@ -563,7 +611,7 @@ onMounted(() => void loadRisk())
                 min="0"
                 step="any"
                 :disabled="!holderBreakevenSupported"
-                placeholder="18"
+                placeholder="30"
                 aria-label="持仓保本触发浮盈"
               />
               <span class="w-8 text-[11px] text-faint-fg">%</span>
