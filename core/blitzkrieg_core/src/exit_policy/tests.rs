@@ -84,10 +84,10 @@ fn official_is_never_cheaper_than_legacy_conservative_default_direction() {
 #[test]
 fn holder_view_flattens_the_stop_at_the_wide_width() {
     let cfg = ExitConfig::default();
-    // Factory default: pure settlement-first (0% holder percentage stop);
+    // Factory default: 60% holder percentage stop (45% for >= $0.50 entries);
     // non-holder base remains 12% alongside floor_stop_price = 0.15.
-    assert_eq!(cfg.holder_stop_pct, Decimal::ZERO);
-    assert_eq!(HOLDS_STOP_PCT, dec!(60));
+    assert_eq!(cfg.holder_stop_pct, HOLDS_STOP_PCT);
+    assert_eq!(cfg.holder_stop_pct, dec!(60));
     assert_eq!(cfg.floor_stop_price, dec!(0.15));
     assert_eq!(cfg.stop_loss_pct, dec!(12));
 
@@ -1010,8 +1010,8 @@ fn exit_readout_carries_the_maker_first_gate() {
     );
     assert_eq!(
         e.get("holderStopPct"),
-        Some(&serde_json::json!(0.0)),
-        "holderStopPct defaults to 0% pure settlement-first"
+        Some(&serde_json::json!(60.0)),
+        "holderStopPct defaults to 60% wide stop"
     );
     assert_eq!(
         e.get("floorStopPrice"),
@@ -1020,8 +1020,8 @@ fn exit_readout_carries_the_maker_first_gate() {
     );
     assert_eq!(
         e.get("holderBreakevenTriggerPct"),
-        Some(&serde_json::json!("0")),
-        "holderBreakevenTriggerPct defaults to 0% pure settlement-first"
+        Some(&serde_json::json!("20")),
+        "holderBreakevenTriggerPct defaults to 20% profit-lock"
     );
 
     // Hot-writable mirrors hot-read: flip the knob, readout follows.
@@ -1046,9 +1046,9 @@ fn factory_default_exit_toggles_are_enabled() {
     let cfg = ExitConfig::default();
     assert!(cfg.trailing_enabled);
     assert!(cfg.strategy_exit_maker_first);
-    assert_eq!(cfg.holder_stop_pct, Decimal::ZERO);
+    assert_eq!(cfg.holder_stop_pct, dec!(60));
     assert_eq!(cfg.floor_stop_price, dec!(0.15));
-    assert_eq!(cfg.holder_breakeven_trigger_pct, Decimal::ZERO);
+    assert_eq!(cfg.holder_breakeven_trigger_pct, dec!(20));
     assert!(!cfg.simple_exit_enabled);
     assert!(cfg.dynamic_stop_enabled);
     assert!(cfg.tight_stop_enabled);
@@ -1082,22 +1082,23 @@ fn ceiling_tp_banks_near_certain_win_at_098_for_high_entry_and_holders() {
     assert_eq!(d.reason, ExitReason::TakeProfit);
     assert!(!d.use_maker, "ceiling TP crosses immediately as taker");
 
-    // Pure @almach holder_view disables ceiling_tp_price so winners settle at $1.00 (0% fee).
+    // holder_view preserves ceiling_tp_price (0.98) so near-certain winners
+    // bank immediately instead of risking a last-second $0.00 reversal.
     let hv = cfg.holder_view();
-    assert_eq!(hv.ceiling_tp_price, Decimal::ZERO);
-    assert!(
-        decide_exit(ExitTickInput {
-            entry_price: dec!(0.85),
-            book: Some(&b98),
-            fallback_price: None,
-            time_left_sec: 25,
-            hold_sec: 20,
-            state: &st,
-            now_ms: 20_000,
-            cfg: &hv,
-        })
-        .is_none()
-    );
+    assert_eq!(hv.ceiling_tp_price, dec!(0.98));
+    let d_hv = decide_exit(ExitTickInput {
+        entry_price: dec!(0.85),
+        book: Some(&b98),
+        fallback_price: None,
+        time_left_sec: 25,
+        hold_sec: 20,
+        state: &st,
+        now_ms: 20_000,
+        cfg: &hv,
+    })
+    .expect("holder_view must also fire ceiling TP at 0.98");
+    assert_eq!(d_hv.reason, ExitReason::TakeProfit);
+    assert!(!d_hv.use_maker);
 
     // Below 0.98 (e.g. 0.97) stays held.
     let b97 = book(0.97, 0.98);
@@ -1229,9 +1230,9 @@ fn simple_mode_respects_exit_grace_sec_against_instant_spread_stop_loss() {
 
 #[test]
 fn floor_stop_price_cuts_tail_uniformly_and_zero_holder_stop_pct_disables_pct_stop() {
-    // Default holder_view uses 0% pure settlement-first (floor=0, ceiling=0) and holds through -40% dip.
+    // Default holder_view uses 60% stop (45% for >= $0.50 entries, floor=0, ceiling=0.98) and still holds through -40% dip.
     let default_hv = ExitConfig::default().holder_view();
-    assert_eq!(default_hv.stop_loss_pct, Decimal::ZERO);
+    assert_eq!(default_hv.stop_loss_pct, dec!(60));
     assert_eq!(default_hv.floor_stop_price, Decimal::ZERO);
     let st_hi = ExitState::new(dec!(0.85), 0);
     let b_51 = book(0.51, 0.52);
@@ -1247,7 +1248,7 @@ fn floor_stop_price_cuts_tail_uniformly_and_zero_holder_stop_pct_disables_pct_st
             cfg: &default_hv,
         })
         .is_none(),
-        "default pure-settlement holder_view must hold through -40% dip"
+        "default holder_view must hold through -40% dip (< 45% mid-band stop)"
     );
 
     // Explicit operator override holder_stop_pct = 40% still cuts $0.85 at $0.51.
@@ -1380,7 +1381,7 @@ fn holder_breakeven_lock_protects_reversals_after_18_pct_gain_with_wick_guard() 
         ExitConfig::default()
             .holder_view()
             .holder_breakeven_trigger_pct,
-        Decimal::ZERO
+        dec!(20)
     );
     let hv = ExitConfig {
         holder_breakeven_trigger_pct: dec!(18),
@@ -1587,12 +1588,13 @@ fn holder_view_uses_pure_maker_timeout_and_backstop_tp_is_pure_maker() {
     assert_eq!(d.reason, ExitReason::TakeProfit);
     assert!(d.use_maker, "holder backstop TP must be pure Maker");
 
-    // Higher entry (0.60 -> 0.98 = +63%) holds for 0%-fee $1.00 settlement
+    // Higher entry (0.60 -> 0.98 = +63%) banks near-certain win via ceiling TP,
+    // while 0.60 -> 0.96 (+60%) still holds for 0%-fee $1.00 settlement.
     let st_mid = ExitState::new(dec!(0.60), 0);
     assert!(
         decide_exit(ExitTickInput {
             entry_price: dec!(0.60),
-            book: Some(&b98),
+            book: Some(&b96),
             fallback_price: None,
             time_left_sec: 90,
             hold_sec: 20,
@@ -1601,8 +1603,21 @@ fn holder_view_uses_pure_maker_timeout_and_backstop_tp_is_pure_maker() {
             cfg: &hv,
         })
         .is_none(),
-        "0.60 -> 0.98 should hold for 0%-fee settlement under pure @almach discipline"
+        "0.60 -> 0.96 stays held for 0%-fee settlement below 0.98 ceiling"
     );
+    let d_ceil = decide_exit(ExitTickInput {
+        entry_price: dec!(0.60),
+        book: Some(&b98),
+        fallback_price: None,
+        time_left_sec: 90,
+        hold_sec: 20,
+        state: &st_mid,
+        now_ms: 20_000,
+        cfg: &hv,
+    })
+    .expect("0.60 -> 0.98 must bank via ceiling_tp_price");
+    assert_eq!(d_ceil.reason, ExitReason::TakeProfit);
+    assert!(!d_ceil.use_maker);
 }
 
 #[test]

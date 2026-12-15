@@ -1521,10 +1521,12 @@ fn holder_exit_path_is_unified_across_dry_and_live_modes() {
             c
         };
 
-        // 1. Default pure @almach settlement: single-leg holds at $0.14 and $0.98 in BOTH Dry & Live.
-        for (cond, bid, ask) in [
-            ("cond_hold_low", dec!(0.14), dec!(0.16)),
-            ("cond_hold_hi", dec!(0.98), dec!(0.99)),
+        // 1. With holder_stop_pct = 0: single-leg holds at $0.14 and $0.96 in BOTH Dry & Live,
+        //    and banks TakeProfit at $0.98 via ceiling_tp_price in BOTH Dry & Live.
+        for (cond, bid, ask, expect_tp) in [
+            ("cond_hold_low", dec!(0.14), dec!(0.16), false),
+            ("cond_hold_mid", dec!(0.96), dec!(0.97), false),
+            ("cond_ceil_hi", dec!(0.98), dec!(0.99), true),
         ] {
             let mut c = build_core(Decimal::ZERO);
             let pos = c.positions.open(
@@ -1568,10 +1570,23 @@ fn holder_exit_path_is_unified_across_dry_and_live_modes() {
                 .into_iter()
                 .filter(|o| o.side == Side::Sell)
                 .collect();
-            assert!(
-                sells.is_empty(),
-                "{mode:?}: default pure-settlement holder must hold at bid={bid}: {sells:?}"
-            );
+            if expect_tp {
+                assert_eq!(
+                    sells.len(),
+                    1,
+                    "{mode:?}: holder_view must bank ceiling TP at bid={bid}: {sells:?}"
+                );
+                assert!(
+                    sells[0].internal_key.contains("TakeProfit"),
+                    "{mode:?}: expected TakeProfit key, got {}",
+                    sells[0].internal_key
+                );
+            } else {
+                assert!(
+                    sells.is_empty(),
+                    "{mode:?}: holder with holder_stop_pct=0 must hold at bid={bid}: {sells:?}"
+                );
+            }
         }
 
         // 2. Explicit operator override holder_stop_pct = 50 -> StopLoss fires in BOTH Dry & Live.

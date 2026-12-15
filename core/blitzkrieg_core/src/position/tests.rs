@@ -1356,7 +1356,7 @@ fn holder_keeps_trailing_off_under_global_trailing_while_ceiling_tp_and_stop_fir
         "holder must not fire TrailingStop even when global trailing_enabled=true: {reqs:?}"
     );
 
-    // Pure @almach holder_view disables ceiling_tp_price so winners settle at $1.00 (0% fee).
+    // holder_view preserves ceiling_tp_price (0.98) to bank near-certain wins.
     let now = 30_000;
     let reqs = pm.check_exits(
         &|_| {
@@ -1368,10 +1368,13 @@ fn holder_keeps_trailing_off_under_global_trailing_while_ceiling_tp_and_stop_fir
         },
         now,
     );
-    assert!(
-        reqs.is_empty(),
-        "holder_view must hold at 0.98 for 0%-fee settlement: {reqs:?}"
+    assert_eq!(
+        reqs.len(),
+        1,
+        "holder_view must bank at 0.98 ceiling TP: {reqs:?}"
     );
+    assert_eq!(reqs[0].reason, ExitReason::TakeProfit);
+    assert!(!reqs[0].use_maker, "ceiling TP crosses as taker");
 
     // An explicitly configured holder_stop_pct (-50%) still fires at -56% (bid 0.22).
     let now = 40_000;

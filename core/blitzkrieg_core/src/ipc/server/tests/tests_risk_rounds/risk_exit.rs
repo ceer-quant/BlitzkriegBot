@@ -202,12 +202,12 @@ async fn risk_set_exit_writes_the_triple_and_names_each_change() {
     );
     assert_eq!(
         read_reset["result"]["exit"]["holderStopPct"],
-        serde_json::json!(0.0),
+        serde_json::json!(60.0),
         "resetDefaults restores holderStopPct: {read_reset}"
     );
     assert_eq!(
         read_reset["result"]["exit"]["holderBreakevenTriggerPct"],
-        serde_json::json!("0"),
+        serde_json::json!("20"),
         "resetDefaults restores holderBreakevenTriggerPct: {read_reset}"
     );
     let reset_again = rpc(
