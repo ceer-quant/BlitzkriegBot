@@ -46,7 +46,7 @@ impl Core {
     /// Whether the session is in cold-start probe mode (active only when
     /// `startup_entry_warmup_ms > 0`, before the first win and within the
     /// first `COLD_START_PROBE_TRADES` closed trades).
-    pub(super) fn in_cold_start_probe(&self) -> bool {
+    pub(crate) fn in_cold_start_probe(&self) -> bool {
         self.config.startup_entry_warmup_ms > 0
             && self.cold_start_wins == 0
             && self.cold_start_closed_trades < crate::service::COLD_START_PROBE_TRADES
@@ -2885,6 +2885,67 @@ mod startup_warmup_tests {
             core.cold_start_entry_block_reason(&req, late_loss_at + 1_000),
             None
         );
+    }
+
+    #[test]
+    fn cold_start_view_and_set_systemic_startup_warmup_sec() {
+        use crate::model::default_account_id;
+        use crate::schema::SetSystemicLimitsParams;
+        use rust_decimal_macros::dec;
+
+        let mut core = Core::new(CoreConfig {
+            startup_entry_warmup_ms: 60_000,
+            trade_log_path: None,
+            order_log_path: None,
+            position_log_path: None,
+            ..Default::default()
+        });
+        let acct = default_account_id().to_string();
+        let t0 = core.started_at_ms();
+
+        let v0 = core.cold_start_view(&acct, t0 + 15_000);
+        assert_eq!(v0.warmup_sec, 60);
+        assert!(v0.in_warmup);
+        assert_eq!(v0.warmup_remaining_sec, 45);
+        assert!(v0.in_probe);
+        assert_eq!(v0.probe_trades_target, 2);
+        assert_eq!(v0.probe_size_scale, dec!(0.50));
+        assert_eq!(v0.cooldown_remaining_sec, 0);
+
+        // Hot-update to 0 disables cold-start shield immediately.
+        let update = core
+            .apply_systemic_limits(
+                &SetSystemicLimitsParams {
+                    account_id: Some(acct.clone()),
+                    startup_warmup_sec: Some(0),
+                    ..Default::default()
+                },
+                "uid:test",
+                t0 + 15_000,
+            )
+            .expect("set startupWarmupSec=0");
+        assert_eq!(update.applied.len(), 1);
+        assert_eq!(update.applied[0].field, "startupWarmupSec");
+        assert_eq!(update.applied[0].from, "60");
+        assert_eq!(update.applied[0].to, "0");
+        let v1 = core.cold_start_view(&acct, t0 + 15_000);
+        assert_eq!(v1.warmup_sec, 0);
+        assert!(!v1.in_warmup);
+        assert!(!v1.in_probe);
+
+        // Out-of-range (> 600) is refused fail-closed.
+        let err = core
+            .apply_systemic_limits(
+                &SetSystemicLimitsParams {
+                    account_id: Some(acct),
+                    startup_warmup_sec: Some(601),
+                    ..Default::default()
+                },
+                "uid:test",
+                t0 + 15_000,
+            )
+            .unwrap_err();
+        assert!(err.message.contains("startupWarmupSec"));
     }
 
     struct WallClockStub;
