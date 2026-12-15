@@ -162,17 +162,26 @@ pub(super) const BOOK_TRUST_SEC: i64 = QUOTE_TRUST_SEC * 2;
 /// `holder_stop_pct` or opt into any conditional guard hot via `risk.setExit`.
 pub const HOLDS_STOP_PCT: Decimal = dec!(60);
 
-/// Default unrealized profit (%) that arms hold-to-settlement profit-lock
-/// protection (`30%`).
+/// Default unrealized profit (%) that arms Tier-1 hold-to-settlement
+/// profit-lock protection (`30%` peak -> `+5%` lock floor).
 pub const DEFAULT_HOLDER_BREAKEVEN_TRIGGER_PCT: Decimal = dec!(30);
 
-/// Profit-lock floor (%) above entry once `holder_breakeven_trigger_pct` is
-/// armed (`+5%`), covering exit fee and spread so locked winners close positive.
+/// Tier-1 profit-lock floor (%) above entry once `holder_breakeven_trigger_pct`
+/// is armed (`+5%`), covering exit fee and spread so locked winners close positive.
 pub const HOLDER_BREAKEVEN_LOCK_FLOOR_PCT: Decimal = dec!(5);
 
+/// Tier-2 unrealized profit (%) that ratchets hold-to-settlement profit-lock
+/// up to a higher lock floor (`+50%` peak -> `+20%` lock floor) so big winners
+/// cannot round-trip back to breakeven or a loss.
+pub const HOLDER_BREAKEVEN_TIER2_TRIGGER_PCT: Decimal = dec!(50);
+
+/// Tier-2 profit-lock floor (%) above entry once `high_pnl_pct >= +50%` (`+20%`).
+pub const HOLDER_BREAKEVEN_TIER2_LOCK_FLOOR_PCT: Decimal = dec!(20);
+
 /// Minimum remaining round time (seconds) required for hold-to-settlement
-/// profit-lock to fire (`30s`), protecting near-expiry 0%-fee settlement.
-pub const HOLDER_BREAKEVEN_MIN_TIME_LEFT_SEC: i64 = 30;
+/// profit-lock to fire (`10s`), protecting near-expiry 0%-fee settlement while
+/// guarding late-round reversals in the `11–30s` window.
+pub const HOLDER_BREAKEVEN_MIN_TIME_LEFT_SEC: i64 = 10;
 
 impl ExitConfig {
     /// The config-in-force for a position whose strategy declared

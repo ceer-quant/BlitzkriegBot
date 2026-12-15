@@ -3219,13 +3219,16 @@ mod startup_warmup_tests {
             let loaded = crate::strategy_engine::lua_loader::load_lua_package(&base.join(name))
                 .unwrap_or_else(|e| panic!("failed to load {name}: {e}"));
             assert!(
+                loaded.entry_maker,
+                "{name} must declare entry_maker: true (pure 0%-fee Maker)"
+            );
+            assert!(
                 loaded.passive_reprice,
                 "{name} must declare passive_reprice: true"
             );
             assert_eq!(
-                loaded.entry_maker_timeout_ms,
-                Some(500),
-                "{name} must declare 500ms Maker buffer"
+                loaded.entry_maker_timeout_ms, None,
+                "{name} must not escalate to Taker"
             );
         }
 

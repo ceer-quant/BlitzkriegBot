@@ -850,6 +850,26 @@ impl Core {
                 return Err(detail);
             }
         }
+        // 3. Smart-route 0.65 entry price cap & high-vol entry price cap:
+        //    prevent maker->taker escalation from chasing above the entry cap
+        //    that `admission::place` enforces on fresh orders.
+        if req.side == Side::Buy
+            && !is_close_intent(&req.internal_key)
+            && (!self.replay_sched() || self.spot_panic_guard.auto_route_enabled())
+        {
+            if let Some(reason) = self
+                .spot_panic_guard
+                .blocks_smart_route_entry_price(chase_price, &req.strategy)
+            {
+                return Err(reason);
+            }
+            if let Some(reason) = self
+                .spot_panic_guard
+                .blocks_high_vol_entry_price(chase_price, &req.strategy)
+            {
+                return Err(reason);
+            }
+        }
         Ok(())
     }
 
@@ -1235,6 +1255,13 @@ impl Core {
                 unpaired = %outcome.unpaired_shares,
                 "merged complete pairs into collateral"
             );
+        }
+
+        // Auto-merge any already-paired UP+DOWN complete sets (created by
+        // `exit-hedge-maker:` or `exit-hedge:`) BEFORE policy/strategy sell
+        // exits evaluate so neither leg can be dumped as a Taker SELL.
+        if !self.replay_sched() {
+            self.auto_merge_hedge_exit_pairs(now_ms);
         }
 
         // Always re-value open positions from the latest books so the dashboard's

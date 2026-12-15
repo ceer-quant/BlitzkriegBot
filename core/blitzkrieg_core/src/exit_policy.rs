@@ -964,12 +964,14 @@ pub fn decide_exit_verdict(input: ExitTickInput) -> ExitVerdict {
             });
         let cond_stop_blocked = conditional_stop_blocked(cfg, time_left_sec, book);
         // Low-price convexity guard for hold-to-settlement positions: entries
-        // strictly below $0.40 already have bounded downside (<= $0.39) and
+        // strictly below $0.30 already have bounded downside (<= $0.29) and
         // asymmetric upside to $1.00 settlement. Stopping them out on a
         // percentage holder stop (e.g. $0.29 -> $0.11 at -60%) locks in ~65%
         // loss plus taker fee while destroying the remaining option upside.
+        // Mid-low entries ($0.30-$0.39, e.g. panic_rebound) keep -60% stop-loss
+        // protection so they do not ride all the way to $0.00 settlement.
         let low_price_holder_convexity =
-            cfg.floor_stop_price == Decimal::ZERO && entry_price < dec!(0.40);
+            cfg.floor_stop_price == Decimal::ZERO && entry_price < dec!(0.30);
         if stop_pct > Decimal::ZERO
             && !spread_only_during_grace
             && !cond_stop_blocked
@@ -1012,8 +1014,12 @@ pub fn decide_exit_verdict(input: ExitTickInput) -> ExitVerdict {
             && state.high_pnl_pct >= cfg.holder_breakeven_trigger_pct
             && let Some(r) = stop_ref
         {
-            let lock_price = entry_price
-                * (Decimal::ONE + HOLDER_BREAKEVEN_LOCK_FLOOR_PCT / Decimal::ONE_HUNDRED);
+            let lock_floor_pct = if state.high_pnl_pct >= HOLDER_BREAKEVEN_TIER2_TRIGGER_PCT {
+                HOLDER_BREAKEVEN_TIER2_LOCK_FLOOR_PCT
+            } else {
+                HOLDER_BREAKEVEN_LOCK_FLOOR_PCT
+            };
+            let lock_price = entry_price * (Decimal::ONE + lock_floor_pct / Decimal::ONE_HUNDRED);
             if r.price <= lock_price {
                 return ExitVerdict::exit(ExitReason::BreakevenLock, false, stop_ref);
             }
@@ -1026,7 +1032,7 @@ pub fn decide_exit_verdict(input: ExitTickInput) -> ExitVerdict {
                     mid: r.price,
                     pnl_pct_at_bid: pnl_pct(bid, entry_price),
                     pnl_pct_at_mid: pnl_pct(r.price, entry_price),
-                    stop_pct: -HOLDER_BREAKEVEN_LOCK_FLOOR_PCT,
+                    stop_pct: -lock_floor_pct,
                 });
             }
         }

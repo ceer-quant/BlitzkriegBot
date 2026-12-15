@@ -7,8 +7,7 @@
   "author": "BlitzkriegBot",
   "description": "Volatility Compression-to-Expansion Squeeze Breakout 5m: enters 0.48-0.74 when prior 40s spot range coils <= 7 bps and latest 5s breaks out >= 5 bps past the coil band with tight spread and non-hostile L2 OBI.",
   "holds_to_settlement": true,
-  "entry_maker": false,
-  "entry_maker_timeout_ms": 500,
+  "entry_maker": true,
   "passive_reprice": true,
   "gate_exemptions": {
     "timing": true,
