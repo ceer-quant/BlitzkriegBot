@@ -45,26 +45,6 @@ pub struct RiskLimitsResult {
     /// frozen wire golden byte-identical.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub persistence_fault: Option<PersistenceFaultView>,
-    /// Cold-start shield configuration & live session status. Additive optional
-    /// field — omitted when `None` to keep frozen wire goldens byte-identical.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cold_start: Option<ColdStartShieldView>,
-}
-
-/// Cold-start shield configuration & live session status exposed by `risk.limits`.
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct ColdStartShieldView {
-    pub warmup_sec: i64,
-    pub in_warmup: bool,
-    pub warmup_remaining_sec: i64,
-    pub in_probe: bool,
-    pub closed_trades: u32,
-    pub wins: u32,
-    pub probe_trades_target: u32,
-    #[serde(with = "crate::decimal")]
-    pub probe_size_scale: Decimal,
-    pub cooldown_remaining_sec: i64,
 }
 
 /// #277: per-account persistence durability status exposed by `risk.limits`.
@@ -145,7 +125,6 @@ impl RiskLimitsResult {
             min_shares: None,
             max_shares: None,
             persistence_fault: None,
-            cold_start: None,
         }
     }
 }
@@ -390,10 +369,6 @@ pub struct SetSystemicLimitsParams {
     pub min_shares: Option<Decimal>,
     #[serde(default, with = "crate::decimal::opt")]
     pub max_shares: Option<Decimal>,
-    /// 冷启动预热时长（秒，`0` = 关闭冷启动保护，`1..=600` = 开启）。
-    /// 热写入立即生效，持久化至 SQLite `account_settings` 键 `cold_start.warmup_sec`。
-    #[serde(default)]
-    pub startup_warmup_sec: Option<i64>,
     /// Free-text note from the caller, echoed into the audit line.
     #[serde(default)]
     pub reason: Option<String>,
@@ -413,7 +388,6 @@ impl SetSystemicLimitsParams {
             && self.max_positions.is_none()
             && self.min_shares.is_none()
             && self.max_shares.is_none()
-            && self.startup_warmup_sec.is_none()
     }
 }
 

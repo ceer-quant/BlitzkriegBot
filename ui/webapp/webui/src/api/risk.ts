@@ -75,19 +75,6 @@ export interface RiskExitView {
   hedgeExitEnabled?: boolean
 }
 
-/** 冷启动保护配置与实时状态（内核 ColdStartShieldView）。 */
-export interface ColdStartShieldView {
-  warmupSec: number
-  inWarmup: boolean
-  warmupRemainingSec: number
-  inProbe: boolean
-  closedTrades: number
-  wins: number
-  probeTradesTarget: number
-  probeSizeScale: string | number
-  cooldownRemainingSec: number
-}
-
 /** The whole `risk.limits` readout. */
 export interface RiskLimitsDoc {
   version: string
@@ -100,8 +87,6 @@ export interface RiskLimitsDoc {
   /** 单笔最小/最大份额。 */
   minShares?: string | number
   maxShares?: string | number
-  /** 冷启动保护配置与实时状态。 */
-  coldStart?: ColdStartShieldView
   error?: string
 }
 
@@ -123,8 +108,6 @@ export interface RiskSetSystemicBody {
   maxPositions?: number
   minShares?: string | number
   maxShares?: string | number
-  /** 冷启动预热时长（秒，0 = 关闭，1..=600 = 开启）。 */
-  startupWarmupSec?: number
   reason?: string
 }
 

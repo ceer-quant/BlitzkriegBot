@@ -326,7 +326,7 @@ function bk_evaluate()
     local min_px = num_param(params, "min_px", 0.25)
     local max_px = num_param(params, "max_px", 0.50)
     local min_tl = int_param_num(params, "min_time_left", 45)
-    local max_tl = int_param_num(params, "max_time_left", 180)
+    local max_tl = int_param_num(params, "max_time_left", 240)
     local min_obi = num_param(params, "min_obi", 0.85)
     local max_opp_obi = num_param(params, "max_opp_obi", -0.70)
     local min_bid_depth = num_param(params, "min_bid_depth", 400.0)
@@ -379,7 +379,7 @@ function bk_evaluate()
                                 then
                                     local score = (obi - opp_obi) * 100.0 + math.min(bid_d, 2000.0) * 0.01
                                     if best == nil or score > best.score then
-                                        best = { token = tok, price = fmt_px(((ba - bb) >= 0.0199) and (ba - 0.01) or bb), score = score }
+                                        best = { token = tok, price = fmt_px(ba), score = score }
                                     end
                                 end
                             end

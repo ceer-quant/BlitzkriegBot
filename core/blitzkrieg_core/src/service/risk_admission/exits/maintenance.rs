@@ -100,7 +100,7 @@ impl Core {
                 let _ = self.apply_auto_strategy_routing("pattern_transition", now_ms);
             } else if self.spot_panic_guard.auto_route_enabled()
                 && now_ms > 0
-                && now_ms.saturating_sub(self.last_auto_route_rebalance_ms) >= 120_000
+                && now_ms.saturating_sub(self.last_auto_route_rebalance_ms) >= 30_000
             {
                 self.last_auto_route_rebalance_ms = now_ms;
                 let _ = self.apply_auto_strategy_routing("micro_vol_rebalance", now_ms);
@@ -265,34 +265,25 @@ impl Core {
                 );
             }
             for (shock_asset, reason) in self.hedge_regime_guard.take_due_asset_drains() {
-                let asset_book_shocked = self
-                    .hedge_regime_guard
-                    .is_asset_book_shocked(&shock_asset, now_ms);
                 let open_pos = self.positions.open_positions();
                 let asset_fresh_buys: Vec<String> = self
                     .ome
                     .live_orders()
                     .iter()
                     .filter(|o| {
-                        if !o.status.is_live()
-                            || o.cancel_requested
-                            || o.side != Side::Buy
-                            || !o.asset.eq_ignore_ascii_case(&shock_asset)
-                            || crate::risk::is_close_intent(&o.internal_key)
-                        {
-                            return false;
-                        }
-                        if crate::position::is_hedge_strategy(&o.strategy) {
-                            !open_pos.iter().any(|p| {
+                        o.status.is_live()
+                            && !o.cancel_requested
+                            && o.side == Side::Buy
+                            && o.asset.eq_ignore_ascii_case(&shock_asset)
+                            && crate::position::is_hedge_strategy(&o.strategy)
+                            && !crate::risk::is_close_intent(&o.internal_key)
+                            && !open_pos.iter().any(|p| {
                                 p.account_id == o.account_id
                                     && p.strategy == o.strategy
                                     && p.condition_id == o.condition_id
                                     && p.direction != parse_direction(&o.direction)
                                     && p.shares > Decimal::ZERO
                             })
-                        } else {
-                            asset_book_shocked && o.mode == FillPolicy::Maker
-                        }
                     })
                     .map(|o| o.order_id.clone())
                     .collect();
@@ -309,7 +300,7 @@ impl Core {
                         cancelled,
                         total = asset_fresh_buys.len(),
                         %reason,
-                        "hedge_regime_asset_shock: cancelled fresh resting BUY orders for shocked asset"
+                        "hedge_regime_asset_shock: cancelled fresh resting pair BUY orders for shocked asset"
                     );
                 }
             }
@@ -859,26 +850,6 @@ impl Core {
                 return Err(detail);
             }
         }
-        // 3. Smart-route 0.65 entry price cap & high-vol entry price cap:
-        //    prevent maker->taker escalation from chasing above the entry cap
-        //    that `admission::place` enforces on fresh orders.
-        if req.side == Side::Buy
-            && !is_close_intent(&req.internal_key)
-            && (!self.replay_sched() || self.spot_panic_guard.auto_route_enabled())
-        {
-            if let Some(reason) = self
-                .spot_panic_guard
-                .blocks_smart_route_entry_price(chase_price, &req.strategy)
-            {
-                return Err(reason);
-            }
-            if let Some(reason) = self
-                .spot_panic_guard
-                .blocks_high_vol_entry_price(chase_price, &req.strategy)
-            {
-                return Err(reason);
-            }
-        }
         Ok(())
     }
 
@@ -1264,13 +1235,6 @@ impl Core {
                 unpaired = %outcome.unpaired_shares,
                 "merged complete pairs into collateral"
             );
-        }
-
-        // Auto-merge any already-paired UP+DOWN complete sets (created by
-        // `exit-hedge-maker:` or `exit-hedge:`) BEFORE policy/strategy sell
-        // exits evaluate so neither leg can be dumped as a Taker SELL.
-        if !self.replay_sched() {
-            self.auto_merge_hedge_exit_pairs(now_ms);
         }
 
         // Always re-value open positions from the latest books so the dashboard's

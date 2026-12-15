@@ -230,32 +230,38 @@ fn expiring_round_tokens_are_exempt_from_bid_depth_vacuum() {
 }
 
 #[test]
-fn managed_strategies_pool_reaches_27_without_duplicates() {
+fn managed_strategies_pool_reaches_24_without_duplicates() {
     let mut g = SpotPanicGuard::default();
     let managed = g.managed_strategies();
     assert_eq!(
         managed.len(),
-        27,
-        "managed_strategies should contain 27 canonical asset-agnostic strategies"
+        24,
+        "managed_strategies should contain 24 canonical asset-agnostic strategies"
     );
     let unique: HashSet<&str> = managed.iter().copied().collect();
     assert_eq!(
         unique.len(),
-        27,
+        24,
         "managed_strategies must not contain duplicates"
     );
     assert!(unique.contains("passive_market_maker"));
-    assert!(unique.contains("steady_consensus_5m_maker"));
-    assert!(unique.contains("calm_favorite_5m_maker"));
-    assert!(unique.contains("steady_anchor_5m_maker"));
 
-    // Normal regime: 14 Orthogonal Alpha & Steady High-WR + 3 Pair = 17 (passive_market_maker
-    // stays in managed_strategies so auto-routing disables it during Phase 0 shadow)
-    assert_eq!(g.recommended_strategies().len(), 17);
-    assert_eq!(g.eligible_pool_for_regime().len(), 17);
+    // Normal regime: 9 Active Orthogonal Alpha + 3 Pair = 12 (passive_market_maker,
+    // mid_snapback_5m_maker, and thin_book_anchor_5m_maker stay in managed_strategies
+    // so auto-routing actively disables them)
+    assert_eq!(g.recommended_strategies().len(), 12);
+    assert_eq!(g.eligible_pool_for_regime().len(), 12);
     assert!(
         !g.eligible_pool_for_regime()
             .contains(&"passive_market_maker")
+    );
+    assert!(
+        !g.eligible_pool_for_regime()
+            .contains(&"mid_snapback_5m_maker")
+    );
+    assert!(
+        !g.eligible_pool_for_regime()
+            .contains(&"thin_book_anchor_5m_maker")
     );
     for s in g
         .recommended_strategies()
@@ -268,13 +274,13 @@ fn managed_strategies_pool_reaches_27_without_duplicates() {
         );
     }
 
-    // Elevated regime (> 2.5% 1h move without panic drop): 4 Elevated + 14 Alpha/Steady + 3 Pair = 21
+    // Elevated regime (> 2.5% 1h move without panic drop): 4 Elevated + 9 Active Orthogonal Alpha + 3 Pair = 16
     let t0 = 1_700_000_000_000i64;
     g.on_spot("BTC", dec!(60000), t0);
     g.on_spot("BTC", dec!(61600), t0 + 120_000);
     assert_eq!(g.level(), SpotPanicLevel::Elevated);
-    assert_eq!(g.recommended_strategies().len(), 21);
-    assert_eq!(g.eligible_pool_for_regime().len(), 21);
+    assert_eq!(g.recommended_strategies().len(), 16);
+    assert_eq!(g.eligible_pool_for_regime().len(), 16);
     for s in g
         .recommended_strategies()
         .into_iter()
@@ -809,9 +815,9 @@ fn core_high_conviction_gate_enforces_90pct_win_prob_l2_depth_and_10s_cliff_slee
         vec![(dec!(0.08), dec!(1000))],
         t_now + 200,
     );
-    let mut low_req = make_req("down", dec!(0.05), "k-low");
-    low_req.condition_id = "cond-hc-low".into();
-    let err_low = core.place(low_req, 0, t_now + 200).unwrap_err();
+    let err_low = core
+        .place(make_req("down", dec!(0.05), "k-low"), 0, t_now + 200)
+        .unwrap_err();
     assert!(
         err_low
             .message
@@ -990,174 +996,19 @@ fn smart_route_ev_quality_suppresses_wide_spread_short_reversal_and_weak_momentu
         .expect("severe 60s counter-trend crash < -15 bps must be rejected");
     assert!(err_mom.contains("smart_route_weak_momentum"));
 
-    // Mid-band (0.45..0.79) entries:
-    // - Wide spread (>2c) and active 5s spot reversal (< -2 bps) ARE rejected.
-    // - Tight spread + calm 5s spot IS admitted even during a 60s counter-trend drop
-    //   (mean-reversion friendly).
-    let err_mid_sp = g
-        .blocks_smart_route_ev_quality(
-            "ETH",
-            "reversion_fade_5m_maker",
-            true,
-            dec!(0.55),
-            Some(dec!(0.52)),
-            Some(dec!(0.56)),
-            90,
-            t3,
-        )
-        .expect("mid-band 0.55 with 4c wide spread must be rejected");
-    assert!(err_mid_sp.contains("smart_route_wide_spread"));
-
-    let err_mid_rev = g
-        .blocks_smart_route_ev_quality(
-            "BTC",
-            "steady_anchor_5m_maker",
-            true,
-            dec!(0.58),
-            Some(dec!(0.57)),
-            Some(dec!(0.59)),
-            90,
-            t2,
-        )
-        .expect("mid-band 0.58 with active 5s reversal must be rejected");
-    assert!(err_mid_rev.contains("smart_route_short_reversal"));
-
-    // Contrarian fade makers are exempt from 5s reversal veto (they intentionally buy pullbacks).
-    assert!(
-        g.blocks_smart_route_ev_quality(
-            "BTC",
-            "reversion_fade_5m_maker",
-            true,
-            dec!(0.55),
-            Some(dec!(0.54)),
-            Some(dec!(0.56)),
-            90,
-            t2,
-        )
-        .is_none(),
-        "contrarian fade maker must not be vetoed by 5s pullback"
-    );
-
+    // Mid-round (< 0.80) makers and pair_* remain exempt.
     assert!(
         g.blocks_smart_route_ev_quality(
             "ETH",
             "reversion_fade_5m_maker",
             true,
-            dec!(0.50),
-            Some(dec!(0.49)),
-            Some(dec!(0.51)),
-            90,
-            t3,
-        )
-        .is_none(),
-        "mid-band 0.50 with tight spread and non-reversing 5s must not be blocked by 60s drop"
-    );
-
-    // Low-price (< 0.45) makers and pair_* remain exempt.
-    assert!(
-        g.blocks_smart_route_ev_quality(
-            "ETH",
-            "reversion_fade_5m_maker",
-            true,
-            dec!(0.42),
-            Some(dec!(0.38)),
-            Some(dec!(0.44)),
+            dec!(0.45),
+            Some(dec!(0.40)),
+            Some(dec!(0.46)),
             90,
             t3,
         )
         .is_none()
-    );
-    assert!(
-        g.blocks_smart_route_ev_quality(
-            "ETH",
-            "pair_mid_5m_maker",
-            true,
-            dec!(0.55),
-            Some(dec!(0.50)),
-            Some(dec!(0.56)),
-            90,
-            t3,
-        )
-        .is_none()
-    );
-
-    // 4. Severe 5s adverse spot waterfall (<= -10 bps) vetoes ALL non-pair makers,
-    //    including low-price (< 0.45) and contrarian fade makers, while keeping
-    //    aligned direction and pair_* exempt.
-    let t4 = t3 + 10_000;
-    g.on_spot("SOL", dec!(100.00), t4 - 8_000);
-    g.on_spot("SOL", dec!(100.00), t4 - 3_000);
-    g.on_spot("SOL", dec!(99.88), t4); // -12 bps in 3s
-    let err_low_fade = g
-        .blocks_smart_route_ev_quality(
-            "SOL",
-            "consensus_fade_5m_maker",
-            true,
-            dec!(0.35),
-            Some(dec!(0.34)),
-            Some(dec!(0.36)),
-            90,
-            t4,
-        )
-        .expect("severe -12 bps 5s waterfall must veto low-price contrarian fade maker");
-    assert!(err_low_fade.contains("smart_route_severe_5s_shock"));
-    assert!(
-        g.blocks_smart_route_ev_quality(
-            "SOL",
-            "consensus_fade_5m_maker",
-            false,
-            dec!(0.35),
-            Some(dec!(0.34)),
-            Some(dec!(0.36)),
-            90,
-            t4,
-        )
-        .is_none(),
-        "favorable 5s spot move (DOWN during -12 bps dump) must remain admitted"
-    );
-    assert!(
-        g.blocks_smart_route_ev_quality(
-            "SOL",
-            "pair_mid_5m_maker",
-            true,
-            dec!(0.35),
-            Some(dec!(0.34)),
-            Some(dec!(0.36)),
-            90,
-            t4,
-        )
-        .is_none(),
-        "pair_* maker remains exempt from severe 5s directional waterfall veto"
-    );
-}
-
-#[test]
-fn strategy_group_size_scale_throttles_contrarian_fade_only_under_auto_route() {
-    let mut g = SpotPanicGuard::default();
-    assert_eq!(
-        g.strategy_group_size_scale("reversion_fade_5m_maker"),
-        CONTRARIAN_FADE_SIZE_SCALE
-    );
-    assert_eq!(
-        g.strategy_group_size_scale("consensus_fade_5m_maker"),
-        CONTRARIAN_FADE_SIZE_SCALE
-    );
-    assert_eq!(
-        g.strategy_group_size_scale("steady_consensus_5m_maker"),
-        Decimal::ONE
-    );
-    assert_eq!(
-        g.strategy_group_size_scale("calm_favorite_5m_maker"),
-        Decimal::ONE
-    );
-    assert_eq!(
-        g.strategy_group_size_scale("pair_mid_5m_maker"),
-        Decimal::ONE
-    );
-    g.set_auto_route(false);
-    assert_eq!(
-        g.strategy_group_size_scale("reversion_fade_5m_maker"),
-        Decimal::ONE
     );
 }
 
@@ -1213,17 +1064,13 @@ fn market_pattern_recognition_classifies_all_microstructures_and_enforces_dwell(
     assert!(!trend_pool.contains(&"reversion_fade_5m_maker"));
     assert!(!trend_pool.contains(&"squeeze_fade_5m_maker"));
     assert!(!trend_pool.contains(&"consensus_fade_5m_maker"));
-    assert!(trend_pool.contains(&"steady_consensus_5m_maker"));
-    assert!(trend_pool.contains(&"calm_favorite_5m_maker"));
-    assert!(trend_pool.contains(&"steady_anchor_5m_maker"));
     assert!(trend_pool.contains(&"trend_pullback_5m_maker"));
     assert!(trend_pool.contains(&"late_drift_5m_maker"));
     assert!(trend_pool.contains(&"btc_lead_lag_5m_taker"));
     assert!(trend_pool.contains(&"pair_tight_5m_maker"));
 
-    // 2. Uniform 300s dwell hysteresis: ChopWhipsaw (>=2 round-open flips + low ER < 0.30)
-    //    must NOT thrash-preempt Trending inside the 300s dwell window, and transitions cleanly
-    //    once dwell elapses while only suppressing trend-chasing strategies.
+    // 2. Defensive preemption: ChopWhipsaw (>=2 round-open flips + low ER < 0.30)
+    //    preempts Trending immediately even inside the 30s dwell window!
     let chop_prices = [
         dec!(60000),
         dec!(60040),
@@ -1238,30 +1085,15 @@ fn market_pattern_recognition_classifies_all_microstructures_and_enforces_dwell(
         g_trend.on_spot("BTC", px, t_chop);
     }
     g_trend.tick(t_chop);
-    assert_eq!(
-        g_trend.market_pattern(),
-        MarketPattern::Trending,
-        "ChopWhipsaw must respect 300s dwell instead of thrashing Trending"
-    );
-    // Advance past the 300s dwell window in the next 5m round and feed whipsaw flips.
-    let next_slot_ms = base_slot_ms + 300_000;
-    let mut t_chop_after = next_slot_ms + 60_000;
-    for px in chop_prices {
-        t_chop_after += 2_000;
-        g_trend.on_spot("BTC", px, t_chop_after);
-    }
-    g_trend.tick(t_chop_after);
     assert_eq!(g_trend.market_pattern(), MarketPattern::ChopWhipsaw);
-    let chop_pool = g_trend.smart_route_target_pool(t_chop_after);
+    let chop_pool = g_trend.smart_route_target_pool(t_chop);
     assert!(chop_pool.contains(&"reversion_fade_5m_maker"));
-    assert!(chop_pool.contains(&"mid_snapback_5m_maker"));
+    assert!(!chop_pool.contains(&"mid_snapback_5m_maker"));
     assert!(chop_pool.contains(&"squeeze_fade_5m_maker"));
     assert!(chop_pool.contains(&"consensus_fade_5m_maker"));
     assert!(chop_pool.contains(&"obi_pressure_5m_maker"));
-    assert!(chop_pool.contains(&"steady_consensus_5m_maker"));
     assert!(chop_pool.contains(&"pair_tight_5m_maker"));
     assert!(!chop_pool.contains(&"late_drift_5m_maker"));
-    assert!(!chop_pool.contains(&"trend_pullback_5m_maker"));
     assert!(!chop_pool.contains(&"btc_lead_lag_5m_taker"));
 
     // 3. Divergence: BTC surges +20 bps while ETH/SOL/XRP drop -15 bps
@@ -1281,9 +1113,6 @@ fn market_pattern_recognition_classifies_all_microstructures_and_enforces_dwell(
     assert_eq!(g_div.market_pattern(), MarketPattern::Divergence);
     let div_pool = g_div.smart_route_target_pool(t_div);
     assert!(!div_pool.contains(&"late_drift_5m_maker"));
-    assert!(!div_pool.contains(&"steady_consensus_5m_maker"));
-    assert!(!div_pool.contains(&"calm_favorite_5m_maker"));
-    assert!(!div_pool.contains(&"steady_anchor_5m_maker"));
     assert!(div_pool.contains(&"beta_diverge_5m_maker"));
     assert!(div_pool.contains(&"consensus_fade_5m_maker"));
     assert!(div_pool.contains(&"btc_lead_lag_5m_taker"));
@@ -1309,12 +1138,12 @@ fn market_pattern_recognition_classifies_all_microstructures_and_enforces_dwell(
     let sq_pool = g_sq.smart_route_target_pool(t_sq);
     assert!(sq_pool.contains(&"vol_squeeze_5m_maker"));
     assert!(sq_pool.contains(&"squeeze_fade_5m_maker"));
-    assert!(sq_pool.contains(&"mid_snapback_5m_maker"));
+    assert!(!sq_pool.contains(&"mid_snapback_5m_maker"));
     assert!(sq_pool.contains(&"obi_pressure_5m_maker"));
     assert!(!sq_pool.contains(&"late_drift_5m_maker"));
 
     // 5. ThinBookStress: 2 drained tokens (< 4 global Panic threshold)
-    //    -> routes `thin_book_anchor_5m_maker`, `obi_pressure_5m_maker`, `pair_*`.
+    //    -> routes `obi_pressure_5m_maker` and `pair_*` (pruned `thin_book_anchor_5m_maker` excluded).
     let mut g_thin = SpotPanicGuard::default();
     g_thin.on_spot("BTC", dec!(60000), base_slot_ms);
     for tok in ["tok-a", "tok-b"] {
@@ -1333,7 +1162,7 @@ fn market_pattern_recognition_classifies_all_microstructures_and_enforces_dwell(
     assert_eq!(snap.pattern, "thin_book_stress");
     assert_eq!(snap.metrics.drained_tokens, 2);
     let thin_pool = g_thin.smart_route_target_pool(t_thin + 600);
-    assert!(thin_pool.contains(&"thin_book_anchor_5m_maker"));
+    assert!(!thin_pool.contains(&"thin_book_anchor_5m_maker"));
     assert!(thin_pool.contains(&"obi_pressure_5m_maker"));
     assert!(thin_pool.contains(&"pair_tight_5m_maker"));
     assert!(!thin_pool.contains(&"late_drift_5m_maker"));

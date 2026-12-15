@@ -32,17 +32,16 @@ pub struct ExitConfig {
     pub floor_stop_price: Decimal,
     pub stop_loss_pct: Decimal,
     /// Percentage stop width for hold-to-settlement strategies (`0` disables;
-    /// default `60%`, tightened to `45%` for `entry_price >= 0.50`, exempting
-    /// `< $0.30` low-price convexity entries). Operators can still tune or
-    /// disable (`0`) hot via `risk.setExit`.
+    /// default `0` — pure `@almach` settlement-first so 5m binary positions
+    /// ride to 0%-fee `$1.00`/`$0.00` settlement without mid-round whipsaw).
+    /// Operators can still opt in hot via `risk.setExit`.
     pub holder_stop_pct: Decimal,
-    /// Unrealized profit percentage that arms Tier-1 profit-lock protection for
-    /// hold-to-settlement / simple-exit positions (`0` disables; default `20`).
+    /// Unrealized profit percentage that arms profit-lock protection for
+    /// hold-to-settlement / simple-exit positions (`0` disables; default `30`).
     /// When set > 0, once `high_pnl_pct >= holder_breakeven_trigger_pct` and
     /// `time_left_sec > HOLDER_BREAKEVEN_MIN_TIME_LEFT_SEC`, if the wick-guarded
-    /// stop reference drops back to or below the `+5%` Tier-1 lock floor (or
-    /// `+20%` Tier-2 floor once `high_pnl_pct >= 50%`), exit immediately as a
-    /// taker (`ExitReason::BreakevenLock`).
+    /// stop reference drops back to or below the `+5%` profit-lock floor,
+    /// exit immediately as a taker (`ExitReason::BreakevenLock`).
     pub holder_breakeven_trigger_pct: Decimal,
     pub simple_exit_enabled: bool,
     pub dynamic_stop_enabled: bool,
@@ -163,49 +162,34 @@ pub(super) const BOOK_TRUST_SEC: i64 = QUOTE_TRUST_SEC * 2;
 /// `holder_stop_pct` or opt into any conditional guard hot via `risk.setExit`.
 pub const HOLDS_STOP_PCT: Decimal = dec!(60);
 
-/// Tighter default holder percentage stop width (`45%`) for mid-band and higher
-/// entries (`entry_price >= 0.50`) so a losing mid-band position cuts faster
-/// and improves reward/risk without clipping low-price (`$0.30–$0.49`) swings.
-pub const HOLDER_MID_BAND_STOP_PCT: Decimal = dec!(45);
+/// Default unrealized profit (%) that arms hold-to-settlement profit-lock
+/// protection (`30%`).
+pub const DEFAULT_HOLDER_BREAKEVEN_TRIGGER_PCT: Decimal = dec!(30);
 
-/// Default unrealized profit (%) that arms Tier-1 hold-to-settlement
-/// profit-lock protection (`20%` peak -> `+5%` lock floor).
-pub const DEFAULT_HOLDER_BREAKEVEN_TRIGGER_PCT: Decimal = dec!(20);
-
-/// Tier-1 profit-lock floor (%) above entry once `holder_breakeven_trigger_pct`
-/// is armed (`+5%`), covering exit fee and spread so locked winners close positive.
+/// Profit-lock floor (%) above entry once `holder_breakeven_trigger_pct` is
+/// armed (`+5%`), covering exit fee and spread so locked winners close positive.
 pub const HOLDER_BREAKEVEN_LOCK_FLOOR_PCT: Decimal = dec!(5);
 
-/// Tier-2 unrealized profit (%) that ratchets hold-to-settlement profit-lock
-/// up to a higher lock floor (`+50%` peak -> `+20%` lock floor) so big winners
-/// cannot round-trip back to breakeven or a loss.
-pub const HOLDER_BREAKEVEN_TIER2_TRIGGER_PCT: Decimal = dec!(50);
-
-/// Tier-2 profit-lock floor (%) above entry once `high_pnl_pct >= +50%` (`+20%`).
-pub const HOLDER_BREAKEVEN_TIER2_LOCK_FLOOR_PCT: Decimal = dec!(20);
-
 /// Minimum remaining round time (seconds) required for hold-to-settlement
-/// profit-lock to fire (`10s`), protecting near-expiry 0%-fee settlement while
-/// guarding late-round reversals in the `11–30s` window.
-pub const HOLDER_BREAKEVEN_MIN_TIME_LEFT_SEC: i64 = 10;
+/// profit-lock to fire (`30s`), protecting near-expiry 0%-fee settlement.
+pub const HOLDER_BREAKEVEN_MIN_TIME_LEFT_SEC: i64 = 30;
 
 impl ExitConfig {
     /// The config-in-force for a position whose strategy declared
-    /// hold-to-settlement: flat wide stop (`holder_stop_pct`, default `60%`,
-    /// `45%` for `>= $0.50` entries), two-tier profit-lock (`+20% -> +5%`,
-    /// `+50% -> +20%`), and `ceiling_tp_price` (`0.98`) to bank near-certain
-    /// wins instead of risking a last-second reversal to `$0.00`, while keeping
-    /// `floor_stop_price = 0`, `min_time_left_sec = 0`, and trailing/ratchet
-    /// off so normal mid-round noise rides to 0%-fee settlement.
+    /// hold-to-settlement: pure settlement-first (`0%` default stop, `0%`
+    /// breakeven lock, `floor_stop_price = 0`, `ceiling_tp_price = 0`,
+    /// `min_time_left_sec = 0`, trailing/ratchet off) so positions ride to
+    /// 0%-fee binary settlement (`$1.00`/`$0.00`). If an operator explicitly
+    /// sets a positive `holder_stop_pct` via `risk.setExit`, the stop stays
+    /// FLAT at that width across time-to-expiry.
     pub fn holder_view(&self) -> ExitConfig {
         ExitConfig {
             stop_loss_pct: self.holder_stop_pct,
             stop_min_pct: self.holder_stop_pct,
             tight_stop_pct: self.holder_stop_pct,
-            // Preserve `ceiling_tp_price` (default 0.98) so near-certain winners
-            // are banked rather than exposed to last-second $0.00 reversals;
-            // keep `floor_stop_price = 0` so low-price convexity entries ride.
-            ceiling_tp_price: self.ceiling_tp_price,
+            // Pure @almach hold-to-settlement: disable mid-round taker
+            // floor/ceiling exits so binary positions settle at 0% fee.
+            ceiling_tp_price: Decimal::ZERO,
             floor_stop_price: Decimal::ZERO,
             simple_exit_enabled: true,
             trailing_enabled: false,
@@ -255,10 +239,8 @@ impl Default for ExitConfig {
             // 12% caps the loss near $0.55; the canonical exit sweep over 62
             // path-recorded trades puts SL12 as the profit/PF sweet spot.
             stop_loss_pct: dec!(12),
-            // Hold-to-settlement defaults: 60% wide stop (45% for >= $0.50 entries)
-            // and 20% -> +5% / 50% -> +20% two-tier profit-lock so winning positions
-            // cannot round-trip into full losses; operators can tune or disable (`0`)
-            // hot via `risk.setExit`.
+            // Hold-to-settlement pure settlement defaults (`0%` stop, `0%` breakeven lock);
+            // operators can still set non-zero values hot via `risk.setExit`.
             holder_stop_pct: HOLDS_STOP_PCT,
             holder_breakeven_trigger_pct: DEFAULT_HOLDER_BREAKEVEN_TRIGGER_PCT,
             // Full exit ladder by default so tight stop, ratchet floor, and

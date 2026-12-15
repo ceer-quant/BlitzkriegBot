@@ -393,7 +393,7 @@ function bk_evaluate()
     local min_px = num_param(params, "min_px", 0.18)
     local max_px = num_param(params, "max_px", 0.48)
     local min_tl = int_param_num(params, "min_time_left", 35)
-    local max_tl = int_param_num(params, "max_time_left", 180)
+    local max_tl = int_param_num(params, "max_time_left", 230)
     local min_vol = num_param(params, "min_vol_180s_bps", 22.0)
     local min_drop = num_param(params, "min_drop_round", 0.14)
     local min_r5 = num_param(params, "min_r5_bps", 3.0)
@@ -441,7 +441,7 @@ function bk_evaluate()
                                     if drop_rnd >= min_drop and (r5 * dir_sign) >= min_r5 then
                                         local score = drop_rnd * 100.0 + (r5 * dir_sign)
                                         if best == nil or score > best.score then
-                                            best = { token = leg.tok, price = fmt_px(((ba - bb) >= 0.0199) and (ba - 0.01) or bb), score = score }
+                                            best = { token = leg.tok, price = fmt_px(ba), score = score }
                                         end
                                     end
                                 end

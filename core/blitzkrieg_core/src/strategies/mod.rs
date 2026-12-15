@@ -509,22 +509,6 @@ pub trait EngineStrategy: Send + Sync {
         false
     }
 
-    /// Optional per-strategy MakerThenTaker escalation timeout in milliseconds.
-    /// When `Some(ms)` with `ms > 0`, overrides the global `entry_maker_timeout_ms`
-    /// for this strategy's `MakerThenTaker` entries (e.g. a 500ms Maker buffer
-    /// for momentum strategies before escalating to Taker).
-    fn entry_maker_timeout_ms(&self) -> Option<i64> {
-        None
-    }
-
-    /// Whether opening passive BUY entries (`Maker` / `MakerThenTaker`) should
-    /// be clamped strictly below live `best_ask` (`best_ask - 0.01`) at
-    /// admission if the book ticked down between strategy evaluation and order
-    /// submission, preventing accidental tick-0 `WouldCross` Taker escalation.
-    fn passive_reprice(&self) -> bool {
-        false
-    }
-
     /// Close intents accumulated since the last drain. The host resolves each
     /// token to a live position and routes it through the SAME exit submission
     /// path as an automated/policy exit (live-sell dedup, `sell_shares`, risk +

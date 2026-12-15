@@ -102,16 +102,9 @@ const WINDOW_24H_MS: i64 = 24 * 60 * 60_000;
 /// matching the exact calibration scale of canonical Calm / Elevated / Panic makers.
 pub const MICRO_VOL_ELEVATED_BPS: f64 = 18.0;
 pub const MICRO_VOL_PANIC_BPS: f64 = 28.0;
-/// Minimum price for Smart-Routed mid-band directional EV quality filtering
-/// (tight-spread <= 2c + 5s short-window spot reversal veto).
-pub const SMART_ROUTE_MID_BAND_FLOOR: Decimal = dec!(0.45);
 /// Minimum price for Smart-Routed high-probability directional malignant-order filtering
-/// (asymmetric tail trap + 60s momentum) and immediate-execution anti-adverse-selection upgrade.
+/// and tight-spread immediate-execution anti-adverse-selection upgrade.
 pub const SMART_ROUTE_HIGH_PROB_FLOOR: Decimal = dec!(0.80);
-/// Strategy-group sizing multiplier applied under Smart Routing to low-price
-/// contrarian/fade makers so their higher hit-rate variance stays bounded
-/// relative to steady mid-band core strategies (`1.0x`).
-pub const CONTRARIAN_FADE_SIZE_SCALE: Decimal = dec!(0.65);
 /// Asymmetric tail ceiling outside the terminal 45s TWAP lock-in window:
 /// above 0.93 with >45s remaining, a single reversal costs >= 14x a win.
 pub const SMART_ROUTE_EARLY_HIGH_PRICE_CAP: Decimal = dec!(0.93);
@@ -133,9 +126,6 @@ pub const SMART_ROUTE_SEVERE_OBI_FLOOR: Decimal = dec!(-0.75);
 pub const L2_OBI_TOP_LEVELS: usize = 3;
 /// Minimum signed 5s spot return (bps) required so we never enter into an active reversal.
 const SMART_ROUTE_MIN_5S_RETURN_BPS: f64 = -2.0;
-/// Severe 5s adverse spot shock (bps) that vetoes ALL non-pair `*_maker` entries
-/// regardless of price band (< 0.45) or contrarian-fade exemption.
-const SMART_ROUTE_SEVERE_5S_SHOCK_BPS: f64 = -10.0;
 /// Minimum signed 60s underlying spot momentum (bps) vetoing severe counter-trend crashes.
 const SMART_ROUTE_MIN_60S_RETURN_BPS: f64 = -15.0;
 /// Minimum bps displacement vs round open to count an asset's directional vote
@@ -705,22 +695,18 @@ impl SpotPanicGuard {
 
     /// Canonical asset-agnostic strategy pool routed by regime:
     /// - 9 canonical 5m high-vol Makers (4 Elevated / 5 Panic)
-    /// - 14 orthogonal pattern-specific alpha & steady high-WR strategies covering
-    ///   Balanced, Trending, ChopWhipsaw, VolSqueeze, Divergence, and ThinBookStress
+    /// - 9 active orthogonal pattern-specific alpha strategies (pruned negative-EV
+    ///   `thin_book_anchor_5m_maker` and `mid_snapback_5m_maker` remain in
+    ///   `managed_strategies()` so `auto-route` actively disables them)
     /// - 3 canonical directionless pair-discount merge collectors (`pair_*_5m_maker`)
     pub fn eligible_pool_for_regime(&self) -> Vec<&'static str> {
         match self.level() {
             SpotPanicLevel::Normal => vec![
-                // 14 orthogonal pattern-specific alpha & steady high-WR strategies
-                "steady_consensus_5m_maker",
-                "calm_favorite_5m_maker",
-                "steady_anchor_5m_maker",
+                // 9 active orthogonal pattern-specific alpha strategies
                 "trend_pullback_5m_maker",
                 "late_drift_5m_maker",
                 "reversion_fade_5m_maker",
-                "mid_snapback_5m_maker",
                 "squeeze_fade_5m_maker",
-                "thin_book_anchor_5m_maker",
                 "consensus_fade_5m_maker",
                 "obi_pressure_5m_maker",
                 "btc_lead_lag_5m_taker",
@@ -737,16 +723,11 @@ impl SpotPanicGuard {
                 "elevated_mom_5m_maker",
                 "elevated_agree_5m_maker",
                 "elevated_snr_5m_maker",
-                // 14 orthogonal pattern-specific alpha & steady high-WR strategies
-                "steady_consensus_5m_maker",
-                "calm_favorite_5m_maker",
-                "steady_anchor_5m_maker",
+                // 9 active orthogonal pattern-specific alpha strategies
                 "trend_pullback_5m_maker",
                 "late_drift_5m_maker",
                 "reversion_fade_5m_maker",
-                "mid_snapback_5m_maker",
                 "squeeze_fade_5m_maker",
-                "thin_book_anchor_5m_maker",
                 "consensus_fade_5m_maker",
                 "obi_pressure_5m_maker",
                 "btc_lead_lag_5m_taker",
@@ -788,10 +769,7 @@ impl SpotPanicGuard {
             "panic_mom_5m_maker",
             "panic_rebound_5m_maker",
             "panic_lockin_5m_maker",
-            // 14 orthogonal pattern-specific alpha & steady high-WR strategies
-            "steady_consensus_5m_maker",
-            "calm_favorite_5m_maker",
-            "steady_anchor_5m_maker",
+            // 11 orthogonal pattern-specific alpha strategies
             "trend_pullback_5m_maker",
             "late_drift_5m_maker",
             "reversion_fade_5m_maker",
@@ -1008,13 +986,15 @@ impl SpotPanicGuard {
         }
     }
 
-    /// Surgical malignant-order admission gate for Smart-Routed directional
-    /// entries (`price >= 0.45`, non-pair):
-    /// - Mid-band & high-prob (`>= 0.45`): tight-book spread (`live_ask - live_bid <= 0.02`)
-    ///   and 5-second short-window spot reversal veto (`signed_5s_bps >= -2.0`).
-    /// - High-prob only (`>= 0.80`): asymmetric tail trap (`price > 0.93` with `> 45s` left)
-    ///   and 60-second counter-trend crash veto (`signed_60s_bps >= -15.0`), kept at
-    ///   `>= 0.80` so mid-band mean-reversion/fade strategies are not falsely blocked.
+    /// Surgical malignant-order admission gate for Smart-Routed high-probability
+    /// directional entries (`price >= 0.80`, non-pair):
+    /// Preserves full healthy entry frequency and per-trade profit while suppressing
+    /// the 4 empirically verified malignant-order classes:
+    /// 1. Wide-spread / vacuum books (`live_ask - live_bid > 0.02`).
+    /// 2. Extreme asymmetric tail trap (`price > 0.93` with `> 45s` remaining before
+    ///    the terminal TWAP lock-in window).
+    /// 3. Active 5-second short-window spot reversal (`signed_5s_bps < 0.0`).
+    /// 4. Unconfirmed 60-second underlying momentum (`signed_60s_bps < 2.0 bps`).
     #[allow(clippy::too_many_arguments)]
     pub fn blocks_smart_route_ev_quality(
         &self,
@@ -1031,25 +1011,11 @@ impl SpotPanicGuard {
             || !self.auto_route
             || !strategy.ends_with("_maker")
             || strategy.starts_with("pair_")
+            || price < SMART_ROUTE_HIGH_PROB_FLOOR
         {
             return None;
         }
-        let dir_sign = if is_up { 1.0 } else { -1.0 };
-        // 0. Severe 5s adverse spot waterfall veto (<= -10 bps): applies across ALL
-        //    price bands (including < 0.45) and ALL non-pair makers (including
-        //    contrarian fades) so passive bids never step into an active toxic sweep.
-        if let Some(r5) = self.spot_return_bps(asset, 5_000, now_ms) {
-            let signed_5 = r5 * dir_sign;
-            if signed_5 <= SMART_ROUTE_SEVERE_5S_SHOCK_BPS {
-                return Some(format!(
-                    "smart_route_severe_5s_shock: {asset} 5s spot return {signed_5:+.2} bps <= {SMART_ROUTE_SEVERE_5S_SHOCK_BPS:.1} bps against trade direction (strategy `{strategy}`)"
-                ));
-            }
-        }
-        if price < SMART_ROUTE_MID_BAND_FLOOR {
-            return None;
-        }
-        // 1. Tight-book spread check (reject wide/vacuum books > 2c) for >= 0.45.
+        // 1. Tight-book spread check (reject wide/vacuum books > 2c).
         if let (Some(bid), Some(ask)) = (live_bid, live_ask)
             && bid > Decimal::ZERO
             && ask > Decimal::ZERO
@@ -1057,29 +1023,12 @@ impl SpotPanicGuard {
             let spread = ask - bid;
             if spread > SMART_ROUTE_MAX_SPREAD {
                 return Some(format!(
-                    "smart_route_wide_spread: book spread {spread} (> {SMART_ROUTE_MAX_SPREAD}) too wide for directional entry at {price} (strategy `{strategy}`)"
+                    "smart_route_wide_spread: book spread {spread} (> {SMART_ROUTE_MAX_SPREAD}) too wide for high-prob directional entry (strategy `{strategy}`)"
                 ));
             }
         }
 
-        // 2. 5-second short-window reversal veto (never buy into an active pullback) for >= 0.45.
-        //    Exempt contrarian/reversion fade makers for mild pullbacks (> -10 bps).
-        if !Self::is_contrarian_fade_strategy(strategy)
-            && let Some(r5) = self.spot_return_bps(asset, 5_000, now_ms)
-        {
-            let signed_5 = r5 * dir_sign;
-            if signed_5 < SMART_ROUTE_MIN_5S_RETURN_BPS {
-                return Some(format!(
-                    "smart_route_short_reversal: {asset} 5s spot return {signed_5:+.2} bps < {SMART_ROUTE_MIN_5S_RETURN_BPS:.1} bps against trade direction (strategy `{strategy}`)"
-                ));
-            }
-        }
-
-        if price < SMART_ROUTE_HIGH_PROB_FLOOR {
-            return None;
-        }
-
-        // 3. Asymmetric tail trap (effective price / live ask > 0.93 with > 45s
+        // 2. Asymmetric tail trap (effective price / live ask > 0.93 with > 45s
         //    remaining before TWAP lock-in). Checking `price.max(live_ask)` also
         //    prevents falling back to adversely-selected passive Maker when ask
         //    has already crossed above 0.93.
@@ -1094,7 +1043,18 @@ impl SpotPanicGuard {
             ));
         }
 
-        // 4. 60-second underlying directional momentum confirmation (>= -15 bps).
+        // 3. 5-second short-window reversal veto (never buy into an active pullback).
+        let dir_sign = if is_up { 1.0 } else { -1.0 };
+        if let Some(r5) = self.spot_return_bps(asset, 5_000, now_ms) {
+            let signed_5 = r5 * dir_sign;
+            if signed_5 < SMART_ROUTE_MIN_5S_RETURN_BPS {
+                return Some(format!(
+                    "smart_route_short_reversal: {asset} 5s spot return {signed_5:+.2} bps < {SMART_ROUTE_MIN_5S_RETURN_BPS:.1} bps against trade direction (strategy `{strategy}`)"
+                ));
+            }
+        }
+
+        // 4. 60-second underlying directional momentum confirmation (>= 2 bps).
         if let Some(r60) = self.spot_return_bps(asset, 60_000, now_ms) {
             let signed_60 = r60 * dir_sign;
             if signed_60 < SMART_ROUTE_MIN_60S_RETURN_BPS {
@@ -1879,36 +1839,6 @@ impl SpotPanicGuard {
         }
         if time_left_sec > self.cfg.early_entry_cutoff_secs && time_left_sec < i64::MAX {
             self.cfg.early_entry_size_scale
-        } else {
-            Decimal::ONE
-        }
-    }
-
-    /// Returns true for the 7 low-price contrarian/reversion makers whose
-    /// lower hit-rate variance is throttled under Smart Routing relative to
-    /// steady mid-band core strategies.
-    pub fn is_contrarian_fade_strategy(strategy: &str) -> bool {
-        matches!(
-            strategy,
-            "obi_pressure_5m_maker"
-                | "reversion_fade_5m_maker"
-                | "mid_snapback_5m_maker"
-                | "squeeze_fade_5m_maker"
-                | "consensus_fade_5m_maker"
-                | "thin_book_anchor_5m_maker"
-                | "panic_rebound_5m_maker"
-        )
-    }
-
-    /// Strategy-group sizing tier under Smart Routing: steady mid-band core
-    /// strategies stay at `1.0x`, while low-price contrarian/fade makers are
-    /// scaled to `0.65x` to smooth equity curves for small bankrolls.
-    pub fn strategy_group_size_scale(&self, strategy: &str) -> Decimal {
-        if !self.cfg.enabled || !self.auto_route {
-            return Decimal::ONE;
-        }
-        if Self::is_contrarian_fade_strategy(strategy) {
-            CONTRARIAN_FADE_SIZE_SCALE
         } else {
             Decimal::ONE
         }

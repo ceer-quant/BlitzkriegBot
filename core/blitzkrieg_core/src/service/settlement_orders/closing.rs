@@ -122,36 +122,6 @@ impl Core {
         // KI-10 / D-18 A: the streak is attributed to the position's own
         // strategy, so only that leg freezes.
         let tripped = self.breaker.record(strategy, net_pnl_usd, now_ms);
-        if self.config.startup_entry_warmup_ms > 0 {
-            self.cold_start_closed_trades = self.cold_start_closed_trades.saturating_add(1);
-            if net_pnl_usd >= Decimal::ZERO {
-                self.cold_start_wins = self.cold_start_wins.saturating_add(1);
-            } else if now_ms.saturating_sub(self.started_at_ms)
-                < crate::service::COLD_START_EARLY_WINDOW_MS
-            {
-                let until = now_ms.saturating_add(crate::service::COLD_START_LOSS_COOLDOWN_MS);
-                self.cold_start_cooldown_until_ms
-                    .insert(account_id.as_str().to_string(), until);
-                let cooldown_sec = crate::service::COLD_START_LOSS_COOLDOWN_MS / 1000;
-                tracing::warn!(
-                    target: "strategy",
-                    account = %account_id,
-                    strategy = %strategy,
-                    net_pnl = %net_pnl_usd,
-                    cooldown_sec,
-                    "cold-start early-loss cooldown armed"
-                );
-                self.emit(Event::RiskAlert {
-                    code: CoreErrorCode::RiskRejected,
-                    message: format!(
-                        "cold-start early loss on account {} ({}): pausing new entries {}s",
-                        account_id.as_str(),
-                        strategy,
-                        cooldown_sec
-                    ),
-                });
-            }
-        }
         if tripped {
             self.emit(Event::RiskAlert {
                 code: CoreErrorCode::RiskRejected,

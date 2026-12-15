@@ -6,7 +6,7 @@
   "meta": {
     "description": "Cross-Asset Basket Overextension Fade 5m: crosses tight ask in 0.20-0.48 during 45-220s left when >= 3 of 4 major coins extended >= 6 bps over 30s and 5s spot inflects back (>= +2 bps).",
     "holds_to_settlement": true,
-    "entry_maker": true,
+    "entry_maker": false,
     "once_per_round": false,
     "thesis_death": false
   },
@@ -26,7 +26,7 @@
       "params": {
         "field": "tick.time_left_sec",
         "op": "<=",
-        "value": 180
+        "value": 220
       }
     },
     {

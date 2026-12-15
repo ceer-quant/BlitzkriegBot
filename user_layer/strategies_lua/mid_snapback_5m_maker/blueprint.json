@@ -6,7 +6,7 @@
   "meta": {
     "description": "V-Snapback Inflection 5m: catches short-term spot exhaustion (20s move >= 5 bps reversing >= 2.5 bps in 5s) by crossing tight ask in 0.24-0.54 convexity zone.",
     "holds_to_settlement": true,
-    "entry_maker": true,
+    "entry_maker": false,
     "once_per_round": false,
     "thesis_death": false
   },
@@ -26,7 +26,7 @@
       "params": {
         "field": "tick.time_left_sec",
         "op": "<=",
-        "value": 180
+        "value": 245
       }
     },
     {

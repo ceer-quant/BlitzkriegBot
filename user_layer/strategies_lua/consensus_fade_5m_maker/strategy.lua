@@ -272,7 +272,7 @@ function bk_evaluate()
     local min_px = num_param(params, "min_px", 0.20)
     local max_px = num_param(params, "max_px", 0.48)
     local min_tl = int_param_num(params, "min_time_left", 45)
-    local max_tl = int_param_num(params, "max_time_left", 180)
+    local max_tl = int_param_num(params, "max_time_left", 220)
     local min_ext = num_param(params, "min_basket_r30_bps", 6.0)
     local min_snap = num_param(params, "min_snap_5s_bps", 2.0)
     local min_agree = int_param_num(params, "min_agree", 3)
@@ -320,7 +320,7 @@ function bk_evaluate()
                                 traded_cond[cid] = true
                                 out.entries[#out.entries + 1] = {
                                     token = tok,
-                                    price = fmt_px(((ba - bb) >= 0.0199) and (ba - 0.01) or bb),
+                                    price = fmt_px(ba),
                                     reason = "consensus-fade-5m-maker"
                                 }
                             end
