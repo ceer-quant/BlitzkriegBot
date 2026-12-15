@@ -162,6 +162,11 @@ pub(super) const BOOK_TRUST_SEC: i64 = QUOTE_TRUST_SEC * 2;
 /// `holder_stop_pct` or opt into any conditional guard hot via `risk.setExit`.
 pub const HOLDS_STOP_PCT: Decimal = dec!(60);
 
+/// Tighter default holder percentage stop width (`45%`) for mid-band and higher
+/// entries (`entry_price >= 0.50`) so a losing mid-band position cuts faster
+/// and improves reward/risk without clipping low-price (`$0.30–$0.49`) swings.
+pub const HOLDER_MID_BAND_STOP_PCT: Decimal = dec!(45);
+
 /// Default unrealized profit (%) that arms Tier-1 hold-to-settlement
 /// profit-lock protection (`30%` peak -> `+5%` lock floor).
 pub const DEFAULT_HOLDER_BREAKEVEN_TRIGGER_PCT: Decimal = dec!(30);

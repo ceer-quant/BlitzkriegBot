@@ -1741,9 +1741,24 @@ fn holder_view_protects_low_price_convexity_entry_from_pct_stop() {
         "holder_view must not stop out < $0.30 convexity entries on percentage stop"
     );
 
-    // Mid-low entries ($0.30-$0.39, e.g. panic_rebound at $0.34) retain -60%
-    // holder stop protection so they do not ride all the way to $0.00.
+    // Mid-low entries ($0.30-$0.49, e.g. panic_rebound at $0.34) hold through
+    // -47% dip and retain -60% holder stop protection so they do not ride to $0.00.
     let st_34 = ExitState::new(dec!(0.34), 0);
+    let b_34_mid_dip = book(0.18, 0.19); // -47.1% -> holds (< 60%)
+    assert!(
+        decide_exit(ExitTickInput {
+            entry_price: dec!(0.34),
+            book: Some(&b_34_mid_dip),
+            fallback_price: None,
+            time_left_sec: 120,
+            hold_sec: 30,
+            state: &st_34,
+            now_ms: 30_000,
+            cfg: &hv,
+        })
+        .is_none(),
+        "holder_view must hold $0.30-$0.49 entries through -47% dip (60% stop)"
+    );
     let b_34_crash = book(0.13, 0.14); // -61.8%
     let d_34 = decide_exit(ExitTickInput {
         entry_price: dec!(0.34),
@@ -1755,13 +1770,29 @@ fn holder_view_protects_low_price_convexity_entry_from_pct_stop() {
         now_ms: 30_000,
         cfg: &hv,
     })
-    .expect("holder_view must stop out $0.30-$0.39 entries at -60%");
+    .expect("holder_view must stop out $0.30-$0.49 entries at -60%");
     assert_eq!(d_34.reason, ExitReason::StopLoss);
     assert!(!d_34.use_maker);
 
-    // Mid/high-price entries (>= $0.30) retain full 60% holder stop protection.
+    // Mid/high-price entries (>= $0.50) tighten default holder stop to -45%
+    // (holds at -40%, cuts at -46%).
     let st_mid = ExitState::new(dec!(0.50), 0);
-    let b_crash = book(0.19, 0.21); // -62%
+    let b_mid_hold = book(0.30, 0.31); // -40%
+    assert!(
+        decide_exit(ExitTickInput {
+            entry_price: dec!(0.50),
+            book: Some(&b_mid_hold),
+            fallback_price: None,
+            time_left_sec: 120,
+            hold_sec: 30,
+            state: &st_mid,
+            now_ms: 30_000,
+            cfg: &hv,
+        })
+        .is_none(),
+        "holder_view must hold >= $0.50 entries at -40% (> -45% stop)"
+    );
+    let b_crash = book(0.27, 0.28); // -46%
     let d = decide_exit(ExitTickInput {
         entry_price: dec!(0.50),
         book: Some(&b_crash),
@@ -1772,7 +1803,7 @@ fn holder_view_protects_low_price_convexity_entry_from_pct_stop() {
         now_ms: 30_000,
         cfg: &hv,
     })
-    .expect("holder_view must still stop out >= $0.30 entries at -60%");
+    .expect("holder_view must stop out >= $0.50 entries at -45%");
     assert_eq!(d.reason, ExitReason::StopLoss);
     assert!(!d.use_maker);
 }

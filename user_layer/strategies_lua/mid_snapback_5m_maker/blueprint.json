@@ -26,7 +26,7 @@
       "params": {
         "field": "tick.time_left_sec",
         "op": "<=",
-        "value": 245
+        "value": 180
       }
     },
     {

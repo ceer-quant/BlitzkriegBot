@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "b1810658418fc4eaee78da854d8352005b5d25b574cd05e77f453be0e1cf87aa",
+  "sha256": "8b8c67d4c239e4951ce24536e954f4454f982b9ea0647ae19b8ac069c0df3bc4",
   "author": "BlitzkriegBot",
   "description": "L2 Orderbook Imbalance Microstructure 5m: enters 0.25-0.50 when top-3 bid wall dominates (OBI >= +0.85, opp OBI <= -0.70, bid depth >= 400) with tight spread.",
   "holds_to_settlement": true,
@@ -43,7 +43,7 @@
     },
     "max_time_left": {
       "type": "int",
-      "default": "240",
+      "default": "180",
       "min": "90",
       "max": "275"
     },

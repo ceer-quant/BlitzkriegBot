@@ -97,12 +97,14 @@ impl Core {
     /// Replay scheduling is excluded so historical backtest baselines remain
     /// byte-identical.
     pub(crate) fn run_stale_maker_entry_sweep(&mut self, now_ms: i64) {
+        const MAKER_ENTRY_ADVERSE_5S_SPOT_BPS: f64 = -4.0;
         if self.replay_sched() && !self.spot_panic_guard.auto_route_enabled() {
             return;
         }
         let ttl_ms = self.config.maker_entry_stale_ttl_ms;
         let max_drift = self.config.maker_entry_max_drift;
-        if ttl_ms <= 0 && max_drift <= Decimal::ZERO {
+        let auto_route = self.spot_panic_guard.auto_route_enabled();
+        if ttl_ms <= 0 && max_drift <= Decimal::ZERO && !auto_route {
             return;
         }
         let max_book_age_ms = self
@@ -171,7 +173,25 @@ impl Core {
                 }
                 b.best_bid().filter(|px| *px > Decimal::ZERO)
             });
-            let reason = if max_drift > Decimal::ZERO
+            let adverse_spot_5s = auto_route
+                && !is_pair_strategy
+                && self
+                    .spot_panic_guard
+                    .spot_return_bps(&o.asset, 5_000, now_ms)
+                    .is_some_and(|r5| {
+                        let dir_sign = if matches!(
+                            crate::service::parse_direction(&o.direction),
+                            crate::model::SignalDirection::Up
+                        ) {
+                            1.0
+                        } else {
+                            -1.0
+                        };
+                        r5 * dir_sign <= MAKER_ENTRY_ADVERSE_5S_SPOT_BPS
+                    });
+            let reason = if adverse_spot_5s {
+                Some("adverse_spot_5s")
+            } else if max_drift > Decimal::ZERO
                 && live_bid.is_some_and(|bid| bid >= o.price + max_drift)
             {
                 Some("adverse_drift")

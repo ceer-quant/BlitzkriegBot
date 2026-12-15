@@ -1236,9 +1236,10 @@ impl Core {
                     {
                         return Err(CoreError::new(CoreErrorCode::RiskRejected, reason));
                     }
-                    // Same-condition directional deduplication under Smart Routing:
+                    // Same-condition & same-asset-round directional deduplication under Smart Routing:
                     // prevents correlated directional strategies (maker, taker, or mined)
-                    // from stacking duplicate bets onto the same round condition.
+                    // from stacking duplicate (or self-hedging opposite-direction) bets
+                    // onto the same round condition or stacking the same coin in one round.
                     if self.spot_panic_guard.is_enabled()
                         && self.spot_panic_guard.auto_route_enabled()
                         && (req.strategy.ends_with("_maker")
@@ -1247,14 +1248,23 @@ impl Core {
                         && crate::risk::bulkhead::StrategyCategory::classify(&req.strategy)
                             == crate::risk::bulkhead::StrategyCategory::Directional
                         && !is_pair_collector(&req.strategy)
-                        && !req.condition_id.is_empty()
                     {
+                        let same_round_asset = |other_asset: &str, other_slot: i64| -> bool {
+                            !req.asset.is_empty()
+                                && other_asset.eq_ignore_ascii_case(&req.asset)
+                                && (req.round_slot == 0
+                                    || other_slot == 0
+                                    || other_slot == req.round_slot)
+                        };
                         let dup_open = self.positions.open_positions().iter().any(|p| {
                             p.account_id == req.account_id
-                                && p.condition_id == req.condition_id
-                                && p.direction == direction
                                 && p.shares > Decimal::ZERO
+                                && (p.expires_at_ms == 0 || p.expires_at_ms > now_ms)
                                 && !is_pair_collector(&p.strategy)
+                                && ((!req.condition_id.is_empty()
+                                    && p.condition_id == req.condition_id)
+                                    || (p.direction == direction
+                                        && same_round_asset(&p.asset, p.round_slot)))
                         });
                         let dup_live = self.ome.live_orders().into_iter().any(|o| {
                             o.account_id == req.account_id
@@ -1263,16 +1273,18 @@ impl Core {
                                 && !o.cancel_requested
                                 && o.internal_key != req.internal_key
                                 && !crate::risk::is_close_intent(&o.internal_key)
-                                && o.condition_id == req.condition_id
-                                && parse_direction(&o.direction) == direction
                                 && !is_pair_collector(&o.strategy)
+                                && ((!req.condition_id.is_empty()
+                                    && o.condition_id == req.condition_id)
+                                    || (parse_direction(&o.direction) == direction
+                                        && same_round_asset(&o.asset, o.round_slot)))
                         });
                         if dup_open || dup_live {
                             return Err(CoreError::new(
                                 CoreErrorCode::RiskRejected,
                                 format!(
-                                    "smart_route_condition_dedup: account `{}` already holds directional exposure on condition `{}` (strategy `{}`)",
-                                    req.account_id, req.condition_id, req.strategy
+                                    "smart_route_condition_dedup: account `{}` already holds directional exposure on condition `{}` / asset `{}` (strategy `{}`)",
+                                    req.account_id, req.condition_id, req.asset, req.strategy
                                 ),
                             ));
                         }

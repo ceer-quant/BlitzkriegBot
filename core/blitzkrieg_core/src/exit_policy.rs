@@ -972,12 +972,23 @@ pub fn decide_exit_verdict(input: ExitTickInput) -> ExitVerdict {
         // protection so they do not ride all the way to $0.00 settlement.
         let low_price_holder_convexity =
             cfg.floor_stop_price == Decimal::ZERO && entry_price < dec!(0.30);
-        if stop_pct > Decimal::ZERO
+        // Tighten the default 60% holder stop to 45% for mid-band and higher
+        // entries (>= $0.50) while preserving explicit operator overrides and
+        // keeping $0.30-$0.49 entries at 60%.
+        let effective_holder_stop_pct = if cfg.floor_stop_price == Decimal::ZERO
+            && entry_price >= dec!(0.50)
+            && stop_pct == HOLDS_STOP_PCT
+        {
+            HOLDER_MID_BAND_STOP_PCT
+        } else {
+            stop_pct
+        };
+        if effective_holder_stop_pct > Decimal::ZERO
             && !spread_only_during_grace
             && !cond_stop_blocked
             && !low_price_holder_convexity
         {
-            match stop_verdict(entry_price, stop_pct, stop_ref) {
+            match stop_verdict(entry_price, effective_holder_stop_pct, stop_ref) {
                 StopVerdict::Fire => {
                     return ExitVerdict::exit(ExitReason::StopLoss, false, stop_ref);
                 }
