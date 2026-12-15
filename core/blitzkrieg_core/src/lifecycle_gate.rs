@@ -525,11 +525,31 @@ impl StrategyLifecycleRegistry {
         }
     }
 
+    /// Detects pre-PR-#749 legacy false-burial records where a net-profitable
+    /// high-variance strategy (e.g. `obi_pressure_5m_maker`, `reversion_fade_5m_maker`,
+    /// `squeeze_fade_5m_maker`) was erroneously retired purely because its 95%
+    /// bootstrap `lower_95` dipped below `-$0.50` while `verified_net_pnl_usd >= 0`.
+    fn is_legacy_false_ev_floor_burial(rec: &ArchivedStrategyRecord) -> bool {
+        rec.reason.starts_with("rolling_ev_floor_breach:")
+            && rec.reason.contains("lower_95=")
+            && rec.ev_report.verified_net_pnl_usd >= Decimal::ZERO
+    }
+
     /// Restore persisted degradation timers and archived graveyard records across
     /// process restarts. Preserves the earliest non-zero degradation timestamp per
-    /// strategy and keeps every archived strategy in `Retired` state.
+    /// strategy and keeps every validly archived strategy in `Retired` state, while
+    /// self-healing legacy pre-#749 false `lower_95` burials of profitable strategies.
     pub fn import_persistence_state(&mut self, state: LifecyclePersistenceState) {
         for rec in state.archived {
+            if Self::is_legacy_false_ev_floor_burial(&rec) {
+                tracing::warn!(
+                    strategy = %rec.strategy,
+                    verified_net_pnl_usd = %rec.ev_report.verified_net_pnl_usd,
+                    reason = %rec.reason,
+                    "lifecycle_graveyard: ignoring legacy false-burial record for net-profitable strategy"
+                );
+                continue;
+            }
             self.states
                 .insert(rec.strategy.clone(), LifecycleState::Retired);
             self.degraded_since_ms.remove(&rec.strategy);
@@ -1017,5 +1037,60 @@ mod tests {
             d.reason
         );
         assert!(d.archived_record.is_none());
+    }
+
+    #[test]
+    fn import_persistence_state_heals_legacy_false_ev_floor_burial_of_profitable_strategies() {
+        let mut reg = StrategyLifecycleRegistry::new(LifecycleGateConfig::default());
+        let mut profitable_ev = empty_ev_report("obi_pressure_5m_maker");
+        profitable_ev.total_trades = 31;
+        profitable_ev.verified_trades = 31;
+        profitable_ev.total_net_pnl_usd = dec!(79.81);
+        profitable_ev.verified_net_pnl_usd = dec!(79.81);
+
+        let mut losing_ev = empty_ev_report("bad_bleeder_5m_maker");
+        losing_ev.total_trades = 30;
+        losing_ev.verified_trades = 30;
+        losing_ev.total_net_pnl_usd = dec!(-45.00);
+        losing_ev.verified_net_pnl_usd = dec!(-45.00);
+
+        let persisted = LifecyclePersistenceState {
+            degraded_since_ms: BTreeMap::new(),
+            archived: vec![
+                ArchivedStrategyRecord {
+                    strategy: "obi_pressure_5m_maker".to_string(),
+                    retired_at_ms: 1_797_264_422_814,
+                    previous_state: LifecycleState::Probation,
+                    reason:
+                        "rolling_ev_floor_breach: rolling_n=31 lower_95=$-0.7646 < floor=$-0.50"
+                            .to_string(),
+                    ev_report: profitable_ev,
+                    rolling_bootstrap_ci: None,
+                },
+                ArchivedStrategyRecord {
+                    strategy: "bad_bleeder_5m_maker".to_string(),
+                    retired_at_ms: 1_797_264_422_814,
+                    previous_state: LifecycleState::Probation,
+                    reason: "rolling_ev_floor_breach: rolling_n=30 lower_95=$-2.50 < floor=$-0.50"
+                        .to_string(),
+                    ev_report: losing_ev,
+                    rolling_bootstrap_ci: None,
+                },
+            ],
+        };
+
+        reg.import_persistence_state(persisted);
+        assert_ne!(
+            reg.state_of("obi_pressure_5m_maker"),
+            LifecycleState::Retired,
+            "legacy lower_95 false burial of net-profitable strategy must self-heal on import"
+        );
+        assert_eq!(
+            reg.state_of("bad_bleeder_5m_maker"),
+            LifecycleState::Retired,
+            "genuinely losing strategy must remain retired"
+        );
+        assert_eq!(reg.archived_records().len(), 1);
+        assert_eq!(reg.archived_records()[0].strategy, "bad_bleeder_5m_maker");
     }
 }

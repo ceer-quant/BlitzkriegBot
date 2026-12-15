@@ -230,34 +230,28 @@ impl Core {
             }
             if let Some(reason) = self.hedge_regime_guard.take_due_drain() {
                 let open_pos = self.positions.open_positions();
-                let fresh_buys: Vec<String> = self
+                let fresh_pair_buys: Vec<String> = self
                     .ome
                     .live_orders()
                     .iter()
                     .filter(|o| {
-                        if !o.status.is_live()
-                            || o.cancel_requested
-                            || o.side != Side::Buy
-                            || crate::risk::is_close_intent(&o.internal_key)
-                        {
-                            return false;
-                        }
-                        if crate::position::is_hedge_strategy(&o.strategy) {
-                            !open_pos.iter().any(|p| {
+                        o.status.is_live()
+                            && !o.cancel_requested
+                            && o.side == Side::Buy
+                            && crate::position::is_hedge_strategy(&o.strategy)
+                            && !crate::risk::is_close_intent(&o.internal_key)
+                            && !open_pos.iter().any(|p| {
                                 p.account_id == o.account_id
                                     && p.strategy == o.strategy
                                     && p.condition_id == o.condition_id
                                     && p.direction != parse_direction(&o.direction)
                                     && p.shares > Decimal::ZERO
                             })
-                        } else {
-                            o.mode == FillPolicy::Maker
-                        }
                     })
                     .map(|o| o.order_id.clone())
                     .collect();
                 let mut cancelled = 0usize;
-                for id in &fresh_buys {
+                for id in &fresh_pair_buys {
                     if self.cancel(id, now_ms).is_ok() {
                         cancelled += 1;
                     }
@@ -265,12 +259,15 @@ impl Core {
                 self.hedge_regime_guard.note_cancelled_resting(cancelled);
                 tracing::info!(
                     cancelled,
-                    total = fresh_buys.len(),
+                    total = fresh_pair_buys.len(),
                     %reason,
-                    "hedge_regime_trend_shock: cancelled fresh resting pair & single-leg Maker BUY orders"
+                    "hedge_regime_trend_shock: cancelled fresh resting pair BUY orders"
                 );
             }
             for (shock_asset, reason) in self.hedge_regime_guard.take_due_asset_drains() {
+                let asset_book_shocked = self
+                    .hedge_regime_guard
+                    .is_asset_book_shocked(&shock_asset, now_ms);
                 let open_pos = self.positions.open_positions();
                 let asset_fresh_buys: Vec<String> = self
                     .ome
@@ -294,7 +291,7 @@ impl Core {
                                     && p.shares > Decimal::ZERO
                             })
                         } else {
-                            o.mode == FillPolicy::Maker
+                            asset_book_shocked && o.mode == FillPolicy::Maker
                         }
                     })
                     .map(|o| o.order_id.clone())
@@ -312,7 +309,7 @@ impl Core {
                         cancelled,
                         total = asset_fresh_buys.len(),
                         %reason,
-                        "hedge_regime_asset_shock: cancelled fresh resting pair & single-leg Maker BUY orders for shocked asset"
+                        "hedge_regime_asset_shock: cancelled fresh resting BUY orders for shocked asset"
                     );
                 }
             }
