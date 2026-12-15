@@ -19,6 +19,8 @@
 #![recursion_limit = "256"]
 
 pub mod account;
+/// Orthogonal Alpha taxonomy, Jaccard clone deduplication, and Binance N(d2) skewed pricer.
+pub mod alpha_taxonomy;
 /// v0.3 E25 (#331): the four-gate suggestion→decision pipeline (§3). The
 /// strategy advises; the kernel adjudicates; every suggestion is audited.
 pub mod arbitration;
