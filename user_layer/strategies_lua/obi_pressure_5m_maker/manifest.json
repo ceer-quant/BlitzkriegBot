@@ -7,8 +7,7 @@
   "author": "BlitzkriegBot",
   "description": "L2 Orderbook Imbalance Microstructure 5m: enters 0.25-0.50 when top-3 bid wall dominates (OBI >= +0.85, opp OBI <= -0.70, bid depth >= 400) with tight spread.",
   "holds_to_settlement": true,
-  "entry_maker": false,
-  "entry_maker_timeout_ms": 500,
+  "entry_maker": true,
   "passive_reprice": true,
   "gate_exemptions": {
     "timing": true,

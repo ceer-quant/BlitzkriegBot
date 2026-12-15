@@ -7,8 +7,7 @@
   "author": "BlitzkriegBot",
   "description": "Low-Vol Steady-Drift Late-Mid 5m Maker: enters disciplined 0.62-0.82 odds in 45-135s window when 120s spot drift >= 8 bps, 30s realized range stays calm (<= 14 bps), and 10s spot is non-reversing.",
   "holds_to_settlement": true,
-  "entry_maker": false,
-  "entry_maker_timeout_ms": 500,
+  "entry_maker": true,
   "passive_reprice": true,
   "gate_exemptions": {
     "timing": true,

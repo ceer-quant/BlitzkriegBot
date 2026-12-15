@@ -7,8 +7,7 @@
   "author": "BlitzkriegBot",
   "description": "Trend-Confirmed Pullback 5m Maker: enters 0.58-0.78 on >= 3c pullback from round peak bid when 60s spot exhibits high efficiency ratio (>= 0.58) and >= 10 bps directional trend, avoiding >0.85 negative-odds tail chasing.",
   "holds_to_settlement": true,
-  "entry_maker": false,
-  "entry_maker_timeout_ms": 500,
+  "entry_maker": true,
   "passive_reprice": true,
   "gate_exemptions": {
     "timing": true,

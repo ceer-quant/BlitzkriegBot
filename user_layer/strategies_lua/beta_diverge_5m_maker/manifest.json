@@ -7,8 +7,7 @@
   "author": "BlitzkriegBot",
   "description": "Cross-Asset Idiosyncratic Relative-Strength Divergence 5m: enters 0.45-0.75 when one asset's 30s spot return diverges >= 14 bps from the 4-coin cross-sectional median while the basket median stays quiet (<= 6 bps), capturing beta-neutral single-coin catalysts.",
   "holds_to_settlement": true,
-  "entry_maker": false,
-  "entry_maker_timeout_ms": 500,
+  "entry_maker": true,
   "passive_reprice": true,
   "gate_exemptions": {
     "timing": true,

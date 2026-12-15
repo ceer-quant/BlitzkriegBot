@@ -60,6 +60,12 @@ impl Core {
         intents: Vec<crate::strategies::StrategyExitIntent>,
         now_ms: i64,
     ) {
+        // Merge any already-paired UP+DOWN complete sets (created by
+        // `exit-hedge-maker:` or `exit-hedge:`) at 0% fee BEFORE same-cycle
+        // strategy sell intents (e.g. `thesis_death_exit`) can dump one leg.
+        if !self.replay_sched() {
+            self.auto_merge_hedge_exit_pairs(now_ms);
+        }
         let (merge_intents, sell_intents): (Vec<_>, Vec<_>) =
             intents.into_iter().partition(|i| i.reason == "merge");
         self.strategy_exits.extend(merge_intents);
@@ -106,6 +112,24 @@ impl Core {
             else {
                 continue;
             };
+            // Protect complete UP+DOWN pairs (created by `exit-hedge-maker:` or
+            // `exit-hedge:`) from being broken apart by a strategy sell intent
+            // (e.g. `thesis_death_exit`). Paired non-hedge legs belong to
+            // `auto_merge_hedge_exit_pairs` ($1.00/pair at 0% fee).
+            if self.exit_config_for(&pos.account_id).hedge_exit_enabled
+                && !pos.condition_id.is_empty()
+                && !crate::position::is_hedge_strategy(&pos.strategy)
+                && !pos.strategy.starts_with("pair_")
+                && self.positions.open_positions().iter().any(|other| {
+                    other.id != pos.id
+                        && other.account_id == pos.account_id
+                        && other.condition_id == pos.condition_id
+                        && other.direction != pos.direction
+                        && other.shares > Decimal::ZERO
+                })
+            {
+                continue;
+            }
             if !has_job.insert(pos.id.clone()) {
                 continue; // an automated/policy exit already closes it this cycle
             }
@@ -693,16 +717,16 @@ impl Core {
             ExitReason::StopLoss | ExitReason::ThesisDeathExit | ExitReason::ForceExit
         );
         // Math guard on emergency hedge-exits: never buy an expensive opposite
-        // leg to "stop out" a low-price convexity entry (<= $0.40) whose max
+        // leg to "stop out" a low-price convexity entry (< $0.30) whose max
         // downside is already capped at entry_price while upside to $1.00 is
-        // >= $0.60.
-        if is_emergency_stop && pos.entry_price <= Decimal::new(40, 2) {
+        // > $0.70.
+        if is_emergency_stop && pos.entry_price < Decimal::new(30, 2) {
             tracing::debug!(
                 target: "exit",
                 position_id = %job.position_id,
                 entry_price = %pos.entry_price,
                 reason = ?job.reason,
-                "hedge-exit skipped for low-price convexity entry (<= 0.40)"
+                "hedge-exit skipped for low-price convexity entry (< 0.30)"
             );
             return None;
         }
@@ -1777,7 +1801,7 @@ mod hedge_exit_tests {
             OrderRole::Maker,
         );
         // Held leg dipped to 0.11, opposite leg ask is 0.80 (still < 0.85, so
-        // only the entry_price <= 0.40 convexity guard blocks this).
+        // only the entry_price < 0.30 convexity guard blocks this).
         core.book_snapshot(
             "tok_up",
             vec![(dec!(0.11), dec!(50))],
@@ -1794,7 +1818,7 @@ mod hedge_exit_tests {
         assert!(
             core.try_build_hedge_exit_order(&job, dec!(50), 10_000)
                 .is_none(),
-            "low-price convexity entry (<= 0.40) must never route to emergency hedge-exit BUY"
+            "low-price convexity entry (< 0.30) must never route to emergency hedge-exit BUY"
         );
     }
 
@@ -1820,6 +1844,111 @@ mod hedge_exit_tests {
             core.try_build_hedge_exit_order(&job, dec!(20), 10_000)
                 .is_none(),
             "emergency hedge-exit must refuse opposite-leg asks >= 0.85"
+        );
+    }
+
+    #[test]
+    fn paired_hedge_exit_leg_auto_merges_before_thesis_death_exit_can_dump_it() {
+        let mut core = make_dry_core_with_balance(dec!(100), true);
+        // Seed complete UP + DOWN pair on cond_btc_5m (e.g. UP held @ 0.50 and
+        // opposite `exit-hedge-maker` DOWN just filled @ 0.25 -> $0.75 total).
+        let _up_id = seed_open_up_position(&mut core, dec!(20));
+        let dn = core.positions.open(
+            OpenParams {
+                strategy: "trend_follow".into(),
+                asset: "BTC".into(),
+                direction: SignalDirection::Down,
+                token_id: "tok_dn".into(),
+                condition_id: "cond_btc_5m".into(),
+                entry_price: dec!(0.25),
+                was_maker: true,
+                target_exit_price: None,
+                expires_at_ms: 300_000,
+                account_id: crate::model::default_account_id(),
+                venue: String::new(),
+                partner_token_id: "tok_up".into(),
+                round_duration_sec: 300,
+                round_slot: 100,
+            },
+            9_900,
+        );
+        core.positions.apply_entry_fill(
+            &dn.id,
+            dec!(20),
+            dec!(0.25),
+            Decimal::ZERO,
+            OrderRole::Maker,
+        );
+        core.book_snapshot(
+            "tok_up",
+            vec![(dec!(0.74), dec!(50))],
+            vec![(dec!(0.76), dec!(50))],
+            10_000,
+        );
+        core.book_snapshot(
+            "tok_dn",
+            vec![(dec!(0.24), dec!(50))],
+            vec![(dec!(0.26), dec!(50))],
+            10_000,
+        );
+
+        // Same-cycle thesis_death_exit arrives for the freshly-filled DOWN leg:
+        // submit_strategy_exits_now must auto-merge the pair first instead of
+        // dumping tok_dn as a Taker SELL.
+        core.submit_strategy_exits_now(
+            vec![crate::strategies::StrategyExitIntent {
+                token_id: "tok_dn".into(),
+                reason: "thesis_death_exit".into(),
+                use_maker: false,
+                exit_price: None,
+                account_id: "default".into(),
+            }],
+            10_000,
+        );
+        assert!(core.positions.open_positions().is_empty());
+        assert_eq!(core.positions.closed_positions().len(), 2);
+        assert!(
+            core.positions
+                .closed_positions()
+                .iter()
+                .all(|t| t.exit_reason == ExitReason::Merge),
+            "both legs must close via 0%-fee Merge, never ThesisDeathExit"
+        );
+        assert!(
+            core.ome.all().iter().all(|o| o.side != Side::Sell),
+            "zero SELL orders may be placed on an already-paired complete set"
+        );
+    }
+
+    #[test]
+    fn escalation_guard_enforces_smart_route_065_entry_price_cap() {
+        let core = make_dry_core_with_balance(dec!(100), true);
+        let req = OrderRequest {
+            token_id: "tok_up".into(),
+            condition_id: "cond_btc_5m".into(),
+            side: Side::Buy,
+            mode: FillPolicy::Taker,
+            price: dec!(0.68),
+            size: dec!(10),
+            internal_key: "ord-1:escalated".into(),
+            strategy: "late_drift_5m_maker".into(),
+            asset: "BTC".into(),
+            direction: "up".into(),
+            round_slot: 100,
+            account_id: crate::model::default_account_id(),
+        };
+        let err = core
+            .escalation_guard(&req, dec!(0.68))
+            .expect_err("escalated buy above 0.65 must be blocked");
+        assert!(
+            err.contains("smart_route_entry_price_cap"),
+            "unexpected error: {err}"
+        );
+        let mut ok_req = req;
+        ok_req.price = dec!(0.64);
+        assert!(
+            core.escalation_guard(&ok_req, dec!(0.64)).is_ok(),
+            "escalated buy at 0.64 must pass"
         );
     }
 }
