@@ -140,6 +140,14 @@ export const strategyApi = {
       method: 'POST',
       body: JSON.stringify(accountId ? { enabled, accountId } : { enabled }),
     }),
+  /** Read Strategy Graveyard blacklist status, entries, and degradation timers. */
+  strategyGraveyard: () => request<StrategyGraveyardStatusDoc>('/strategy-graveyard'),
+  /** Manage Strategy Graveyard blacklist (`enabled`, `add`, `remove`, `clear`). */
+  setStrategyGraveyard: (params: StrategyGraveyardSetParams) =>
+    request<StrategyGraveyardStatusDoc>('/strategy-graveyard/set', {
+      method: 'POST',
+      body: JSON.stringify(params),
+    }),
   /** Hot-reload Lua strategy packages without restarting (`strategy.packages.reload`). */
   reloadStrategyPackages: () =>
     request<{ loaded: string[]; note?: string }>('/strategy/packages-reload', {
@@ -215,6 +223,17 @@ export type MarketPatternKey =
   | 'divergence'
   | 'thin_book_stress'
 
+export interface AutoRouteFilteredStrategyDoc {
+  strategy: string
+  reason:
+    | 'lifecycle_retired'
+    | 'toxic_paused'
+    | 'negative_ev_demoted'
+    | 'liquidity_cliff'
+    | string
+  detail?: string
+}
+
 export interface StrategyAutoRouteStatusDoc {
   accountId?: string
   enabled: boolean
@@ -231,6 +250,8 @@ export interface StrategyAutoRouteStatusDoc {
   elevatedSizeScale: string
   exemptStrategies: string[]
   recommendedStrategies: string[]
+  filteredStrategies?: AutoRouteFilteredStrategyDoc[]
+  graveyardEnabled?: boolean
   shadowEnabled: boolean
   shadowAutoEvolve: boolean
   shadowFrozenByPanic: boolean
@@ -251,4 +272,35 @@ export interface StrategyAutoRouteSetDoc {
   reason: string
   cooldownRemainingSecs: number
   error?: string
+}
+
+export interface StrategyGraveyardEntryDoc {
+  strategy: string
+  retiredAtMs: number
+  previousState: string
+  reason: string
+  manual: boolean
+  verifiedTrades: number
+  verifiedNetPnlUsd: string
+}
+
+export interface StrategyGraveyardDegradedDoc {
+  strategy: string
+  degradedSinceMs: number
+  elapsedHours: number
+}
+
+export interface StrategyGraveyardStatusDoc {
+  enabled: boolean
+  entries: StrategyGraveyardEntryDoc[]
+  degraded: StrategyGraveyardDegradedDoc[]
+  installedStrategies: string[]
+  error?: string
+}
+
+export interface StrategyGraveyardSetParams {
+  enabled?: boolean
+  action?: 'add' | 'remove' | 'clear'
+  strategy?: string
+  reason?: string
 }

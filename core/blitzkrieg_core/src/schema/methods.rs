@@ -173,6 +173,10 @@ pub mod method {
     pub const STRATEGY_AUTO_ROUTE_STATUS: &str = "strategy.auto_route.status";
     /// Toggle Regime-based automatic strategy routing (`{ enabled: bool }`).
     pub const STRATEGY_AUTO_ROUTE_SET: &str = "strategy.auto_route.set";
+    /// Read Strategy Graveyard blacklist status, archived entries, and degradation timers.
+    pub const STRATEGY_GRAVEYARD_STATUS: &str = "strategy.graveyard.status";
+    /// Manage Strategy Graveyard blacklist (`enabled`, `add`, `remove`, `clear`).
+    pub const STRATEGY_GRAVEYARD_SET: &str = "strategy.graveyard.set";
     /// Issue #481 (G4): the confirmed cross-venue mappings as a read-only
     /// snapshot — per event: status, the venues holding a leg, and the
     /// discrepancy marks. The panel's 配对视图 data source.

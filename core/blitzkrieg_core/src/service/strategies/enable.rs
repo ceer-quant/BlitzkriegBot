@@ -55,10 +55,7 @@ impl Core {
     /// switch off. To keep a strategy off across restarts, remove it from
     /// every account's set (the panel's 启用按钮 / `account.strategies.set`).
     pub fn set_strategy_enabled(&mut self, name: &str, enabled: bool) -> bool {
-        if enabled
-            && self.lifecycle_registry.state_of(name)
-                == crate::lifecycle_gate::LifecycleState::Retired
-        {
+        if enabled && self.lifecycle_registry.is_blocked_by_graveyard(name) {
             tracing::warn!(
                 target: "risk",
                 strategy = %name,
@@ -161,10 +158,7 @@ impl Core {
                 ),
             ));
         }
-        if enabled
-            && self.lifecycle_registry.state_of(trimmed)
-                == crate::lifecycle_gate::LifecycleState::Retired
-        {
+        if enabled && self.lifecycle_registry.is_blocked_by_graveyard(trimmed) {
             return Err(CoreError::new(
                 CoreErrorCode::RiskRejected,
                 format!(
@@ -503,10 +497,16 @@ impl Core {
     /// would activate right now (single source of truth shared between
     /// `strategy.auto_route.status` UI display and `apply_auto_strategy_routing_for`).
     pub fn preview_auto_route_targets(&mut self, now_ms: i64) -> Vec<String> {
-        self.compute_auto_route_targets(now_ms).0
+        self.compute_auto_route_preview(now_ms).target_strategies
     }
 
-    fn compute_auto_route_targets(&mut self, now_ms: i64) -> (Vec<String>, bool, Vec<String>) {
+    /// Read-only preview of both active target strategies and the strategies
+    /// suppressed by risk/EV/lifecycle filters for operator diagnostics.
+    pub fn preview_auto_route(&mut self, now_ms: i64) -> AutoRoutePreview {
+        self.compute_auto_route_preview(now_ms)
+    }
+
+    fn compute_auto_route_preview(&mut self, now_ms: i64) -> AutoRoutePreview {
         let all_installed: Vec<String> = self.strategy_names();
         let installed: std::collections::HashSet<String> = all_installed.iter().cloned().collect();
         let is_market_making = |name: &str| {
@@ -521,19 +521,29 @@ impl Core {
             .spot_panic_guard
             .is_liquidity_cliff_sleeping(now_ms)
             .is_some();
+        let base_pool: Vec<String> = self
+            .spot_panic_guard
+            .smart_route_target_pool(now_ms)
+            .into_iter()
+            .filter(|s| {
+                installed.contains(*s)
+                    && self.compatibility_refusal(s).is_none()
+                    && !is_market_making(s)
+            })
+            .map(|s| s.to_string())
+            .collect();
+        let mut filtered_strategies: Vec<AutoRouteFilteredStrategy> = Vec::new();
         let mut target: Vec<String> = if cliff_sleeping {
+            for strat in &base_pool {
+                filtered_strategies.push(AutoRouteFilteredStrategy {
+                    strategy: strat.clone(),
+                    reason: "liquidity_cliff".to_string(),
+                    detail: "liquidity_cliff_sleep".to_string(),
+                });
+            }
             Vec::new()
         } else {
-            self.spot_panic_guard
-                .smart_route_target_pool(now_ms)
-                .into_iter()
-                .filter(|s| {
-                    installed.contains(*s)
-                        && self.compatibility_refusal(s).is_none()
-                        && !is_market_making(s)
-                })
-                .map(|s| s.to_string())
-                .collect()
+            base_pool
         };
 
         // Statistical EV refinement (24h window):
@@ -673,42 +683,64 @@ impl Core {
             }
             if !target.is_empty() {
                 let pre_count = target.len();
-                let filtered: Vec<String> = target
-                    .iter()
-                    .filter(|strat| {
-                        let lifecycle_retired = self.lifecycle_registry.state_of(strat)
-                            == crate::lifecycle_gate::LifecycleState::Retired;
-                        let toxic_paused = self
-                            .toxic_paused_until_ms
-                            .get(strat.as_str())
-                            .is_some_and(|&until| now_ms < until);
-                        if lifecycle_retired || toxic_paused {
-                            return false;
+                let mut filtered: Vec<String> = Vec::with_capacity(target.len());
+                for strat in &target {
+                    if self.lifecycle_registry.is_blocked_by_graveyard(strat) {
+                        filtered_strategies.push(AutoRouteFilteredStrategy {
+                            strategy: strat.clone(),
+                            reason: "lifecycle_retired".to_string(),
+                            detail: "retired_in_lifecycle_graveyard".to_string(),
+                        });
+                        continue;
+                    }
+                    if let Some(&until) = self.toxic_paused_until_ms.get(strat.as_str())
+                        && now_ms < until
+                    {
+                        let rem_secs = (until - now_ms + 999) / 1_000;
+                        filtered_strategies.push(AutoRouteFilteredStrategy {
+                            strategy: strat.clone(),
+                            reason: "toxic_paused".to_string(),
+                            detail: format!("remaining={rem_secs}s"),
+                        });
+                        continue;
+                    }
+                    if let Some(&(samples, pf, pnl, _)) = baseline_by_strategy.get(strat.as_str()) {
+                        let severe_bleed_demote = samples >= 6
+                            && pnl <= rust_decimal_macros::dec!(-20)
+                            && pf < rust_decimal_macros::dec!(0.50);
+                        let hard_demote = samples >= 12
+                            && pnl < rust_decimal::Decimal::ZERO
+                            && pf < rust_decimal_macros::dec!(0.85);
+                        let soft_demote = samples >= 20
+                            && pnl < rust_decimal::Decimal::ZERO
+                            && pf < rust_decimal_macros::dec!(0.95);
+                        if severe_bleed_demote || hard_demote || soft_demote {
+                            filtered_strategies.push(AutoRouteFilteredStrategy {
+                                strategy: strat.clone(),
+                                reason: "negative_ev_demoted".to_string(),
+                                detail: format!(
+                                    "n={samples} pf={} pnl={}",
+                                    pf.round_dp(2),
+                                    pnl.round_dp(2)
+                                ),
+                            });
+                            continue;
                         }
-                        if let Some(&(samples, pf, pnl, _)) = baseline_by_strategy.get(*strat) {
-                            let severe_bleed_demote = samples >= 6
-                                && pnl <= rust_decimal_macros::dec!(-20)
-                                && pf < rust_decimal_macros::dec!(0.50);
-                            let hard_demote = samples >= 12
-                                && pnl < rust_decimal::Decimal::ZERO
-                                && pf < rust_decimal_macros::dec!(0.85);
-                            let soft_demote = samples >= 20
-                                && pnl < rust_decimal::Decimal::ZERO
-                                && pf < rust_decimal_macros::dec!(0.95);
-                            !(severe_bleed_demote || hard_demote || soft_demote)
-                        } else {
-                            true
-                        }
-                    })
-                    .cloned()
-                    .collect();
+                    }
+                    filtered.push(strat.clone());
+                }
                 if filtered.is_empty() && pre_count > 0 {
                     all_demoted_negative_ev = true;
                 }
                 target = filtered;
             }
         }
-        (target, all_demoted_negative_ev, all_installed)
+        AutoRoutePreview {
+            target_strategies: target,
+            filtered_strategies,
+            all_demoted_negative_ev,
+            all_installed,
+        }
     }
 
     pub fn apply_auto_strategy_routing_for(
@@ -748,8 +780,10 @@ impl Core {
         };
 
         let is_unsure = self.spot_panic_guard.is_unsure();
-        let (target, all_demoted_negative_ev, all_installed) =
-            self.compute_auto_route_targets(now_ms);
+        let preview = self.compute_auto_route_preview(now_ms);
+        let target = preview.target_strategies;
+        let all_demoted_negative_ev = preview.all_demoted_negative_ev;
+        let all_installed = preview.all_installed;
 
         if target.is_empty() && !is_unsure && !all_demoted_negative_ev {
             return AutoRouteSyncReport {
@@ -898,6 +932,24 @@ pub struct AutoRouteSyncReport {
     pub enabled: Vec<String>,
     pub disabled: Vec<String>,
     pub kept_exits_only: Vec<String>,
+}
+
+/// Diagnostic record for one regime-eligible strategy filtered out by Smart Routing.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutoRouteFilteredStrategy {
+    pub strategy: String,
+    pub reason: String,
+    pub detail: String,
+}
+
+/// Read-only Smart Routing preview including both selected targets and suppressed strategies.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AutoRoutePreview {
+    pub target_strategies: Vec<String>,
+    pub filtered_strategies: Vec<AutoRouteFilteredStrategy>,
+    pub all_demoted_negative_ev: bool,
+    pub all_installed: Vec<String>,
 }
 
 #[cfg(test)]
@@ -1341,5 +1393,105 @@ mod auto_route_tests {
             !core.set_strategy_enabled("mined_probe_candidate", true),
             "retired strategy must not be re-enabled"
         );
+    }
+
+    #[test]
+    fn preview_auto_route_reports_filtered_reasons_for_retired_toxic_and_negative_ev() {
+        let cfg = CoreConfig {
+            dry_seed_balance: dec!(1000),
+            engine_enabled: true,
+            ..Default::default()
+        };
+        let mut core = Core::new(cfg.clone());
+        cfg.install_engine(&mut core).expect("engine install");
+        {
+            let engine = core.engine.as_mut().expect("engine installed");
+            for name in ["reversion_fade_5m_maker", "obi_pressure_5m_maker"] {
+                engine
+                    .register_user_strategy(Box::new(DummyStrategy { name }), "test".to_string())
+                    .expect("register strategy");
+            }
+        }
+        let t0 = 1_700_000_000_000_i64;
+        core.lifecycle_registry.set_operator_override(
+            "reversion_fade_5m_maker",
+            crate::lifecycle_gate::OperatorGateOverride {
+                force_retire: true,
+                reason: Some("test_retired".to_string()),
+                ..Default::default()
+            },
+        );
+        core.lifecycle_registry
+            .evaluate_and_apply("reversion_fade_5m_maker", &[], t0);
+        core.toxic_paused_until_ms
+            .insert("obi_pressure_5m_maker".to_string(), t0 + 45_000);
+
+        let preview = core.preview_auto_route(t0);
+        assert!(preview.target_strategies.is_empty());
+        assert!(preview.all_demoted_negative_ev);
+        assert!(preview.filtered_strategies.iter().any(|f| {
+            f.strategy == "reversion_fade_5m_maker" && f.reason == "lifecycle_retired"
+        }));
+        assert!(
+            preview
+                .filtered_strategies
+                .iter()
+                .any(|f| { f.strategy == "obi_pressure_5m_maker" && f.reason == "toxic_paused" })
+        );
+
+        // Clear retired + toxic states and verify negative-EV demotion diagnostic.
+        use rust_decimal::Decimal;
+        core.lifecycle_registry.reset_all();
+        core.toxic_paused_until_ms.clear();
+        for i in 0..8_i64 {
+            let pnl = dec!(-4.0);
+            core.positions
+                .push_closed_for_test(crate::position::ClosedPosition {
+                    id: format!("c-diag-{i}"),
+                    strategy: "obi_pressure_5m_maker".to_string(),
+                    asset: "BTC".to_string(),
+                    direction: crate::model::SignalDirection::Up,
+                    token_id: format!("tok-d-{i}"),
+                    condition_id: format!("cond-d-{i}"),
+                    entry_price: dec!(0.50),
+                    exit_price: dec!(0.10),
+                    shares: dec!(10),
+                    cost_usd: dec!(5),
+                    was_maker_entry: true,
+                    was_maker_exit: false,
+                    entry_fee_pct: Decimal::ZERO,
+                    exit_fee_pct: Decimal::ZERO,
+                    maker_rebate_usd: Decimal::ZERO,
+                    pnl_usd: pnl,
+                    pnl_pct: Decimal::ZERO,
+                    net_pnl_usd: pnl,
+                    net_pnl_pct: Decimal::ZERO,
+                    high_pnl_pct: Decimal::ZERO,
+                    low_pnl_pct: Decimal::ZERO,
+                    hold_time_sec: 20,
+                    exit_reason: crate::model::ExitReason::StopLoss,
+                    entered_at_ms: t0 - 60_000 + i * 1_000,
+                    exited_at_ms: t0 - 30_000 + i * 1_000,
+                    entry_role: crate::model::OrderRole::Maker,
+                    exit_role: crate::model::OrderRole::Taker,
+                    dust_shares: Decimal::ZERO,
+                    account_id: crate::model::default_account_id(),
+                    venue: "polymarket".to_string(),
+                    source: "venue".to_string(),
+                    original_fallback_price: None,
+                    price_source: String::new(),
+                });
+        }
+        let preview2 = core.preview_auto_route(t0);
+        assert!(
+            preview2
+                .target_strategies
+                .contains(&"reversion_fade_5m_maker".to_string())
+        );
+        assert!(preview2.filtered_strategies.iter().any(|f| {
+            f.strategy == "obi_pressure_5m_maker"
+                && f.reason == "negative_ev_demoted"
+                && f.detail.contains("n=8")
+        }));
     }
 }

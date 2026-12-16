@@ -20,7 +20,7 @@
  *
  * 跨所套利已独立迁至「套利」页签（ArbitragePage.vue）；本页专注传统单所策略。
  */
-import { computed, ref } from 'vue'
+import { computed, ref, shallowRef } from 'vue'
 import { storeToRefs } from 'pinia'
 import { AlertTriangle, ChevronDown, Pencil, Plus, RefreshCw, Search, ShieldCheck, ShieldOff, SlidersHorizontal } from 'lucide-vue-next'
 import { api, type StrategyStatsRow, type StrategyAttributionDoc } from '@/api/client'
@@ -41,6 +41,7 @@ import AlertBanner from '@/components/ui/alert/AlertBanner.vue'
 import Tooltip from '@/components/ui/tooltip/Tooltip.vue'
 import RollingNumber from '@/components/ui/roll/RollingNumber.vue'
 import AutoStrategyRouterCard from '@/components/strategies/AutoStrategyRouterCard.vue'
+import StrategyGraveyardCard from '@/components/strategies/StrategyGraveyardCard.vue'
 import CreateStrategyDialog, { type CreateStrategyTarget } from '@/components/strategies/CreateStrategyDialog.vue'
 
 const store = usePanelStore()
@@ -56,6 +57,7 @@ const ARB_STRATEGY = 'cross_venue_arb'
 const singleRows = computed<StrategyStatsRow[]>(() => rows.value.filter((r) => r.name !== ARB_STRATEGY && isOrdinaryStrategy(r.name, r.arbActivePairs)))
 
 const busy = ref<string | null>(null)
+const routerRefreshSeq = shallowRef(0)
 
 /**
  * 该策略在**显示账户**（issue 561：面板唯一可信账户源；store.activeAccount
@@ -314,7 +316,8 @@ function toggleAttribution(): void {
 
 <template>
   <div v-if="singleRows.length" class="rise-in">
-    <AutoStrategyRouterCard />
+    <AutoStrategyRouterCard :refresh-seq="routerRefreshSeq" />
+    <StrategyGraveyardCard @updated="routerRefreshSeq += 1" />
     <!-- fleet KPIs — 3 tiles（重设计：拦截三计数本就是表格三列，胜负并进净 PnL sub） -->
     <div class="grid gap-3.5 sm:grid-cols-2 xl:grid-cols-2">
       <StatTile label="策略规模" :value="String(totals.count)" tone="gold">
