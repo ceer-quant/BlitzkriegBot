@@ -965,8 +965,8 @@ mod auto_route_tests {
         {
             let engine = core.engine.as_mut().expect("engine installed");
             for name in [
-                "late_drift_5m_maker",
-                "trend_pullback_5m_maker",
+                "reversion_fade_5m_maker",
+                "obi_pressure_5m_maker",
                 "elevated_mom_5m_maker",
                 "pair_tight_5m_maker",
                 "panic_dual_5m_maker",
@@ -985,14 +985,14 @@ mod auto_route_tests {
         }
 
         let t0 = 1_700_000_000_000i64;
-        // Normal regime: enables pure Normal makers (orthogonal + pair),
+        // Normal regime: enables pure Normal core makers + pair,
         // disables elevated-only, panic-only & non-target twap_sniper, and leaves cross_venue_arb untouched.
         let r1 = core.apply_auto_strategy_routing("test", t0);
         assert!(r1.applied);
         assert_eq!(r1.regime, "normal_confidence");
         let en1 = core.enabled_strategy_names();
-        assert!(en1.contains(&"late_drift_5m_maker".to_string()));
-        assert!(en1.contains(&"trend_pullback_5m_maker".to_string()));
+        assert!(en1.contains(&"reversion_fade_5m_maker".to_string()));
+        assert!(en1.contains(&"obi_pressure_5m_maker".to_string()));
         assert!(en1.contains(&"pair_tight_5m_maker".to_string()));
         assert!(!en1.contains(&"elevated_mom_5m_maker".to_string()));
         assert!(!en1.contains(&"panic_dual_5m_maker".to_string()));
@@ -1006,8 +1006,8 @@ mod auto_route_tests {
             .on_spot("BTC", dec!(58500), t0 + 1_000);
         core.tick(t0 + 1_000).expect("tick");
         let en2 = core.enabled_strategy_names();
-        assert!(!en2.contains(&"late_drift_5m_maker".to_string()));
-        assert!(!en2.contains(&"trend_pullback_5m_maker".to_string()));
+        assert!(!en2.contains(&"reversion_fade_5m_maker".to_string()));
+        assert!(!en2.contains(&"obi_pressure_5m_maker".to_string()));
         assert!(!en2.contains(&"twap_sniper".to_string()));
         assert!(en2.contains(&"panic_dual_5m_maker".to_string()));
         assert!(en2.contains(&"panic_crush_5m_maker".to_string()));
@@ -1030,8 +1030,8 @@ mod auto_route_tests {
             .on_spot("BTC", dec!(58500), t0 + 3_662_000);
         core.tick(t0 + 3_662_000).expect("tick");
         let en3 = core.enabled_strategy_names();
-        assert!(en3.contains(&"late_drift_5m_maker".to_string()));
-        assert!(en3.contains(&"trend_pullback_5m_maker".to_string()));
+        assert!(en3.contains(&"reversion_fade_5m_maker".to_string()));
+        assert!(en3.contains(&"obi_pressure_5m_maker".to_string()));
         assert!(en3.contains(&"pair_tight_5m_maker".to_string()));
         assert!(!en3.contains(&"panic_dual_5m_maker".to_string()));
         assert!(!en3.contains(&"panic_crush_5m_maker".to_string()));
@@ -1042,8 +1042,8 @@ mod auto_route_tests {
         core.tick(t0 + 3_730_000).expect("tick stale -> unsure");
         assert_eq!(core.spot_panic_guard.regime_wire_name(), "unsure");
         let en4 = core.enabled_strategy_names();
-        assert!(!en4.contains(&"late_drift_5m_maker".to_string()));
-        assert!(!en4.contains(&"trend_pullback_5m_maker".to_string()));
+        assert!(!en4.contains(&"reversion_fade_5m_maker".to_string()));
+        assert!(!en4.contains(&"obi_pressure_5m_maker".to_string()));
         assert!(!en4.contains(&"pair_tight_5m_maker".to_string()));
         assert!(en4.contains(&"cross_venue_arb".to_string()));
     }
@@ -1084,12 +1084,13 @@ mod auto_route_tests {
         assert_eq!(preview_normal, applied_normal.target_strategies);
         assert!(!preview_normal.contains(&"passive_market_maker".to_string()));
         assert!(!preview_normal.contains(&"unmanaged_custom_lab".to_string()));
-        assert!(preview_normal.contains(&"trend_pullback_5m_maker".to_string()));
-        assert!(preview_normal.contains(&"late_drift_5m_maker".to_string()));
+        assert!(!preview_normal.contains(&"trend_pullback_5m_maker".to_string()));
+        assert!(!preview_normal.contains(&"late_drift_5m_maker".to_string()));
         assert!(preview_normal.contains(&"reversion_fade_5m_maker".to_string()));
-        assert!(preview_normal.contains(&"btc_lead_lag_5m_taker".to_string()));
-        assert!(preview_normal.contains(&"vol_squeeze_5m_maker".to_string()));
-        assert!(preview_normal.contains(&"beta_diverge_5m_maker".to_string()));
+        assert!(preview_normal.contains(&"obi_pressure_5m_maker".to_string()));
+        assert!(!preview_normal.contains(&"btc_lead_lag_5m_taker".to_string()));
+        assert!(!preview_normal.contains(&"vol_squeeze_5m_maker".to_string()));
+        assert!(!preview_normal.contains(&"beta_diverge_5m_maker".to_string()));
 
         // Elevated regime (+1.2% 1m surge): preview must still match applied targets.
         core.spot_panic_guard.on_spot("BTC", dec!(60000), t0);
@@ -1236,7 +1237,7 @@ mod auto_route_tests {
         cfg.install_engine(&mut core).expect("engine install");
         {
             let engine = core.engine.as_mut().expect("engine installed");
-            for name in ["late_drift_5m_maker", "trend_pullback_5m_maker"] {
+            for name in ["reversion_fade_5m_maker", "obi_pressure_5m_maker"] {
                 engine
                     .register_user_strategy(Box::new(DummyStrategy { name }), "test".to_string())
                     .expect("register strategy");
@@ -1248,7 +1249,7 @@ mod auto_route_tests {
             core.positions
                 .push_closed_for_test(crate::position::ClosedPosition {
                     id: format!("hft-bleed-{i}"),
-                    strategy: "trend_pullback_5m_maker".to_string(),
+                    strategy: "obi_pressure_5m_maker".to_string(),
                     asset: "XRP".to_string(),
                     direction: crate::model::SignalDirection::Up,
                     token_id: format!("tok-{i}"),
@@ -1287,8 +1288,8 @@ mod auto_route_tests {
                 });
         }
         let targets = core.preview_auto_route_targets(t0);
-        assert!(targets.contains(&"late_drift_5m_maker".to_string()));
-        assert!(!targets.contains(&"trend_pullback_5m_maker".to_string()));
+        assert!(targets.contains(&"reversion_fade_5m_maker".to_string()));
+        assert!(!targets.contains(&"obi_pressure_5m_maker".to_string()));
     }
 
     #[test]

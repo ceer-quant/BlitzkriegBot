@@ -868,6 +868,7 @@ fn high_vol_entry_price_cap_blocks_over_092_buy_in_elevated_regime() {
     c.spot_panic_guard =
         crate::spot_panic::SpotPanicGuard::new(crate::spot_panic::SpotPanicConfig {
             smart_route_max_entry_px: Decimal::ZERO,
+            cold_start_warmup_secs: 0,
             ..Default::default()
         });
     c.set_balance(dec!(1000));
@@ -912,29 +913,37 @@ fn spot_panic_unsure_and_per_asset_shock_block_opening_buys_in_admission() {
     c.set_balance(dec!(1000));
     let t0 = 1_700_000_000_000i64;
     c.spot_panic_guard.on_spot("BTC", dec!(60000), t0);
-    c.spot_panic_guard.on_spot("SOL", dec!(150), t0);
+    let t_warm = t0 + 65_000;
+    c.spot_panic_guard.on_spot("BTC", dec!(60000), t_warm);
+    c.spot_panic_guard.on_spot("SOL", dec!(150), t_warm);
     // SOL-only -3% 1m crash blocks calm entry on SOL, leaves BTC open.
-    c.spot_panic_guard.on_spot("SOL", dec!(145.5), t0 + 5_000);
-    c.book_snapshot("tok-sol", vec![], vec![(dec!(0.85), dec!(500))], t0 + 5_000);
+    c.spot_panic_guard
+        .on_spot("SOL", dec!(145.5), t_warm + 5_000);
+    c.book_snapshot(
+        "tok-sol",
+        vec![],
+        vec![(dec!(0.85), dec!(500))],
+        t_warm + 5_000,
+    );
     let mut req_sol = fault_order_on("tok-sol", "SOL", "up", dec!(0.85), dec!(5), "sol");
     req_sol.strategy = "late_drift_5m_maker".into();
-    let err_sol = c.place(req_sol, 0, t0 + 5_000).unwrap_err();
+    let err_sol = c.place(req_sol, 0, t_warm + 5_000).unwrap_err();
     assert!(
         err_sol.message.contains("asset_spot_spike_halt"),
         "expected asset_spot_spike_halt, got: {err_sol}"
     );
 
     // Anchor spot silent for >60s -> Unsure blocks all opening BUYs fail-closed.
-    c.spot_panic_guard.tick(t0 + 70_000);
+    c.spot_panic_guard.tick(t_warm + 70_000);
     c.book_snapshot(
         "tok-btc",
         vec![],
         vec![(dec!(0.85), dec!(500))],
-        t0 + 70_000,
+        t_warm + 70_000,
     );
     let mut req_btc = fault_order_on("tok-btc", "BTC", "up", dec!(0.85), dec!(5), "btc");
     req_btc.strategy = "late_drift_5m_maker".into();
-    let err_unsure = c.place(req_btc, 0, t0 + 70_000).unwrap_err();
+    let err_unsure = c.place(req_btc, 0, t_warm + 70_000).unwrap_err();
     assert!(
         err_unsure.message.contains("spot_regime_unsure"),
         "expected spot_regime_unsure, got: {err_unsure}"

@@ -91,6 +91,10 @@ pub const DEFAULT_EARLY_ENTRY_CUTOFF_SECS: i64 = 120;
 /// (`time_left_sec > early_entry_cutoff_secs`). Backtested on 27d on-chain 5m
 /// data: cuts blind max drawdown by 71% while preserving PF ~1.92.
 pub const DEFAULT_EARLY_ENTRY_SIZE_SCALE: Decimal = dec!(0.50);
+/// Cold-start warmup window (seconds) after the first anchor spot tick during
+/// which directional opening entries are deferred so 1m spot volatility and
+/// microstructure pattern metrics populate before taking live risk (`0` disables).
+pub const DEFAULT_COLD_START_WARMUP_SECS: i64 = 60;
 
 const WINDOW_1M_MS: i64 = 60_000;
 const WINDOW_3M_MS: i64 = 180_000;
@@ -209,6 +213,7 @@ pub struct SpotPanicConfig {
     pub expiry_exempt_secs: i64,
     pub early_entry_cutoff_secs: i64,
     pub early_entry_size_scale: Decimal,
+    pub cold_start_warmup_secs: i64,
     /// Scale down opening BUY share size on high-price negative-odds binary
     /// entries (>0.65) so one tail loss cannot wipe out 5+ wins.
     pub payoff_sizing_enabled: bool,
@@ -255,6 +260,7 @@ impl Default for SpotPanicConfig {
             expiry_exempt_secs: DEFAULT_EXPIRY_EXEMPT_SECS,
             early_entry_cutoff_secs: DEFAULT_EARLY_ENTRY_CUTOFF_SECS,
             early_entry_size_scale: DEFAULT_EARLY_ENTRY_SIZE_SCALE,
+            cold_start_warmup_secs: DEFAULT_COLD_START_WARMUP_SECS,
             payoff_sizing_enabled: true,
             exempt_strategies,
             high_conviction: HighConvictionConfig::default(),
@@ -372,6 +378,12 @@ impl SpotPanicConfig {
         {
             cfg.early_entry_size_scale = v;
         }
+        if let Some(v) = lookup("BK_COLD_START_WARMUP_SECS")
+            .and_then(|s| s.trim().parse::<i64>().ok())
+            .filter(|&n| n >= 0)
+        {
+            cfg.cold_start_warmup_secs = v;
+        }
         if let Some(raw) = lookup("BK_PAYOFF_SIZING_ENABLED") {
             let v = raw.trim().to_ascii_lowercase();
             cfg.payoff_sizing_enabled = !matches!(v.as_str(), "0" | "false" | "off" | "no");
@@ -444,6 +456,7 @@ pub struct SpotPanicGuard {
     slow_samples: VecDeque<(i64, Decimal, Decimal)>,
     /// Latest anchor spot price and timestamp (ms).
     last_spot_price: Option<Decimal>,
+    first_spot_ts_ms: i64,
     last_spot_ts_ms: i64,
     /// Per-asset 500ms-bucketed `(ts_ms, low, high)` 1m samples for multi-asset shock detection.
     asset_fast_samples: HashMap<String, VecDeque<(i64, Decimal, Decimal)>>,
@@ -483,6 +496,7 @@ impl SpotPanicGuard {
             fast_samples: VecDeque::with_capacity(MAX_FAST_SAMPLES),
             slow_samples: VecDeque::with_capacity(64),
             last_spot_price: None,
+            first_spot_ts_ms: 0,
             last_spot_ts_ms: 0,
             asset_fast_samples: HashMap::new(),
             asset_micro_samples: HashMap::new(),
@@ -695,23 +709,18 @@ impl SpotPanicGuard {
 
     /// Canonical asset-agnostic strategy pool routed by regime:
     /// - 9 canonical 5m high-vol Makers (4 Elevated / 5 Panic)
-    /// - 9 active orthogonal pattern-specific alpha strategies (pruned negative-EV
-    ///   `thin_book_anchor_5m_maker` and `mid_snapback_5m_maker` remain in
-    ///   `managed_strategies()` so `auto-route` actively disables them)
+    /// - 3 empirically verified +EV core directional strategies
+    ///   (`reversion_fade_5m_maker`, `squeeze_fade_5m_maker`, `obi_pressure_5m_maker`);
+    ///   all 8 pruned negative-EV strategies remain in `managed_strategies()` so
+    ///   `auto-route` actively disables them
     /// - 3 canonical directionless pair-discount merge collectors (`pair_*_5m_maker`)
     pub fn eligible_pool_for_regime(&self) -> Vec<&'static str> {
         match self.level() {
             SpotPanicLevel::Normal => vec![
-                // 9 active orthogonal pattern-specific alpha strategies
-                "trend_pullback_5m_maker",
-                "late_drift_5m_maker",
+                // 3 empirically verified +EV core directional strategies
                 "reversion_fade_5m_maker",
                 "squeeze_fade_5m_maker",
-                "consensus_fade_5m_maker",
                 "obi_pressure_5m_maker",
-                "btc_lead_lag_5m_taker",
-                "vol_squeeze_5m_maker",
-                "beta_diverge_5m_maker",
                 // 3 canonical Pair-Discount merge collectors
                 "pair_tight_5m_maker",
                 "pair_mid_5m_maker",
@@ -723,16 +732,10 @@ impl SpotPanicGuard {
                 "elevated_mom_5m_maker",
                 "elevated_agree_5m_maker",
                 "elevated_snr_5m_maker",
-                // 9 active orthogonal pattern-specific alpha strategies
-                "trend_pullback_5m_maker",
-                "late_drift_5m_maker",
+                // 3 empirically verified +EV core directional strategies
                 "reversion_fade_5m_maker",
                 "squeeze_fade_5m_maker",
-                "consensus_fade_5m_maker",
                 "obi_pressure_5m_maker",
-                "btc_lead_lag_5m_taker",
-                "vol_squeeze_5m_maker",
-                "beta_diverge_5m_maker",
                 // 3 canonical Pair-Discount merge collectors
                 "pair_tight_5m_maker",
                 "pair_mid_5m_maker",
@@ -1123,6 +1126,9 @@ impl SpotPanicGuard {
             return;
         }
 
+        if self.first_spot_ts_ms == 0 {
+            self.first_spot_ts_ms = now_ms;
+        }
         self.last_spot_price = Some(price);
         self.last_spot_ts_ms = now_ms;
 
@@ -1769,17 +1775,35 @@ impl SpotPanicGuard {
                 self.last_reason
             ));
         }
-        if self.level != SpotPanicLevel::Panic {
-            return None;
+        if self.level == SpotPanicLevel::Panic {
+            if self.is_strategy_exempt(strategy) {
+                return None;
+            }
+            let rem_secs = (self.panic_until_ms.saturating_sub(now_ms) + 999) / 1_000;
+            return Some(format!(
+                "spot_panic_halt: {} (strategy `{strategy}` halted; cooldown {rem_secs}s remaining)",
+                self.last_reason
+            ));
         }
-        if self.is_strategy_exempt(strategy) {
-            return None;
+        let is_smart_routed = strategy.ends_with("_maker")
+            || strategy.ends_with("_taker")
+            || strategy.starts_with("mined_");
+        if self.cfg.cold_start_warmup_secs > 0
+            && self.first_spot_ts_ms > 0
+            && is_smart_routed
+            && !self.is_strategy_exempt(strategy)
+        {
+            let elapsed_ms = now_ms.saturating_sub(self.first_spot_ts_ms);
+            let warmup_ms = self.cfg.cold_start_warmup_secs.saturating_mul(1_000);
+            if elapsed_ms < warmup_ms {
+                let rem_secs = (warmup_ms.saturating_sub(elapsed_ms) + 999) / 1_000;
+                return Some(format!(
+                    "cold_start_warmup: {} spot ring warming up ({rem_secs}s remaining; strategy `{strategy}` deferred)",
+                    self.cfg.anchor_asset
+                ));
+            }
         }
-        let rem_secs = (self.panic_until_ms.saturating_sub(now_ms) + 999) / 1_000;
-        Some(format!(
-            "spot_panic_halt: {} (strategy `{strategy}` halted; cooldown {rem_secs}s remaining)",
-            self.last_reason
-        ))
+        None
     }
 
     /// Returns `Some(reason)` when a specific asset is in an active 1-minute
