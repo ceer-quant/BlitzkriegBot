@@ -1582,14 +1582,44 @@ fn holder_view_honors_trailing_stop_with_wick_guard_and_grace() {
         hv.trailing_enabled,
         "holder_view must inherit trailing_enabled from factory default"
     );
+    assert_eq!(
+        hv.trailing_min_high_pct, HOLDER_TRAILING_MIN_HIGH_PCT,
+        "holder_view must calibrate trailing activation for cheap convexity contracts"
+    );
+    assert_eq!(
+        hv.min_trail_pct, HOLDER_MIN_TRAIL_PCT,
+        "holder_view must calibrate trailing drawdown for cheap convexity contracts"
+    );
 
-    // Entry 0.35 rallied to 0.56 (+60%), then pulled back to 0.52 (+48.6%, -11.4% >= 8% trail).
+    // Modest +40% rally with a 10% pullback (normal 2-3c noise on a 0.35 contract)
+    // must NOT arm or trigger holder trailing stop.
+    let mut st_noise = ExitState::new(dec!(0.35), 0);
+    st_noise.high_pnl_pct = dec!(40);
+    st_noise.high_water_mark = dec!(0.49);
+    let noise_pb = book(0.45, 0.46);
+    assert!(
+        decide_exit(ExitTickInput {
+            entry_price: dec!(0.35),
+            book: Some(&noise_pb),
+            fallback_price: None,
+            time_left_sec: 120,
+            hold_sec: 20,
+            state: &st_noise,
+            now_ms: 20_000,
+            cfg: &hv,
+        })
+        .is_none(),
+        "holder trailing stop must not chop out +40% winners on minor 2-3c noise"
+    );
+
+    // Entry 0.35 rallied to 0.63 (+80% >= 65% floor), then pulled back to 0.54
+    // (+54.3%, drop 25.7% >= 25% holder trail).
     let mut st = ExitState::new(dec!(0.35), 0);
-    st.high_pnl_pct = dec!(60);
-    st.high_water_mark = dec!(0.56);
+    st.high_pnl_pct = dec!(80);
+    st.high_water_mark = dec!(0.63);
 
     // Inside exit_grace_sec (< 3s): trailing stop waits.
-    let pullback = book(0.52, 0.53);
+    let pullback = book(0.54, 0.55);
     assert!(
         decide_exit(ExitTickInput {
             entry_price: dec!(0.35),
@@ -1616,12 +1646,12 @@ fn holder_view_honors_trailing_stop_with_wick_guard_and_grace() {
         now_ms: 20_000,
         cfg: &hv,
     })
-    .expect("holder_view must fire TrailingStop on confirmed pullback from +60% peak");
+    .expect("holder_view must fire TrailingStop on confirmed pullback from +80% peak");
     assert_eq!(d.reason, ExitReason::TrailingStop);
 
-    // Single-sided hollow bid wick (bid 0.40, ask 0.70 -> mid 0.55 = +57.1%, drop 2.9% < 8%)
+    // Single-sided hollow bid wick (bid 0.40, ask 0.80 -> mid 0.60 = +71.4%, drop 8.6% < 25%)
     // must NOT misfire TrailingStop.
-    let wick = book(0.40, 0.70);
+    let wick = book(0.40, 0.80);
     assert!(
         decide_exit(ExitTickInput {
             entry_price: dec!(0.35),
@@ -1636,6 +1666,16 @@ fn holder_view_honors_trailing_stop_with_wick_guard_and_grace() {
         .is_none(),
         "holder trailing stop must not misfire on a single-sided hollow bid wick"
     );
+
+    // Wider operator overrides are preserved verbatim by holder_view().
+    let wider = ExitConfig {
+        trailing_min_high_pct: dec!(85),
+        min_trail_pct: dec!(30),
+        ..ExitConfig::default()
+    }
+    .holder_view();
+    assert_eq!(wider.trailing_min_high_pct, dec!(85));
+    assert_eq!(wider.min_trail_pct, dec!(30));
 
     // Disabling trailing_enabled on the parent ExitConfig turns it off in holder_view too.
     let off = ExitConfig {
