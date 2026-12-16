@@ -1514,33 +1514,45 @@ fn holder_breakeven_lock_protects_reversals_after_18_pct_gain_with_wick_guard() 
 }
 
 #[test]
-fn holder_view_uses_pure_maker_timeout_and_backstop_tp_is_pure_maker() {
-    let hv = ExitConfig::default().holder_view();
+fn holder_view_uses_pure_maker_timeout_and_holds_winners_to_settlement() {
+    let cfg = ExitConfig::default();
+    assert!(
+        !cfg.hedge_exit_enabled,
+        "factory default disables hedge_exit_enabled so winners ride to 0%-fee settlement"
+    );
+    let hv = cfg.holder_view();
     assert_eq!(
         hv.exit_maker_timeout_ms, -1,
-        "holder_view must disable maker->taker escalation so TP stays 0% fee"
+        "holder_view must disable maker->taker escalation"
+    );
+    assert_eq!(
+        hv.take_profit_pct,
+        Decimal::ZERO,
+        "holder_view disables fixed take_profit_pct so cheap convexity winners settle at $1.00"
     );
 
     let b96 = book(0.96, 0.97);
     let b98 = book(0.98, 0.99);
 
-    // Entry 0.48 surging to bid 0.96 (+100%): backstop TP fires as pure Maker
+    // Entry 0.48 surging to bid 0.96 (+100%): holds for 0%-fee $1.00 settlement
+    // instead of clipping upside at fixed +100% TP.
     let st_low = ExitState::new(dec!(0.48), 0);
-    let d = decide_exit(ExitTickInput {
-        entry_price: dec!(0.48),
-        book: Some(&b96),
-        fallback_price: None,
-        time_left_sec: 90,
-        hold_sec: 20,
-        state: &st_low,
-        now_ms: 20_000,
-        cfg: &hv,
-    })
-    .expect("0.48 -> 0.96 (+100%) should fire backstop TakeProfit");
-    assert_eq!(d.reason, ExitReason::TakeProfit);
-    assert!(d.use_maker, "holder backstop TP must be pure Maker");
+    assert!(
+        decide_exit(ExitTickInput {
+            entry_price: dec!(0.48),
+            book: Some(&b96),
+            fallback_price: None,
+            time_left_sec: 90,
+            hold_sec: 20,
+            state: &st_low,
+            now_ms: 20_000,
+            cfg: &hv,
+        })
+        .is_none(),
+        "0.48 -> 0.96 should hold for 0%-fee $1.00 settlement under Plan 1 holder_view"
+    );
 
-    // Higher entry (0.60 -> 0.98 = +63%) holds for 0%-fee $1.00 settlement
+    // Higher entry (0.60 -> 0.98 = +63%) also holds for 0%-fee $1.00 settlement
     let st_mid = ExitState::new(dec!(0.60), 0);
     assert!(
         decide_exit(ExitTickInput {

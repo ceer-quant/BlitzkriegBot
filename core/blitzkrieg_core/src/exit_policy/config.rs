@@ -188,8 +188,10 @@ impl ExitConfig {
             stop_loss_pct: self.holder_stop_pct,
             stop_min_pct: self.holder_stop_pct,
             tight_stop_pct: self.holder_stop_pct,
-            // Pure @almach hold-to-settlement: disable mid-round taker
-            // floor/ceiling exits so binary positions settle at 0% fee.
+            // Pure @almach hold-to-settlement: disable mid-round fixed TP and
+            // floor/ceiling taker exits so binary convexity winners ride to
+            // 0%-fee `$1.00` settlement instead of getting capped at `+100%`.
+            take_profit_pct: Decimal::ZERO,
             ceiling_tp_price: Decimal::ZERO,
             floor_stop_price: Decimal::ZERO,
             simple_exit_enabled: true,
@@ -289,7 +291,10 @@ impl Default for ExitConfig {
             stop_min_time_left_sec: 0,
             stop_max_spread: Decimal::ZERO,
             stop_require_spot_flip: false,
-            hedge_exit_enabled: true,
+            // Default OFF: synthetic opposite-leg hedge-exit merges destroy
+            // hold-to-settlement binary convexity (backtest Arm F +$36.90 PF 1.57
+            // vs Arm G -$6.37 PF 0.92). Operators can opt in hot via `risk.setExit`.
+            hedge_exit_enabled: false,
         }
     }
 }
