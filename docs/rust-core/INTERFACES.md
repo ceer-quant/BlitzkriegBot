@@ -344,6 +344,8 @@ PR 直接红。接入 `.github/workflows/ci.yml` 的 `core-gates`（§A.4 反向
 | `shadow_evolution.rollback` | `{ strategy }` | `{ "rolledBack": true, "strategy": "…" }`（无历史则返回 error） |
 | `strategy.auto_route.status` | `{}` | `{ version, enabled, regime, panicActive, panicReason?, activeStrategies[], recommendedStrategies[], shadowActive, updatedAtMs }` —— 只读：返回当前市场状态感知器（Spot Panic & Liquidity Drain）与策略自动路由状态及影子引擎推荐组合 |
 | `strategy.auto_route.set` | `{ enabled: <bool> }` | 同 `strategy.auto_route.status` 返回形状 —— 写方法：开启或关闭基于影子引擎与行情结构的策略自动路由 |
+| `strategy.graveyard.status` | `{}` | `{ enabled: bool, entries: [{ strategy, retiredAtMs, previousState, reason, manual, verifiedTrades, verifiedNetPnlUsd }], degraded: [{ strategy, degradedSinceMs, elapsedHours }], installedStrategies: [string] }`（`verifiedNetPnlUsd` 走 decimal-STRING）—— 只读：返回策略墓地黑名单开关、已归档/退役条目、降级观察计时器与已安装策略列表 |
+| `strategy.graveyard.set` | `{ enabled?: bool, action?: "add"\|"remove"\|"clear", strategy?: string, reason?: string }`（`enabled` 与 `action` 至少给一个，否则 `INVALID_PARAMS`；`action` 为 `"add"` 或 `"remove"` 须带非空 `strategy`，未知 `action` 报 `INVALID_PARAMS`；`reason` 为 `"add"` 可选原因） | 同 `strategy.graveyard.status` 返回形状（持久化生命周期状态并在开启自动路由时触发一次重算后回读）—— 写方法：切换策略墓地开关或对黑名单执行加入/移除/清空 |
 | `quant.telemetry` | `{}` | `QuantTelemetrySnapshot`（`{ fairValueBrierScore, fairValueSamples, fairValueTailOverconfidenceBias, fairValueEffectiveTailScale, fairValueSizeScale, evOverpricedTpExits, evFvSalvageExits, executionFriction[], dynamicBulkheadWeights[], lifecycleActive[], lifecycleProbation[], lifecycleRetired[], marketRegime, marketPattern }`，其中 `fairValueSizeScale` 走 decimal-STRING）—— 只读：返回实时量化闭环遥测（Fair-Value 校准、EV 平仓归因、执行摩擦、动态风险舱壁权重、策略生命周期与市场状态快照） |
 
 `status` 的聚合键（`currentParams`/`variantCount`/…）**语义与形状保持不变**，另加
