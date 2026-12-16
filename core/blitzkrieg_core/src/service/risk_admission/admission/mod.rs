@@ -1025,8 +1025,9 @@ impl Core {
             // Same-direction per-round correlation cap: prevents multiple
             // directional strategies from stacking 3–4 correlated BTC/ETH/SOL/XRP
             // bets in the same direction within one 5m/15m round. Market-neutral
-            // pair collectors, pair-completion legs, and atomic cross-venue arb
-            // legs are exempt and do not consume directional correlation slots.
+            // pair collectors, pair-completion legs, atomic cross-venue arb legs,
+            // and manual `operator` orders are exempt from rejection.
+            let is_operator_manual = req.strategy.eq_ignore_ascii_case("operator");
             let is_pair_collector = |strategy: &str| -> bool {
                 crate::position::is_hedge_strategy(strategy)
                     || self
@@ -1052,7 +1053,7 @@ impl Core {
                         }))
                 });
             let same_dir_cap = self.config.positions.max_same_direction_per_round;
-            if same_dir_cap > 0 && !is_pair_or_arb {
+            if same_dir_cap > 0 && !is_pair_or_arb && !is_operator_manual {
                 let target_slot = if req.round_slot > 0 {
                     req.round_slot
                 } else {
