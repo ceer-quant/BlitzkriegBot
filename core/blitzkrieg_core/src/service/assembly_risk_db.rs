@@ -117,7 +117,24 @@ impl Core {
                     match serde_json::from_str::<crate::lifecycle_gate::LifecyclePersistenceState>(
                         raw,
                     ) {
-                        Ok(state) => self.lifecycle_registry.import_persistence_state(state),
+                        Ok(state) => {
+                            let raw_archived_len = state.archived.len();
+                            let raw_degraded_len = state.degraded_since_ms.len();
+                            self.lifecycle_registry.import_persistence_state(state);
+                            let purged = self.lifecycle_registry.purge_canonical_auto_retirements();
+                            let cleaned = self.lifecycle_registry.export_persistence_state();
+                            let shrunk = cleaned.archived.len() < raw_archived_len
+                                || cleaned.degraded_since_ms.len() < raw_degraded_len;
+                            if purged > 0 || shrunk {
+                                tracing::info!(
+                                    target: "risk",
+                                    purged,
+                                    remaining_archived = cleaned.archived.len(),
+                                    "lifecycle_graveyard: cleaned legacy canonical auto-retirements and duplicate records on boot"
+                                );
+                                self.persist_lifecycle_state();
+                            }
+                        }
                         Err(e) => tracing::warn!(
                             error = %e,
                             "account_settings lifecycle graveyard JSON is invalid — starting empty"

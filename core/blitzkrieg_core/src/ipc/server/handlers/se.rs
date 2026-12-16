@@ -250,7 +250,7 @@ pub(crate) async fn handle_se(
                 .account(&crate::account::AccountId::from(resolved_acct.as_str()))
                 .map(|a| a.strategies.clone())
                 .unwrap_or_else(|| c.enabled_strategy_names());
-            let recommended_strategies = c.preview_auto_route_targets(now);
+            let preview = c.preview_auto_route(now);
             let g = &c.spot_panic_guard;
             let pat = g.market_pattern_snapshot(now);
             Ok(serde_json::json!({
@@ -268,7 +268,9 @@ pub(crate) async fn handle_se(
                 "cooldownRemainingSecs": g.cooldown_remaining_secs(now),
                 "elevatedSizeScale": g.elevated_size_scale().to_string(),
                 "exemptStrategies": g.exempt_strategies_sorted(),
-                "recommendedStrategies": recommended_strategies,
+                "recommendedStrategies": preview.target_strategies,
+                "filteredStrategies": preview.filtered_strategies,
+                "graveyardEnabled": c.lifecycle_registry.is_graveyard_enabled(),
                 "activeStrategies": active_strategies,
                 "shadowEnabled": c.shadow_evolution().is_enabled(),
                 "shadowAutoEvolve": c.shadow_evolution().auto_evolve(),
@@ -325,6 +327,90 @@ pub(crate) async fn handle_se(
                 }))
             }
         },
+        method::STRATEGY_GRAVEYARD_STATUS => {
+            let now = now_ms();
+            let c = core.lock().await;
+            Ok(graveyard_status_json(&c, now))
+        }
+        method::STRATEGY_GRAVEYARD_SET => {
+            let now = now_ms();
+            let enabled_opt = params.get("enabled").and_then(|v| v.as_bool());
+            let action_opt = params
+                .get("action")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            if enabled_opt.is_none() && action_opt.is_none() {
+                return Err((
+                    Failure::INVALID_PARAMS,
+                    "strategy.graveyard.set requires `enabled` (bool) or `action` (add|remove|clear)"
+                        .into(),
+                    None,
+                ));
+            }
+            let mut c = core.lock().await;
+            if let Some(enabled) = enabled_opt {
+                c.lifecycle_registry.set_graveyard_enabled(enabled);
+            }
+            if let Some(action) = action_opt {
+                match action {
+                    "add" => {
+                        let strat = params
+                            .get("strategy")
+                            .and_then(|v| v.as_str())
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .ok_or_else(|| {
+                                (
+                                    Failure::INVALID_PARAMS,
+                                    "strategy.graveyard.set(add): `strategy` (non-empty string) required"
+                                        .into(),
+                                    None,
+                                )
+                            })?;
+                        let reason = params
+                            .get("reason")
+                            .and_then(|v| v.as_str())
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty());
+                        c.lifecycle_registry.blacklist_strategy(strat, reason, now);
+                    }
+                    "remove" => {
+                        let strat = params
+                            .get("strategy")
+                            .and_then(|v| v.as_str())
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .ok_or_else(|| {
+                                (
+                                    Failure::INVALID_PARAMS,
+                                    "strategy.graveyard.set(remove): `strategy` (non-empty string) required"
+                                        .into(),
+                                    None,
+                                )
+                            })?;
+                        c.lifecycle_registry.revive_strategy(strat);
+                    }
+                    "clear" => {
+                        c.lifecycle_registry.clear_graveyard();
+                    }
+                    other => {
+                        return Err((
+                            Failure::INVALID_PARAMS,
+                            format!(
+                                "strategy.graveyard.set: unknown action `{other}` (expected add|remove|clear)"
+                            ),
+                            None,
+                        ));
+                    }
+                }
+            }
+            c.persist_lifecycle_state();
+            if c.spot_panic_guard.auto_route_enabled() {
+                let _ = c.apply_auto_strategy_routing("graveyard_manage", now);
+            }
+            Ok(graveyard_status_json(&c, now))
+        }
         method::QUANT_TELEMETRY => {
             let snap = core.lock().await.quant_telemetry_snapshot();
             serde_json::to_value(snap).map_err(|e| {
@@ -339,4 +425,65 @@ pub(crate) async fn handle_se(
         // this family's verbs; `&str` matching needs the exhaustive arm.
         _ => unreachable!("family handler called with a verb of another family"),
     }
+}
+
+fn graveyard_status_json(c: &Core, now: i64) -> serde_json::Value {
+    let mut entries: Vec<serde_json::Value> = Vec::new();
+    let mut seen: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    for rec in c.lifecycle_registry.archived_records() {
+        seen.insert(rec.strategy.clone());
+        let manual = !crate::lifecycle_gate::StrategyLifecycleRegistry::is_auto_retirement_reason(
+            &rec.reason,
+        );
+        entries.push(serde_json::json!({
+            "strategy": rec.strategy,
+            "retiredAtMs": rec.retired_at_ms,
+            "previousState": rec.previous_state.as_str(),
+            "reason": rec.reason,
+            "manual": manual,
+            "verifiedTrades": rec.ev_report.verified_trades,
+            "verifiedNetPnlUsd": rec.ev_report.verified_net_pnl_usd.to_string(),
+        }));
+    }
+    for strat in c
+        .lifecycle_registry
+        .strategies_in_state(crate::lifecycle_gate::LifecycleState::Retired)
+    {
+        if seen.insert(strat.clone()) {
+            entries.push(serde_json::json!({
+                "strategy": strat,
+                "retiredAtMs": now,
+                "previousState": "probation",
+                "reason": "operator_manual_blacklist",
+                "manual": true,
+                "verifiedTrades": 0,
+                "verifiedNetPnlUsd": "0",
+            }));
+        }
+    }
+    entries.sort_by(|a, b| {
+        let ta = a["retiredAtMs"].as_i64().unwrap_or(0);
+        let tb = b["retiredAtMs"].as_i64().unwrap_or(0);
+        tb.cmp(&ta)
+            .then_with(|| a["strategy"].as_str().cmp(&b["strategy"].as_str()))
+    });
+    let degraded: Vec<serde_json::Value> = c
+        .lifecycle_registry
+        .degraded_timers()
+        .iter()
+        .map(|(strategy, &since_ms)| {
+            let elapsed_hours = now.saturating_sub(since_ms).max(0) / 3_600_000;
+            serde_json::json!({
+                "strategy": strategy,
+                "degradedSinceMs": since_ms,
+                "elapsedHours": elapsed_hours,
+            })
+        })
+        .collect();
+    serde_json::json!({
+        "enabled": c.lifecycle_registry.is_graveyard_enabled(),
+        "entries": entries,
+        "degraded": degraded,
+        "installedStrategies": c.strategy_names(),
+    })
 }

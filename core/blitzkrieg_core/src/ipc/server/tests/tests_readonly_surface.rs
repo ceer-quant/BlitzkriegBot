@@ -655,3 +655,120 @@ async fn quant_telemetry_exposes_lifecycle_active_probation_and_retired_over_ipc
     assert_eq!(corr_pairs[0]["strategyA"].as_str(), Some("alpha_a"));
     assert_eq!(corr_pairs[0]["strategyB"].as_str(), Some("alpha_b"));
 }
+
+#[tokio::test]
+async fn strategy_graveyard_ipc_manages_blacklist_and_toggle() {
+    let core = Arc::new(AsyncMutex::new(dry_core()));
+    let registry = crate::market::registry::MarketPluginRegistry::new();
+    let peer = PeerAuth::SameUid { uid: own_uid() };
+
+    let initial = rpc(
+        &core,
+        &registry,
+        &peer,
+        r#"{"jsonrpc":"2.0","id":1,"method":"strategy.graveyard.status","params":{}}"#.to_string(),
+    )
+    .await;
+    assert!(initial.get("error").is_none(), "status failed: {initial}");
+    assert_eq!(initial["result"]["enabled"].as_bool(), Some(true));
+    assert_eq!(
+        initial["result"]["entries"].as_array().map(Vec::len),
+        Some(0)
+    );
+
+    // Manually blacklist a strategy.
+    let added = rpc(
+        &core,
+        &registry,
+        &peer,
+        r#"{"jsonrpc":"2.0","id":2,"method":"strategy.graveyard.set","params":{"action":"add","strategy":"reversion_fade_5m_maker","reason":"manual_test"}}"#.to_string(),
+    )
+    .await;
+    assert!(added.get("error").is_none(), "add failed: {added}");
+    assert_eq!(added["result"]["entries"].as_array().map(Vec::len), Some(1));
+    assert_eq!(
+        added["result"]["entries"][0]["strategy"].as_str(),
+        Some("reversion_fade_5m_maker")
+    );
+    assert_eq!(
+        added["result"]["entries"][0]["manual"].as_bool(),
+        Some(true)
+    );
+    assert!(
+        core.lock()
+            .await
+            .lifecycle_registry
+            .is_blocked_by_graveyard("reversion_fade_5m_maker")
+    );
+
+    // Turn graveyard mechanism OFF: entry remains listed, blocking pauses.
+    let disabled = rpc(
+        &core,
+        &registry,
+        &peer,
+        r#"{"jsonrpc":"2.0","id":3,"method":"strategy.graveyard.set","params":{"enabled":false}}"#
+            .to_string(),
+    )
+    .await;
+    assert!(
+        disabled.get("error").is_none(),
+        "disable failed: {disabled}"
+    );
+    assert_eq!(disabled["result"]["enabled"].as_bool(), Some(false));
+    assert_eq!(
+        disabled["result"]["entries"].as_array().map(Vec::len),
+        Some(1)
+    );
+    assert!(
+        !core
+            .lock()
+            .await
+            .lifecycle_registry
+            .is_blocked_by_graveyard("reversion_fade_5m_maker")
+    );
+
+    // Re-enable graveyard and remove (revive) the strategy.
+    let enabled = rpc(
+        &core,
+        &registry,
+        &peer,
+        r#"{"jsonrpc":"2.0","id":4,"method":"strategy.graveyard.set","params":{"enabled":true,"action":"remove","strategy":"reversion_fade_5m_maker"}}"#.to_string(),
+    )
+    .await;
+    assert!(enabled.get("error").is_none(), "remove failed: {enabled}");
+    assert_eq!(enabled["result"]["enabled"].as_bool(), Some(true));
+    assert_eq!(
+        enabled["result"]["entries"].as_array().map(Vec::len),
+        Some(0)
+    );
+
+    // Add two entries and clear all.
+    let _ = rpc(
+        &core,
+        &registry,
+        &peer,
+        r#"{"jsonrpc":"2.0","id":5,"method":"strategy.graveyard.set","params":{"action":"add","strategy":"mined_a"}}"#.to_string(),
+    )
+    .await;
+    let _ = rpc(
+        &core,
+        &registry,
+        &peer,
+        r#"{"jsonrpc":"2.0","id":6,"method":"strategy.graveyard.set","params":{"action":"add","strategy":"mined_b"}}"#.to_string(),
+    )
+    .await;
+    let cleared = rpc(
+        &core,
+        &registry,
+        &peer,
+        r#"{"jsonrpc":"2.0","id":7,"method":"strategy.graveyard.set","params":{"action":"clear"}}"#
+            .to_string(),
+    )
+    .await;
+    assert!(cleared.get("error").is_none(), "clear failed: {cleared}");
+    assert_eq!(
+        cleared["result"]["entries"].as_array().map(Vec::len),
+        Some(0)
+    );
+    assert_eq!(cleared["result"]["enabled"].as_bool(), Some(true));
+}

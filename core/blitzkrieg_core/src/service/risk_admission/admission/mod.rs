@@ -1293,8 +1293,9 @@ impl Core {
                         ),
                     ));
                 }
-                if self.lifecycle_registry.state_of(&req.strategy)
-                    == crate::lifecycle_gate::LifecycleState::Retired
+                if self
+                    .lifecycle_registry
+                    .is_blocked_by_graveyard(&req.strategy)
                 {
                     return Err(CoreError::new(
                         CoreErrorCode::RiskRejected,

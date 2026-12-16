@@ -597,38 +597,42 @@ impl Core {
                 }
             }
         }
-        let prev_state = self.lifecycle_registry.state_of(&closed.strategy);
-        let prev_degraded = self.lifecycle_registry.degraded_since(&closed.strategy);
-        let prev_archived_len = self.lifecycle_registry.archived_records().len();
-        let decision = self
-            .lifecycle_registry
-            .evaluate_and_apply(&closed.strategy, &slice, now_ms);
-        if self.lifecycle_registry.degraded_since(&closed.strategy) != prev_degraded
-            || self.lifecycle_registry.archived_records().len() != prev_archived_len
+        if self.lifecycle_registry.is_graveyard_enabled()
+            && self.lifecycle_registry.should_auto_govern(&closed.strategy)
         {
-            self.persist_lifecycle_state();
-        }
-        if decision.next_state != prev_state {
-            let msg = format!(
-                "lifecycle_gate [{}]: {:?} -> {:?} ({})",
-                closed.strategy, prev_state, decision.next_state, decision.reason
-            );
-            tracing::warn!("{msg}");
-            if decision.next_state == crate::lifecycle_gate::LifecycleState::Retired {
-                self.emit(Event::RiskAlert {
-                    code: CoreErrorCode::RiskRejected,
-                    message: msg.clone(),
-                });
-                self.emit_alert(blitzkrieg_market_api::SystemAlertEvent {
-                    level: blitzkrieg_market_api::AlertLevel::Warn,
-                    event_type: blitzkrieg_market_api::AlertEventType::Custom(
-                        "lifecycle_strategy_retired".to_string(),
-                    ),
-                    account_id: Some(closed.account_id.as_str().to_string()),
-                    venue: None,
-                    message: msg,
-                    timestamp_ms: now_ms,
-                });
+            let prev_state = self.lifecycle_registry.state_of(&closed.strategy);
+            let prev_degraded = self.lifecycle_registry.degraded_since(&closed.strategy);
+            let prev_archived_len = self.lifecycle_registry.archived_records().len();
+            let decision =
+                self.lifecycle_registry
+                    .evaluate_and_apply(&closed.strategy, &slice, now_ms);
+            if self.lifecycle_registry.degraded_since(&closed.strategy) != prev_degraded
+                || self.lifecycle_registry.archived_records().len() != prev_archived_len
+            {
+                self.persist_lifecycle_state();
+            }
+            if decision.next_state != prev_state {
+                let msg = format!(
+                    "lifecycle_gate [{}]: {:?} -> {:?} ({})",
+                    closed.strategy, prev_state, decision.next_state, decision.reason
+                );
+                tracing::warn!("{msg}");
+                if decision.next_state == crate::lifecycle_gate::LifecycleState::Retired {
+                    self.emit(Event::RiskAlert {
+                        code: CoreErrorCode::RiskRejected,
+                        message: msg.clone(),
+                    });
+                    self.emit_alert(blitzkrieg_market_api::SystemAlertEvent {
+                        level: blitzkrieg_market_api::AlertLevel::Warn,
+                        event_type: blitzkrieg_market_api::AlertEventType::Custom(
+                            "lifecycle_strategy_retired".to_string(),
+                        ),
+                        account_id: Some(closed.account_id.as_str().to_string()),
+                        venue: None,
+                        message: msg,
+                        timestamp_ms: now_ms,
+                    });
+                }
             }
         }
         // Persist updated per-account high-water equity to SQLite kernel_meta

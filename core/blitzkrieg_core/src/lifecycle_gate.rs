@@ -480,19 +480,38 @@ pub fn is_mined_strategy(strategy: &str) -> bool {
 /// StoreApi `account_settings` key for persisting 48h graveyard timers and archived records.
 pub const LIFECYCLE_PERSISTENCE_SETTING: &str = "quant.lifecycle_graveyard.v1";
 
-/// Serializable lifecycle degradation timers and immutable archive records.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+fn default_graveyard_enabled() -> bool {
+    true
+}
+
+/// Serializable lifecycle graveyard switch, degradation timers, and blacklist archive records.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LifecyclePersistenceState {
+    #[serde(default = "default_graveyard_enabled")]
+    pub graveyard_enabled: bool,
+    #[serde(default)]
     pub degraded_since_ms: BTreeMap<String, i64>,
+    #[serde(default)]
     pub archived: Vec<ArchivedStrategyRecord>,
 }
 
+impl Default for LifecyclePersistenceState {
+    fn default() -> Self {
+        Self {
+            graveyard_enabled: true,
+            degraded_since_ms: BTreeMap::new(),
+            archived: Vec::new(),
+        }
+    }
+}
+
 /// In-memory lifecycle registry managing probation admission, statistical
-/// promotion/retirement, and immutable archived records.
-#[derive(Debug, Clone, Default)]
+/// promotion/retirement, and user-manageable graveyard blacklist records.
+#[derive(Debug, Clone)]
 pub struct StrategyLifecycleRegistry {
     pub config: LifecycleGateConfig,
+    graveyard_enabled: bool,
     states: BTreeMap<String, LifecycleState>,
     overrides: BTreeMap<String, OperatorGateOverride>,
     archived: Vec<ArchivedStrategyRecord>,
@@ -501,10 +520,17 @@ pub struct StrategyLifecycleRegistry {
     degraded_since_ms: BTreeMap<String, i64>,
 }
 
+impl Default for StrategyLifecycleRegistry {
+    fn default() -> Self {
+        Self::new(LifecycleGateConfig::default())
+    }
+}
+
 impl StrategyLifecycleRegistry {
     pub fn new(config: LifecycleGateConfig) -> Self {
         Self {
             config,
+            graveyard_enabled: true,
             states: BTreeMap::new(),
             overrides: BTreeMap::new(),
             archived: Vec::new(),
@@ -512,25 +538,40 @@ impl StrategyLifecycleRegistry {
         }
     }
 
+    pub fn is_graveyard_enabled(&self) -> bool {
+        self.graveyard_enabled
+    }
+
+    pub fn set_graveyard_enabled(&mut self, enabled: bool) -> bool {
+        self.graveyard_enabled = enabled;
+        self.graveyard_enabled
+    }
+
+    /// Returns true when the graveyard blacklist mechanism is enabled AND
+    /// `strategy` is currently retired/blacklisted.
+    pub fn is_blocked_by_graveyard(&self, strategy: &str) -> bool {
+        self.graveyard_enabled && self.state_of(strategy) == LifecycleState::Retired
+    }
+
     pub fn export_persistence_state(&self) -> LifecyclePersistenceState {
         LifecyclePersistenceState {
+            graveyard_enabled: self.graveyard_enabled,
             degraded_since_ms: self.degraded_since_ms.clone(),
             archived: self.archived.clone(),
         }
     }
 
-    /// Restore persisted degradation timers and archived graveyard records across
-    /// process restarts. Preserves the earliest non-zero degradation timestamp per
-    /// strategy and keeps every archived strategy in `Retired` state.
+    /// Restore persisted graveyard switch, degradation timers, and archived
+    /// blacklist records across process restarts. Preserves the earliest
+    /// non-zero degradation timestamp per strategy and keeps every archived
+    /// strategy in `Retired` state.
     pub fn import_persistence_state(&mut self, state: LifecyclePersistenceState) {
+        self.graveyard_enabled = state.graveyard_enabled;
         for rec in state.archived {
             self.states
                 .insert(rec.strategy.clone(), LifecycleState::Retired);
             self.degraded_since_ms.remove(&rec.strategy);
-            let dup = self
-                .archived
-                .iter()
-                .any(|a| a.strategy == rec.strategy && a.retired_at_ms == rec.retired_at_ms);
+            let dup = self.archived.iter().any(|a| a.strategy == rec.strategy);
             if !dup {
                 self.archived.push(rec);
             }
@@ -548,6 +589,149 @@ impl StrategyLifecycleRegistry {
                 })
                 .or_insert(ts);
         }
+    }
+
+    /// Clear all tracked lifecycle states, operator overrides, 48h degradation
+    /// timers, and archived graveyard records while preserving the operator's
+    /// graveyard enabled/disabled toggle.
+    pub fn reset_all(&mut self) {
+        self.states.clear();
+        self.overrides.clear();
+        self.archived.clear();
+        self.degraded_since_ms.clear();
+    }
+
+    /// Manually add a strategy into the graveyard blacklist. Uses an operator
+    /// reason so canonical built-in strategies manually blacklisted by the user
+    /// remain blacklisted across restarts until explicitly revived.
+    pub fn blacklist_strategy(
+        &mut self,
+        strategy: &str,
+        reason: Option<&str>,
+        now_ms: i64,
+    ) -> ArchivedStrategyRecord {
+        let trimmed = strategy.trim();
+        let prev = self.state_of(trimmed);
+        let reason_text = reason
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+            .unwrap_or_else(|| "operator_manual_blacklist".to_string());
+        let rec = ArchivedStrategyRecord {
+            strategy: trimmed.to_string(),
+            retired_at_ms: now_ms,
+            previous_state: prev,
+            reason: reason_text,
+            ev_report: empty_ev_report(trimmed),
+            rolling_bootstrap_ci: None,
+        };
+        self.states
+            .insert(trimmed.to_string(), LifecycleState::Retired);
+        self.degraded_since_ms.remove(trimmed);
+        self.archived.retain(|a| a.strategy != trimmed);
+        self.archived.push(rec.clone());
+        rec
+    }
+
+    /// Remove a strategy from the graveyard blacklist and clear its degradation
+    /// timer / force-retire override so it can resume normal routing and trading.
+    pub fn revive_strategy(&mut self, strategy: &str) -> bool {
+        let trimmed = strategy.trim();
+        let before_archived = self.archived.len();
+        self.archived.retain(|a| a.strategy != trimmed);
+        let removed_archive = self.archived.len() < before_archived;
+        let was_retired = self.states.get(trimmed).copied() == Some(LifecycleState::Retired);
+        if was_retired {
+            self.states.remove(trimmed);
+        }
+        let removed_timer = self.degraded_since_ms.remove(trimmed).is_some();
+        let removed_force = self
+            .overrides
+            .get(trimmed)
+            .is_some_and(|ov| ov.force_retire);
+        if removed_force {
+            self.overrides.remove(trimmed);
+        }
+        removed_archive || was_retired || removed_timer || removed_force
+    }
+
+    /// Clear all blacklisted/retired strategies and degradation timers while
+    /// keeping the graveyard toggle setting intact.
+    pub fn clear_graveyard(&mut self) -> usize {
+        let mut cleared: std::collections::BTreeSet<String> =
+            self.archived.iter().map(|r| r.strategy.clone()).collect();
+        for (strat, &st) in &self.states {
+            if st == LifecycleState::Retired {
+                cleared.insert(strat.clone());
+            }
+        }
+        let timer_count = self.degraded_since_ms.len();
+        self.archived.clear();
+        self.degraded_since_ms.clear();
+        self.states.retain(|_, st| *st != LifecycleState::Retired);
+        self.overrides.retain(|_, ov| !ov.force_retire);
+        cleared.len().max(timer_count)
+    }
+
+    pub fn degraded_timers(&self) -> &BTreeMap<String, i64> {
+        &self.degraded_since_ms
+    }
+
+    pub fn is_auto_retirement_reason(reason: &str) -> bool {
+        reason.starts_with("drawdown_breach:")
+            || reason.starts_with("rolling_ev_negative_ci:")
+            || reason.starts_with("rolling_ev_floor_breach:")
+            || reason.starts_with("graveyard_48h_sustained_failure:")
+    }
+
+    /// Remove legacy automatic graveyard retirements and degradation timers for
+    /// canonical Smart-Routing built-in strategies loaded from persisted state
+    /// so built-in strategies are never permanently deadlocked across restarts.
+    /// Preserves all `mined_*` / custom graveyard records and any explicit
+    /// operator force-retire archives.
+    pub fn purge_canonical_auto_retirements(&mut self) -> usize {
+        let mut purged_strategies: std::collections::BTreeSet<String> =
+            std::collections::BTreeSet::new();
+        self.archived.retain(|rec| {
+            let drop_it =
+                crate::spot_panic::SpotPanicGuard::is_canonical_managed_strategy(&rec.strategy)
+                    && Self::is_auto_retirement_reason(&rec.reason);
+            if drop_it {
+                purged_strategies.insert(rec.strategy.clone());
+            }
+            !drop_it
+        });
+        for strat in &purged_strategies {
+            let still_archived = self.archived.iter().any(|r| r.strategy == *strat);
+            if !still_archived && self.states.get(strat).copied() == Some(LifecycleState::Retired) {
+                self.states.remove(strat);
+            }
+        }
+        let before_degraded = self.degraded_since_ms.len();
+        self.degraded_since_ms.retain(|strat, _| {
+            !crate::spot_panic::SpotPanicGuard::is_canonical_managed_strategy(strat)
+                || self.overrides.contains_key(strat)
+        });
+        let purged_degraded = before_degraded.saturating_sub(self.degraded_since_ms.len());
+        purged_strategies.len() + purged_degraded
+    }
+
+    /// Returns true if `strategy` has been explicitly admitted or pinned with an
+    /// operator override in this registry.
+    pub fn is_tracked(&self, strategy: &str) -> bool {
+        self.states.contains_key(strategy) || self.overrides.contains_key(strategy)
+    }
+
+    /// Returns true if `strategy` should be automatically evaluated by the
+    /// Probation -> Active -> permanent Graveyard lifecycle gate on trade close:
+    /// - Autonomous `strategy_miner` packages (`mined_*`) and custom strategies
+    ///   outside the canonical Smart-Routing universe are governed.
+    /// - Explicitly admitted or operator-overridden strategies stay governed.
+    /// - Canonical built-in Smart-Routing strategies rely on reversible 24h EV
+    ///   demotion and toxic-fill pauses instead of one-way permanent burial.
+    pub fn should_auto_govern(&self, strategy: &str) -> bool {
+        !crate::spot_panic::SpotPanicGuard::is_canonical_managed_strategy(strategy)
+            || self.is_tracked(strategy)
     }
 
     /// Admits a strategy if unseen; new strategies always enter in `Probation`.
@@ -586,7 +770,15 @@ impl StrategyLifecycleRegistry {
     pub fn active_size_scale(&self, strategy: &str) -> Decimal {
         match self.states.get(strategy).copied() {
             Some(LifecycleState::Active) => Decimal::ONE,
-            Some(LifecycleState::Retired) => Decimal::ZERO,
+            Some(LifecycleState::Retired) => {
+                if self.graveyard_enabled {
+                    Decimal::ZERO
+                } else if is_mined_strategy(strategy) {
+                    self.effective_probation_size_scale(strategy)
+                } else {
+                    Decimal::ONE
+                }
+            }
             Some(LifecycleState::Probation) => self.effective_probation_size_scale(strategy),
             None if is_mined_strategy(strategy) => self.effective_probation_size_scale(strategy),
             None => Decimal::ONE,
@@ -614,9 +806,12 @@ impl StrategyLifecycleRegistry {
     }
 
     /// Sweep all degraded strategies that have remained failing past
-    /// `graveyard_stale_hours` (default 48h) into the immutable Strategy Graveyard,
+    /// `graveyard_stale_hours` (default 48h) into the Strategy Graveyard,
     /// even if the strategy stopped emitting fresh trades.
     pub fn sweep_graveyard(&mut self, now_ms: i64) -> Vec<ArchivedStrategyRecord> {
+        if !self.graveyard_enabled {
+            return Vec::new();
+        }
         let stale_ms = self
             .config
             .graveyard_stale_hours
@@ -648,7 +843,9 @@ impl StrategyLifecycleRegistry {
             };
             self.states.insert(strat.clone(), LifecycleState::Retired);
             self.degraded_since_ms.remove(&strat);
-            self.archived.push(rec.clone());
+            if !self.archived.iter().any(|a| a.strategy == rec.strategy) {
+                self.archived.push(rec.clone());
+            }
             newly_buried.push(rec);
         }
         newly_buried
@@ -663,6 +860,17 @@ impl StrategyLifecycleRegistry {
         let cur = self.admit(strategy);
         let ov = self.overrides.get(strategy);
         let mut dec = evaluate_lifecycle_gate(strategy, cur, trades, &self.config, ov, now_ms);
+        if !self.graveyard_enabled {
+            if dec.next_state == LifecycleState::Retired && cur != LifecycleState::Retired {
+                dec.next_state = cur;
+                dec.transitioned = false;
+                dec.size_scale = self.active_size_scale(strategy);
+                dec.reason = "graveyard_disabled".to_string();
+                dec.archived_record = None;
+            }
+            self.states.insert(strategy.to_string(), dec.next_state);
+            return dec;
+        }
         if dec.next_state == LifecycleState::Retired {
             self.degraded_since_ms.remove(strategy);
         } else if dec.ev_report.verified_trades >= 3
@@ -702,7 +910,9 @@ impl StrategyLifecycleRegistry {
             self.degraded_since_ms.remove(strategy);
         }
         self.states.insert(strategy.to_string(), dec.next_state);
-        if let Some(ref rec) = dec.archived_record {
+        if let Some(ref rec) = dec.archived_record
+            && !self.archived.iter().any(|a| a.strategy == rec.strategy)
+        {
             self.archived.push(rec.clone());
         }
         dec
@@ -1005,5 +1215,174 @@ mod tests {
             "profitable high-variance strategy must not be falsely retired: {}",
             d.reason
         );
+    }
+
+    #[test]
+    fn should_auto_govern_exempts_canonical_builtins_until_tracked_and_reset_clears_all() {
+        let mut reg = StrategyLifecycleRegistry::new(LifecycleGateConfig::default());
+        assert!(!reg.should_auto_govern("reversion_fade_5m_maker"));
+        assert!(!reg.should_auto_govern("obi_pressure_5m_maker"));
+        assert!(!reg.should_auto_govern("pair_passive_5m_maker"));
+        assert!(reg.should_auto_govern("mined_calm_late_lockin"));
+        assert!(reg.should_auto_govern("custom_experimental_strat"));
+
+        reg.admit("reversion_fade_5m_maker");
+        assert!(reg.should_auto_govern("reversion_fade_5m_maker"));
+
+        reg.set_operator_override(
+            "obi_pressure_5m_maker",
+            OperatorGateOverride {
+                force_retire: true,
+                reason: Some("manual_halt".into()),
+                ..Default::default()
+            },
+        );
+        assert!(reg.should_auto_govern("obi_pressure_5m_maker"));
+        reg.evaluate_and_apply("obi_pressure_5m_maker", &[], 1_700_000_000_000);
+        assert_eq!(
+            reg.state_of("obi_pressure_5m_maker"),
+            LifecycleState::Retired
+        );
+        assert_eq!(reg.archived_records().len(), 1);
+
+        reg.reset_all();
+        assert!(!reg.is_tracked("reversion_fade_5m_maker"));
+        assert!(!reg.is_tracked("obi_pressure_5m_maker"));
+        assert!(reg.archived_records().is_empty());
+        assert_eq!(reg.active_size_scale("obi_pressure_5m_maker"), Decimal::ONE);
+    }
+
+    #[test]
+    fn purge_canonical_auto_retirements_revives_builtins_and_dedups_archives() {
+        let mut reg = StrategyLifecycleRegistry::new(LifecycleGateConfig::default());
+        let mk_archive = |strategy: &str, ts: i64, reason: &str| ArchivedStrategyRecord {
+            strategy: strategy.to_string(),
+            retired_at_ms: ts,
+            previous_state: LifecycleState::Probation,
+            reason: reason.to_string(),
+            ev_report: empty_ev_report(strategy),
+            rolling_bootstrap_ci: None,
+        };
+        let mut degraded = BTreeMap::new();
+        degraded.insert("pair_passive_5m_maker".to_string(), 1_700_000_000_000);
+        degraded.insert("mined_stale_candidate".to_string(), 1_700_000_000_000);
+        degraded.insert("custom_zombie".to_string(), 1_700_000_000_000);
+        let state = LifecyclePersistenceState {
+            graveyard_enabled: true,
+            degraded_since_ms: degraded,
+            archived: vec![
+                mk_archive(
+                    "reversion_fade_5m_maker",
+                    1_700_000_001_000,
+                    "rolling_ev_floor_breach: rolling_n=33 mean=$-0.30 < 0 and lower_95=$-5.76 < floor=$-0.50",
+                ),
+                mk_archive(
+                    "reversion_fade_5m_maker",
+                    1_700_000_099_000,
+                    "rolling_ev_floor_breach: duplicate restart row",
+                ),
+                mk_archive(
+                    "obi_pressure_5m_maker",
+                    1_700_000_002_000,
+                    "drawdown_breach: max_dd=$114.12 > limit=$100",
+                ),
+                mk_archive(
+                    "mined_bad_candidate",
+                    1_700_000_003_000,
+                    "rolling_ev_negative_ci: rolling_n=40 upper_95=$-0.40 < 0",
+                ),
+                mk_archive(
+                    "late_drift_5m_maker",
+                    1_700_000_004_000,
+                    "operator_force_retire",
+                ),
+            ],
+        };
+        reg.import_persistence_state(state);
+        // Duplicate rows for the same strategy are deduplicated on import.
+        assert_eq!(reg.archived_records().len(), 4);
+
+        let purged = reg.purge_canonical_auto_retirements();
+        assert_eq!(purged, 3);
+        assert_ne!(
+            reg.state_of("reversion_fade_5m_maker"),
+            LifecycleState::Retired
+        );
+        assert_eq!(
+            reg.active_size_scale("reversion_fade_5m_maker"),
+            Decimal::ONE
+        );
+        assert_ne!(
+            reg.state_of("obi_pressure_5m_maker"),
+            LifecycleState::Retired
+        );
+        assert_eq!(reg.degraded_since("pair_passive_5m_maker"), None);
+        assert_eq!(reg.state_of("mined_bad_candidate"), LifecycleState::Retired);
+        assert_eq!(reg.state_of("late_drift_5m_maker"), LifecycleState::Retired);
+        assert_eq!(
+            reg.degraded_since("mined_stale_candidate"),
+            Some(1_700_000_000_000)
+        );
+        assert_eq!(reg.degraded_since("custom_zombie"), Some(1_700_000_000_000));
+        assert_eq!(reg.archived_records().len(), 2);
+    }
+
+    #[test]
+    fn graveyard_toggle_manual_blacklist_revive_and_clear_roundtrip() {
+        let mut reg = StrategyLifecycleRegistry::new(LifecycleGateConfig::default());
+        assert!(reg.is_graveyard_enabled());
+
+        // Manually blacklisting a canonical strategy blocks it and survives auto-purge.
+        let rec = reg.blacklist_strategy(
+            "reversion_fade_5m_maker",
+            Some("operator_pause"),
+            1_700_000_000_000,
+        );
+        assert_eq!(rec.reason, "operator_pause");
+        assert!(reg.is_blocked_by_graveyard("reversion_fade_5m_maker"));
+        assert_eq!(
+            reg.active_size_scale("reversion_fade_5m_maker"),
+            Decimal::ZERO
+        );
+        assert_eq!(reg.purge_canonical_auto_retirements(), 0);
+        assert!(reg.is_blocked_by_graveyard("reversion_fade_5m_maker"));
+
+        // Turning off the graveyard pauses blocking and prevents new automatic burials.
+        reg.set_graveyard_enabled(false);
+        assert!(!reg.is_blocked_by_graveyard("reversion_fade_5m_maker"));
+        assert_eq!(
+            reg.active_size_scale("reversion_fade_5m_maker"),
+            Decimal::ONE
+        );
+        let losses: Vec<_> = (0..40)
+            .map(|i| make_trade("mined_disabled_loser", i, dec!(-1.50), false))
+            .collect();
+        let d = reg.evaluate_and_apply("mined_disabled_loser", &losses, 1_700_020_000_000);
+        assert_ne!(d.next_state, LifecycleState::Retired);
+        assert_eq!(d.reason, "graveyard_disabled");
+        assert!(reg.sweep_graveyard(1_700_999_000_000).is_empty());
+
+        // Persistence round-trip preserves graveyard_enabled=false and blacklist entries.
+        let persisted = reg.export_persistence_state();
+        assert!(!persisted.graveyard_enabled);
+        let mut restored = StrategyLifecycleRegistry::new(LifecycleGateConfig::default());
+        restored.import_persistence_state(persisted);
+        assert!(!restored.is_graveyard_enabled());
+        assert!(!restored.is_blocked_by_graveyard("reversion_fade_5m_maker"));
+
+        // Re-enabling graveyard restores enforcement; reviving unblocks individual strategy.
+        restored.set_graveyard_enabled(true);
+        assert!(restored.is_blocked_by_graveyard("reversion_fade_5m_maker"));
+        assert!(restored.revive_strategy("reversion_fade_5m_maker"));
+        assert!(!restored.is_blocked_by_graveyard("reversion_fade_5m_maker"));
+        assert!(restored.archived_records().is_empty());
+
+        // Clear removes all blacklisted entries while keeping enabled preference.
+        restored.blacklist_strategy("obi_pressure_5m_maker", None, 1_700_000_010_000);
+        restored.blacklist_strategy("mined_a", None, 1_700_000_020_000);
+        assert_eq!(restored.clear_graveyard(), 2);
+        assert!(restored.is_graveyard_enabled());
+        assert!(restored.archived_records().is_empty());
+        assert!(!restored.is_blocked_by_graveyard("obi_pressure_5m_maker"));
     }
 }

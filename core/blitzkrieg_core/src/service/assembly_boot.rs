@@ -952,6 +952,9 @@ impl Core {
                 }
             }
             for (strategy, hist) in &boot_recent_verified_trades {
+                if crate::spot_panic::SpotPanicGuard::is_canonical_managed_strategy(strategy) {
+                    continue;
+                }
                 let slice: Vec<crate::trade::TradeRecord> = hist.iter().cloned().collect();
                 let _ =
                     boot_lifecycle_registry.evaluate_and_apply(strategy, &slice, boot_hydrate_ms);

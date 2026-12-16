@@ -418,6 +418,12 @@ impl WebServer {
             ("POST", "/api/strategy-auto-route/set") => {
                 self.proxy_backtest_body("strategy.auto_route.set", &req.body)
             }
+            ("GET", "/api/strategy-graveyard") => {
+                self.proxy_read("strategy.graveyard.status", serde_json::json!({}))
+            }
+            ("POST", "/api/strategy-graveyard/set") => {
+                self.proxy_backtest_body("strategy.graveyard.set", &req.body)
+            }
             ("GET", "/api/round-duration") => {
                 // 轮次时间周期设置卡的读路径：the body IS the
                 // `round_duration.get` params object (`{}`), forwarded

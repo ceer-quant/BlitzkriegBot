@@ -542,3 +542,168 @@ fn reset_trading_revokes_persisted_strategies_across_restart() {
         "restart after reset_trading must keep the account disarmed: {boot_armed:?}"
     );
 }
+
+#[test]
+fn reset_trading_clears_lifecycle_graveyard_toxic_pauses_and_peak_equity() {
+    let dir = reset_audit_dir("reset-clears-lifecycle");
+    let db_path = dir.join("store.sqlite");
+    let audit_path = dir.join("manual-ops.jsonl");
+    let log = |name: &str| Some(dir.join(name).to_string_lossy().into_owned());
+
+    let cfg = CoreConfig {
+        manual_ops_audit_path: Some(audit_path.to_string_lossy().into_owned()),
+        db_path: Some(db_path.clone()),
+        trade_log_path: log("trades.jsonl"),
+        order_log_path: log("orders.jsonl"),
+        position_log_path: log("positions.jsonl"),
+        dry_seed_balance: dec!(1000),
+        ..CoreConfig::default()
+    };
+    let mut c = Core::new(cfg.clone());
+    c.open_account_risk_db(&db_path).expect("open risk db");
+
+    // Seed retired graveyard entry, toxic pause, and inflated peak equity.
+    c.lifecycle_registry.set_operator_override(
+        "mined_bleeder",
+        crate::lifecycle_gate::OperatorGateOverride {
+            force_retire: true,
+            reason: Some("test_retire".into()),
+            ..Default::default()
+        },
+    );
+    c.lifecycle_registry
+        .evaluate_and_apply("mined_bleeder", &[], 1_700_000_000_000);
+    c.persist_lifecycle_state();
+    assert_eq!(
+        c.lifecycle_registry.state_of("mined_bleeder"),
+        crate::lifecycle_gate::LifecycleState::Retired
+    );
+    c.toxic_paused_until_ms
+        .insert("reversion_fade_5m_maker".to_string(), 1_700_999_000_000);
+    c.account_peak_equity
+        .insert("default".to_string(), dec!(5000));
+
+    c.reset_trading(&reset_params("RESET"), "uid:t", 1_700_000_010_000)
+        .expect("reset succeeds");
+
+    assert!(c.lifecycle_registry.archived_records().is_empty());
+    assert_ne!(
+        c.lifecycle_registry.state_of("mined_bleeder"),
+        crate::lifecycle_gate::LifecycleState::Retired
+    );
+    assert!(c.toxic_paused_until_ms.is_empty());
+    assert_eq!(c.account_peak_equity.get("default"), Some(&dec!(1000)));
+
+    // Reopen on a fresh Core to confirm cleared graveyard persisted to SQLite.
+    let mut c2 = Core::new(cfg);
+    c2.open_account_risk_db(&db_path).expect("reopen risk db");
+    assert!(c2.lifecycle_registry.archived_records().is_empty());
+    assert_ne!(
+        c2.lifecycle_registry.state_of("mined_bleeder"),
+        crate::lifecycle_gate::LifecycleState::Retired
+    );
+    assert_eq!(c2.account_peak_equity.get("default"), Some(&dec!(1000)));
+}
+
+#[test]
+fn boot_db_overlay_heals_legacy_builtin_graveyard_retirements() {
+    let dir = reset_audit_dir("boot-heal-graveyard");
+    let db_path = dir.join("store.sqlite");
+    let db = crate::risk::account_store::AccountRiskDb::open(&db_path).expect("open risk db");
+
+    let mut reg = crate::lifecycle_gate::StrategyLifecycleRegistry::default();
+    let bad_trades: Vec<crate::trade::TradeRecord> = (0..40)
+        .map(|i| crate::trade::TradeRecord {
+            id: format!("t-{i}"),
+            strategy: "reversion_fade_5m_maker".to_string(),
+            asset: "BTC".to_string(),
+            direction: "UP".to_string(),
+            token_id: format!("tok-{i}"),
+            condition_id: format!("cond-{i}"),
+            account_id: crate::model::default_account_id(),
+            entry_price: dec!(0.50),
+            exit_price: dec!(0.35),
+            shares: dec!(10),
+            cost_usd: dec!(5),
+            gross_pnl_usd: dec!(-1.50),
+            entry_fee_pct: Decimal::ZERO,
+            exit_fee_pct: Decimal::ZERO,
+            fees_usd: Decimal::ZERO,
+            net_pnl_usd: dec!(-1.50),
+            net_pnl_pct: dec!(-30),
+            hold_time_sec: 30,
+            entry_time: 1_700_000_000_000 + i * 300_000,
+            exit_time: 1_700_000_030_000 + i * 300_000,
+            exit_reason: "stop_loss".to_string(),
+            was_maker_entry: true,
+            was_maker_exit: true,
+            market_price_at_entry: dec!(0.50),
+            market_price_at_exit: dec!(0.35),
+            high_pnl_pct: Decimal::ZERO,
+            low_pnl_pct: dec!(-30),
+            venue: "polymarket".to_string(),
+            source: "live".to_string(),
+            original_fallback_price: None,
+            price_source: "gamma".to_string(),
+        })
+        .collect();
+    let mined_trades: Vec<crate::trade::TradeRecord> = bad_trades
+        .iter()
+        .cloned()
+        .map(|mut t| {
+            t.strategy = "mined_bad_v1".to_string();
+            t
+        })
+        .collect();
+    reg.evaluate_and_apply("reversion_fade_5m_maker", &bad_trades, 1_700_050_000_000);
+    reg.evaluate_and_apply("mined_bad_v1", &mined_trades, 1_700_050_000_000);
+    let mut legacy_state = reg.export_persistence_state();
+    // Simulate historical duplicate archive rows from repeated restarts.
+    let mut dup = legacy_state.archived[0].clone();
+    dup.retired_at_ms += 60_000;
+    legacy_state.archived.push(dup);
+    let raw = serde_json::to_string(&legacy_state).expect("serialize legacy state");
+    db.save_setting(
+        "default",
+        crate::lifecycle_gate::LIFECYCLE_PERSISTENCE_SETTING,
+        Some(&raw),
+    )
+    .expect("seed legacy graveyard");
+
+    let mut core = Core::new(CoreConfig {
+        db_path: Some(db_path.clone()),
+        ..CoreConfig::default()
+    });
+    core.open_account_risk_db(&db_path).expect("open risk db");
+
+    // Canonical built-in is healed; mined strategy remains buried; duplicates cleaned.
+    assert_ne!(
+        core.lifecycle_registry.state_of("reversion_fade_5m_maker"),
+        crate::lifecycle_gate::LifecycleState::Retired
+    );
+    assert_eq!(
+        core.lifecycle_registry
+            .active_size_scale("reversion_fade_5m_maker"),
+        Decimal::ONE
+    );
+    assert_eq!(
+        core.lifecycle_registry.state_of("mined_bad_v1"),
+        crate::lifecycle_gate::LifecycleState::Retired
+    );
+    assert_eq!(core.lifecycle_registry.archived_records().len(), 1);
+    assert_eq!(
+        core.lifecycle_registry.archived_records()[0].strategy,
+        "mined_bad_v1"
+    );
+
+    // Persisted SQLite setting is cleaned on disk as well.
+    let saved = db.load_settings().expect("load settings");
+    let persisted_raw = saved
+        .get("default")
+        .and_then(|m| m.get(crate::lifecycle_gate::LIFECYCLE_PERSISTENCE_SETTING))
+        .expect("persisted graveyard row");
+    let persisted: crate::lifecycle_gate::LifecyclePersistenceState =
+        serde_json::from_str(persisted_raw).expect("parse cleaned state");
+    assert_eq!(persisted.archived.len(), 1);
+    assert_eq!(persisted.archived[0].strategy, "mined_bad_v1");
+}
