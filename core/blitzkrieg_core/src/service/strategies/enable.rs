@@ -718,16 +718,6 @@ impl Core {
         now_ms: i64,
     ) -> AutoRouteSyncReport {
         let regime = self.spot_panic_guard.regime_wire_name().to_string();
-        if self.replay_sched() && !self.spot_panic_guard.auto_route_enabled() {
-            return AutoRouteSyncReport {
-                regime,
-                applied: false,
-                target_strategies: Vec::new(),
-                enabled: Vec::new(),
-                disabled: Vec::new(),
-                kept_exits_only: Vec::new(),
-            };
-        }
         if self.account_risk_db.is_none() && !self.spot_panic_guard.auto_route_enabled() {
             return AutoRouteSyncReport {
                 regime,

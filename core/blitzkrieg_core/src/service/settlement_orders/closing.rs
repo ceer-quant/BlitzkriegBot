@@ -519,9 +519,6 @@ impl Core {
         closed: &crate::position::ClosedPosition,
         now_ms: i64,
     ) {
-        if self.replay_sched() {
-            return;
-        }
         if let Some(outcome) =
             self.shadow_evolution
                 .record_live_trade(&closed.strategy, closed.net_pnl_usd, now_ms)

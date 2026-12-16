@@ -163,8 +163,9 @@ pub(super) const BOOK_TRUST_SEC: i64 = QUOTE_TRUST_SEC * 2;
 pub const HOLDS_STOP_PCT: Decimal = dec!(60);
 
 /// Default unrealized profit (%) that arms hold-to-settlement profit-lock
-/// protection (`30%`).
-pub const DEFAULT_HOLDER_BREAKEVEN_TRIGGER_PCT: Decimal = dec!(30);
+/// protection (`0` = disabled by default so convexity winners are not cut
+/// short by a mid-round wick; operators can opt in hot via `risk.setExit`).
+pub const DEFAULT_HOLDER_BREAKEVEN_TRIGGER_PCT: Decimal = Decimal::ZERO;
 
 /// Profit-lock floor (%) above entry once `holder_breakeven_trigger_pct` is
 /// armed (`+5%`), covering exit fee and spread so locked winners close positive.

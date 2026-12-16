@@ -678,11 +678,10 @@ fn live_expiry_sweep_keeps_reservations_until_venue_cancel_ack() {
     assert_eq!(c.ledger().reserved(), Decimal::ZERO);
 }
 
-/// #457: the sweep never runs under the replay scheduler — the replayed
-/// order set is a tradesSha256 input and replayed archives carry no
-/// live-clock ghosts.
+/// #457 parity: replay and live run the exact same expiry sweep so backtest
+/// and live/dry order lifecycles never diverge.
 #[test]
-fn the_expiry_sweep_is_a_no_op_under_replay_scheduling() {
+fn the_expiry_sweep_matches_live_under_replay_scheduling() {
     let mut c = Core::new(CoreConfig {
         round_duration_sec: 900,
         replay_scheduling: true,
@@ -692,7 +691,64 @@ fn the_expiry_sweep_is_a_no_op_under_replay_scheduling() {
     c.tick(10_000_000).unwrap();
     assert_eq!(
         c.ome().get(&id).unwrap().status,
-        OrderStatus::Live,
-        "replay owns every transition through its own flows (#457)"
+        OrderStatus::ForceClosed,
+        "replay and live must run the exact same expiry sweep (#457 parity)"
+    );
+    assert_eq!(c.accounts.active_ledger().reserved(), Decimal::ZERO);
+}
+
+/// Replay/Dry/Live parity: `replay_scheduling` and `backtest_fast` must run
+/// the exact same exit ladder as live/dry (zero `all_hold` / `replay_sched()`
+/// trading-behavior divergence).
+#[test]
+fn replay_and_live_run_identical_exit_ladder() {
+    let run = |replay_scheduling: bool, backtest_fast: bool| -> usize {
+        let mut c = Core::new(CoreConfig {
+            round_duration_sec: 900,
+            replay_scheduling,
+            backtest_fast,
+            auto_exits_enabled: true,
+            ..Default::default()
+        });
+        c.set_balance(dec!(1000));
+        let now_ms = 1_775_000_000_000i64;
+        feed_market(&mut c, "tok", "tok_dn", now_ms);
+        c.engine_on_data(
+            crate::engine::DataEvent::Book {
+                token_id: "tok".into(),
+                bids: vec![(dec!(0.49), dec!(50))],
+                asks: vec![(dec!(0.50), dec!(50))],
+                now_ms,
+            },
+            now_ms,
+        );
+        let mut req = order(FillPolicy::Taker, dec!(0.50), dec!(10), "entry-parity-1");
+        req.round_slot = now_ms / 1000 / 900;
+        c.place(req, 0, now_ms).expect("entry fills");
+        assert_eq!(c.positions().open_positions().len(), 1);
+        // Crash bid to 0.10 after grace period and confirm across 2 ticks
+        // (clearing the wick guard) -> both live and replay must exit.
+        for dt in [10_000i64, 11_000, 12_000] {
+            let t_crash = now_ms + dt;
+            c.engine_on_data(
+                crate::engine::DataEvent::Book {
+                    token_id: "tok".into(),
+                    bids: vec![(dec!(0.10), dec!(50))],
+                    asks: vec![(dec!(0.11), dec!(50))],
+                    now_ms: t_crash,
+                },
+                t_crash,
+            );
+            c.tick(t_crash).unwrap();
+        }
+        c.positions().open_positions().len()
+    };
+
+    let live_open = run(false, false);
+    let replay_open = run(true, true);
+    assert_eq!(live_open, 0, "live/dry must stop out crashed position");
+    assert_eq!(
+        replay_open, live_open,
+        "replay_scheduling + backtest_fast must produce identical exit outcome to live/dry"
     );
 }

@@ -483,14 +483,13 @@ impl Core {
                         return Err(CoreError::new(CoreErrorCode::RiskRejected, msg));
                     }
                 }
-                None if !self.replay_sched() => {
+                None => {
                     let msg = format!(
                         "entry slippage guard rejected {} ({:?}): missing or empty opposite book",
                         req.token_id, req.side
                     );
                     return Err(CoreError::new(CoreErrorCode::RiskRejected, msg));
                 }
-                None => {}
             }
         }
         // An intent the venue just refused waits out its backoff locally —
@@ -698,8 +697,7 @@ impl Core {
             // `passive_market_maker`) on live cores and engine-driven dry cores
             // until Slow-MM live entries are explicitly unlocked. Exits/closes
             // and historical replay backtests are never blocked here.
-            if !self.replay_sched()
-                && !crate::risk::is_close_intent(&req.internal_key)
+            if !crate::risk::is_close_intent(&req.internal_key)
                 && (self.config.mode == Mode::Live || self.engine.is_some())
             {
                 self.check_market_making_live_gate(&req)?;
@@ -813,8 +811,7 @@ impl Core {
             // negative-EV speculative strangle quoting (`ask_up + ask_dn > 0.995`
             // or skewed `leg_price > 0.50`), while NEVER blocking gap-fill
             // completions (`is_naked_leg_requote`), taker rescues, merges, or exits.
-            let live_or_auto_route =
-                !self.replay_sched() || self.spot_panic_guard.auto_route_enabled();
+            let live_or_auto_route = true;
             if live_or_auto_route
                 && is_hedge_req
                 && !is_hedge_taker_rescue
@@ -1527,14 +1524,13 @@ impl Core {
                         // (`FillPolicy::Taker`) and size changes always replace
                         // immediately.
                         const GAP_FILL_REPRICE_DEBOUNCE_MS: i64 = 2_000;
-                        let is_passive_price_jitter = !self.replay_sched()
-                            && resting.is_some_and(|o| {
-                                o.mode == FillPolicy::Maker
-                                    && req.mode == FillPolicy::Maker
-                                    && (o.size - o.filled_size) == req.size
-                                    && now_ms.saturating_sub(o.submitted_at_ms)
-                                        < GAP_FILL_REPRICE_DEBOUNCE_MS
-                            });
+                        let is_passive_price_jitter = resting.is_some_and(|o| {
+                            o.mode == FillPolicy::Maker
+                                && req.mode == FillPolicy::Maker
+                                && (o.size - o.filled_size) == req.size
+                                && now_ms.saturating_sub(o.submitted_at_ms)
+                                    < GAP_FILL_REPRICE_DEBOUNCE_MS
+                        });
                         if is_passive_price_jitter {
                             let (id, status) = resting
                                 .map(|o| (o.order_id.clone(), o.status))
@@ -1620,15 +1616,14 @@ impl Core {
         let report_at = execute_at.saturating_add(self.config.fill_model.taker_rtt_ms.max(0));
 
         let req_account_str = req.account_id.as_str().to_string();
-        let arrival_ask =
-            if !self.replay_sched() && buy && !crate::risk::is_close_intent(&req.internal_key) {
-                self.books
-                    .get(&req.token_id)
-                    .and_then(|b| b.best_ask())
-                    .filter(|p| *p > Decimal::ZERO)
-            } else {
-                None
-            };
+        let arrival_ask = if buy && !crate::risk::is_close_intent(&req.internal_key) {
+            self.books
+                .get(&req.token_id)
+                .and_then(|b| b.best_ask())
+                .filter(|p| *p > Decimal::ZERO)
+        } else {
+            None
+        };
 
         if let Err(e) = self.ome.submit(SubmitParams {
             decision_at_ms: now_ms,
