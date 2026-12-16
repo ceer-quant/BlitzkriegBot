@@ -7,13 +7,7 @@ use rust_decimal::Decimal;
 use super::Core;
 
 impl Core {
-    // Replay sched is excluded wholesale: the sweep mutates the order set (a
-    // tradesSha256 input) and replayed archives have no ghost-relevant clock —
-    // the historical per-order flows own every transition there.
     pub(crate) fn run_expiry_sweep(&mut self, now_ms: i64) {
-        if self.replay_sched() {
-            return;
-        }
         let dur_ms = self.config.default_round_duration_sec * 1000;
         if dur_ms <= 0 {
             return;
@@ -94,12 +88,7 @@ impl Core {
     /// position on another token) are exempt so pair strategies keep their
     /// full-round resting semantics.
     ///
-    /// Replay scheduling is excluded so historical backtest baselines remain
-    /// byte-identical.
     pub(crate) fn run_stale_maker_entry_sweep(&mut self, now_ms: i64) {
-        if self.replay_sched() && !self.spot_panic_guard.auto_route_enabled() {
-            return;
-        }
         let ttl_ms = self.config.maker_entry_stale_ttl_ms;
         let max_drift = self.config.maker_entry_max_drift;
         if ttl_ms <= 0 && max_drift <= Decimal::ZERO {
@@ -230,9 +219,6 @@ impl Core {
     /// SELLs with opposite directional polarity) for that asset before slower
     /// binary orderbooks get run over by toxic flow.
     pub(crate) fn cancel_adverse_spot_makers(&mut self, asset: &str, now_ms: i64) {
-        if self.replay_sched() && !self.spot_panic_guard.auto_route_enabled() {
-            return;
-        }
         let base_bps = self.fair_value_engine.quote_fade_bps();
         if !base_bps.is_finite() || base_bps <= 0.0 {
             return;
@@ -331,7 +317,7 @@ impl Core {
     /// Enqueue a filled opening Maker BUY for 5s post-fill adverse-selection monitoring,
     /// and record realized Taker BUY implementation shortfall (`fill_price - arrival_ask`).
     pub(crate) fn note_buy_fill_for_toxicity(&mut self, d: &crate::ome::FillDelta, now_ms: i64) {
-        if self.replay_sched() || d.side != Side::Buy || d.delta <= Decimal::ZERO {
+        if d.side != Side::Buy || d.delta <= Decimal::ZERO {
             return;
         }
         let Some((is_close, still_live, is_maker_fill, strategy, token_id, account_id)) =
@@ -525,9 +511,6 @@ impl Core {
     /// walk) and any guard/placement refusal are the INFEASIBLE arm: the
     /// existing alert+flatten fallback below fires unchanged.
     pub(crate) fn run_pair_orphan_sweep(&mut self, now_ms: i64) {
-        if self.replay_sched() {
-            return;
-        }
         /// Same-tick serial landing window for a pair's two legs (see the
         /// scope discipline above). Not a tunable.
         const PAIR_LAND_GRACE_MS: i64 = 5_000;

@@ -305,11 +305,7 @@ impl Core {
         // exit pass to the tick, and the merged pass's output must stay
         // byte-identical.
         let drained_exits = engine.drain_strategy_exits();
-        let pending_breaks = if replay_sched {
-            Vec::new()
-        } else {
-            engine.drain_pending_breaks()
-        };
+        let pending_breaks = engine.drain_pending_breaks();
         engine.tally_blocked();
         // E2-b: an honoured gate exemption is always logged (and counted), so an
         // opt-out is auditable rather than a silent hole in the entry gates.
@@ -340,28 +336,21 @@ impl Core {
             .collect();
         // Cancel toxic-flow / regime-break resting BUY quotes emitted during
         // strategy evaluation on the SAME tick — ahead of exits and new entries.
-        if !replay_sched {
-            for (token, _price) in pending_breaks {
-                let ids: Vec<String> = self
-                    .ome
-                    .live_for(&token, Side::Buy)
-                    .into_iter()
-                    .map(|o| o.order_id.clone())
-                    .collect();
-                for id in ids {
-                    let _ = self.cancel(&id, now_ms);
-                }
+        for (token, _price) in pending_breaks {
+            let ids: Vec<String> = self
+                .ome
+                .live_for(&token, Side::Buy)
+                .into_iter()
+                .map(|o| o.order_id.clone())
+                .collect();
+            for id in ids {
+                let _ = self.cancel(&id, now_ms);
             }
         }
-        // issue #963 (see the drain above): the live kernel submits this
-        // cycle's strategy close intents HERE — ahead of every entry this
-        // loop is about to place. The engine borrow ended above, so the exit
-        // submission can take the core lock; ordering is the whole point.
-        if replay_sched {
-            self.strategy_exits.extend(drained_exits);
-        } else {
-            self.submit_strategy_exits_now(drained_exits, now_ms);
-        }
+        // issue #963 (see the drain above): submit this cycle's strategy close
+        // intents HERE — ahead of every entry this loop is about to place —
+        // identically across replay, dry, and live.
+        self.submit_strategy_exits_now(drained_exits, now_ms);
         if self.in_startup_warmup(now_ms) {
             tokens.clear();
         }
@@ -422,7 +411,7 @@ impl Core {
         // candidates by descending fee-adjusted Asian Fair Value edge using a
         // strict-weak-ordering total key so scarce correlation slots go to the
         // highest-EV setup without violating sort transitivity.
-        if !replay_sched && tokens.len() > 1 {
+        if tokens.len() > 1 {
             let tl_sort = self
                 .engine
                 .as_ref()
@@ -833,17 +822,10 @@ impl Core {
             }
             // Tiered early-entry, payoff-asymmetry, regime, total-equity drawdown,
             // lifecycle probation, and Fractional Kelly edge sizing.
-            if (!replay_sched || self.spot_panic_guard.auto_route_enabled())
-                && req.side == crate::model::Side::Buy
+            if req.side == crate::model::Side::Buy
                 && !crate::risk::is_close_intent(&req.internal_key)
                 && !req_is_hedge
-                && !self.apply_tiered_quant_sizing(
-                    &mut req,
-                    &name,
-                    time_left_sec,
-                    !replay_sched || self.spot_panic_guard.auto_route_enabled(),
-                    now_ms,
-                )
+                && !self.apply_tiered_quant_sizing(&mut req, &name, time_left_sec, true, now_ms)
             {
                 self.stats.note_place_rejected(req.account_id.as_str());
                 continue;
@@ -880,10 +862,7 @@ impl Core {
             // Market-Making Phase 0 shadow-only fail-closed gate: block opening
             // BUY entries for MarketMaking strategies while Slow-MM is in
             // learning/shadow mode (`!self.slow_mm.live_entries_allowed()`).
-            if !replay_sched
-                && !is_hedge_taker_rescue
-                && let Err(e) = self.check_market_making_live_gate(&req)
-            {
+            if !is_hedge_taker_rescue && let Err(e) = self.check_market_making_live_gate(&req) {
                 let reject_key = format!("{name}|market_making_shadow_only|{}", req.account_id);
                 if self.entry_reject_logged.insert(reject_key) {
                     tracing::warn!(target: "strategy",
@@ -1480,15 +1459,14 @@ impl Core {
             {
                 self.apply_smart_route_execution_upgrade(&mut req, policy_time_left_sec);
             }
-            if (live || self.spot_panic_guard.auto_route_enabled())
-                && req.side == crate::model::Side::Buy
+            if req.side == crate::model::Side::Buy
                 && !crate::risk::is_close_intent(&req.internal_key)
                 && !req_is_hedge
                 && !self.apply_tiered_quant_sizing(
                     &mut req,
                     &name,
                     policy_time_left_sec,
-                    live || self.spot_panic_guard.auto_route_enabled(),
+                    true,
                     now_ms,
                 )
             {
@@ -1519,10 +1497,7 @@ impl Core {
                     }
                 }
             }
-            if live
-                && !is_hedge_taker_rescue
-                && let Err(e) = self.check_market_making_live_gate(&req)
-            {
+            if !is_hedge_taker_rescue && let Err(e) = self.check_market_making_live_gate(&req) {
                 let reject_key = format!("{name}|market_making_shadow_only|{}", req.account_id);
                 if self.entry_reject_logged.insert(reject_key) {
                     tracing::warn!(target: "strategy",

@@ -115,23 +115,20 @@ impl Core {
                 if is_raw {
                     self.fair_value_engine
                         .on_raw_spot(base_asset, *price, now_ms);
-                    if !self.replay_sched() || self.spot_panic_guard.auto_route_enabled() {
-                        self.spot_panic_guard.on_spot(base_asset, *price, now_ms);
-                        self.hedge_regime_guard.on_spot(base_asset, *price, now_ms);
-                        self.hedge_regime_guard.on_macro_stress(
-                            self.spot_panic_guard.level(),
-                            self.spot_panic_guard.last_reason(),
-                            now_ms,
-                        );
-                        self.cancel_adverse_spot_makers(base_asset, now_ms);
-                    }
+                    self.spot_panic_guard.on_spot(base_asset, *price, now_ms);
+                    self.hedge_regime_guard.on_spot(base_asset, *price, now_ms);
+                    self.hedge_regime_guard.on_macro_stress(
+                        self.spot_panic_guard.level(),
+                        self.spot_panic_guard.last_reason(),
+                        now_ms,
+                    );
+                    self.cancel_adverse_spot_makers(base_asset, now_ms);
                 } else {
                     self.fair_value_engine
                         .on_twap_spot(base_asset, *price, now_ms);
                     if !self
                         .fair_value_engine
                         .has_fresh_raw_spot(base_asset, now_ms)
-                        && (!self.replay_sched() || self.spot_panic_guard.auto_route_enabled())
                     {
                         self.spot_panic_guard.on_spot(base_asset, *price, now_ms);
                         self.hedge_regime_guard.on_spot(base_asset, *price, now_ms);
@@ -221,14 +218,12 @@ impl Core {
             }
             crate::engine::DataEvent::RoundMarkets { markets, .. } => {
                 self.note_family_feed_markets(markets, now_ms);
-                if !self.replay_sched() || self.spot_panic_guard.auto_route_enabled() {
-                    for m in markets {
-                        if m.expires_at_ms > 0 {
-                            self.spot_panic_guard
-                                .register_token_expiry(&m.up_token_id, m.expires_at_ms);
-                            self.spot_panic_guard
-                                .register_token_expiry(&m.down_token_id, m.expires_at_ms);
-                        }
+                for m in markets {
+                    if m.expires_at_ms > 0 {
+                        self.spot_panic_guard
+                            .register_token_expiry(&m.up_token_id, m.expires_at_ms);
+                        self.spot_panic_guard
+                            .register_token_expiry(&m.down_token_id, m.expires_at_ms);
                     }
                 }
                 // #498: a same-slot second feed is a STAGGERED-LISTING top-up
@@ -409,18 +404,14 @@ impl Core {
                 asks,
                 now_ms: event_ms,
             } => {
-                if !self.replay_sched() || self.spot_panic_guard.auto_route_enabled() {
-                    self.spot_panic_guard
-                        .on_book_bids(token_id, bids, *event_ms);
-                    if let Some((best_bid, best_ask)) = book_top_from_levels(bids, asks) {
-                        let asset = self.books_asset(token_id).unwrap_or_default();
-                        let mid = (best_bid + best_ask) / Decimal::TWO;
-                        self.hedge_regime_guard
-                            .on_book_mid(&asset, token_id, mid, *event_ms);
-                        if !self.replay_sched() {
-                            self.feed_slow_mm_book(&asset, token_id, best_bid, best_ask, *event_ms);
-                        }
-                    }
+                self.spot_panic_guard
+                    .on_book_bids(token_id, bids, *event_ms);
+                if let Some((best_bid, best_ask)) = book_top_from_levels(bids, asks) {
+                    let asset = self.books_asset(token_id).unwrap_or_default();
+                    let mid = (best_bid + best_ask) / Decimal::TWO;
+                    self.hedge_regime_guard
+                        .on_book_mid(&asset, token_id, mid, *event_ms);
+                    self.feed_slow_mm_book(&asset, token_id, best_bid, best_ask, *event_ms);
                 }
                 if let Some(book) = self.books.get_mut(token_id) {
                     book.prev_best_ask_size = book.best_ask_size();
@@ -456,20 +447,14 @@ impl Core {
                 now_ms: event_ms,
             } => {
                 for (token_id, bids, asks) in books {
-                    if !self.replay_sched() || self.spot_panic_guard.auto_route_enabled() {
-                        self.spot_panic_guard
-                            .on_book_bids(token_id, bids, *event_ms);
-                        if let Some((best_bid, best_ask)) = book_top_from_levels(bids, asks) {
-                            let asset = self.books_asset(token_id).unwrap_or_default();
-                            let mid = (best_bid + best_ask) / Decimal::TWO;
-                            self.hedge_regime_guard
-                                .on_book_mid(&asset, token_id, mid, *event_ms);
-                            if !self.replay_sched() {
-                                self.feed_slow_mm_book(
-                                    &asset, token_id, best_bid, best_ask, *event_ms,
-                                );
-                            }
-                        }
+                    self.spot_panic_guard
+                        .on_book_bids(token_id, bids, *event_ms);
+                    if let Some((best_bid, best_ask)) = book_top_from_levels(bids, asks) {
+                        let asset = self.books_asset(token_id).unwrap_or_default();
+                        let mid = (best_bid + best_ask) / Decimal::TWO;
+                        self.hedge_regime_guard
+                            .on_book_mid(&asset, token_id, mid, *event_ms);
+                        self.feed_slow_mm_book(&asset, token_id, best_bid, best_ask, *event_ms);
                     }
                     if let Some(book) = self.books.get_mut(token_id) {
                         book.prev_best_ask_size = book.best_ask_size();
@@ -502,9 +487,7 @@ impl Core {
             } => {
                 let bid = best_bid.filter(|b| *b > Decimal::ZERO);
                 let ask = best_ask.filter(|a| *a > Decimal::ZERO);
-                if (!self.replay_sched() || self.spot_panic_guard.auto_route_enabled())
-                    && let (Some(b), Some(a)) = (bid, ask)
-                {
+                if let (Some(b), Some(a)) = (bid, ask) {
                     let asset = self.books_asset(token_id).unwrap_or_default();
                     self.hedge_regime_guard.on_book_mid(
                         &asset,
@@ -512,9 +495,7 @@ impl Core {
                         (b + a) / Decimal::TWO,
                         *event_ms,
                     );
-                    if !self.replay_sched() {
-                        self.feed_slow_mm_book(&asset, token_id, b, a, *event_ms);
-                    }
+                    self.feed_slow_mm_book(&asset, token_id, b, a, *event_ms);
                 }
                 // Only update when we actually have a side, and preserve cached
                 // L2 depth tiers so TopOfBook ticks never wipe multi-level OBI
@@ -802,15 +783,13 @@ impl Core {
         // 镜像（exit/mark 路径）：与 Batch 事件同语义 —— 每本 received_ms
         // 统一为批次时间戳。
         for (token_id, bids, asks) in &books {
-            if !self.replay_sched() {
-                self.spot_panic_guard.on_book_bids(token_id, bids, ts_ms);
-                if let Some((best_bid, best_ask)) = book_top_from_levels(bids, asks) {
-                    let asset = self.books_asset(token_id).unwrap_or_default();
-                    let mid = (best_bid + best_ask) / Decimal::TWO;
-                    self.hedge_regime_guard
-                        .on_book_mid(&asset, token_id, mid, ts_ms);
-                    self.feed_slow_mm_book(&asset, token_id, best_bid, best_ask, ts_ms);
-                }
+            self.spot_panic_guard.on_book_bids(token_id, bids, ts_ms);
+            if let Some((best_bid, best_ask)) = book_top_from_levels(bids, asks) {
+                let asset = self.books_asset(token_id).unwrap_or_default();
+                let mid = (best_bid + best_ask) / Decimal::TWO;
+                self.hedge_regime_guard
+                    .on_book_mid(&asset, token_id, mid, ts_ms);
+                self.feed_slow_mm_book(&asset, token_id, best_bid, best_ask, ts_ms);
             }
             if let Some(book) = self.books.get_mut(token_id) {
                 book.prev_best_ask_size = book.best_ask_size();

@@ -196,7 +196,7 @@ impl Core {
         // During macro Spot Panic Mode, keep recording crash episodes for
         // offline training but freeze parameter promotion so black-swan noise
         // never corrupts production knobs.
-        if !self.replay_sched() && self.spot_panic_guard.is_panic() {
+        if self.spot_panic_guard.is_panic() {
             return;
         }
         for outcome in self.shadow_evolution.evaluate(now_ms) {

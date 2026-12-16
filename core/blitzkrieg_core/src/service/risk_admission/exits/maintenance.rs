@@ -53,8 +53,8 @@ impl Core {
         // Spot Panic & Liquidity Vacuum Guard: advance cooldown clock, emit
         // state transitions, rebalance EV routing periodically, and one-shot
         // cancel resting opening BUY orders upon entering Panic / Unsure.
-        // Enabled during backtest replay when `auto_route` is explicitly on.
-        if !self.replay_sched() || self.spot_panic_guard.auto_route_enabled() {
+        // Runs identically across replay, dry, and live.
+        {
             self.spot_panic_guard.tick(now_ms);
             let transitions = self.spot_panic_guard.take_transitions();
             let had_transition = !transitions.is_empty();
@@ -134,8 +134,8 @@ impl Core {
                 );
             }
         }
+        self.run_post_fill_toxicity_watch(now_ms);
         if !self.replay_sched() {
-            self.run_post_fill_toxicity_watch(now_ms);
             // Scheduled autonomous strategy graveyard sweep (hourly) and daily
             // UTC rollover Shadow Evolution report persistence & alerting.
             if now_ms > 0 {
@@ -156,7 +156,7 @@ impl Core {
                 }
             }
         }
-        if !self.replay_sched() || self.spot_panic_guard.auto_route_enabled() {
+        {
             // Hedge Market Regime Guard: couple macro SpotPanicGuard stress,
             // monitor unpaired-leg cascade stress, advance cooldown hysteresis,
             // emit regime transitions, and one-shot cancel resting FRESH
@@ -307,7 +307,7 @@ impl Core {
             // Live Market-Making real-time safety pull: immediately cancel all
             // resting MarketMaking opening BUY quotes on TrendShock or Dead-Man's
             // Switch RTT breach (closing SELL exits are never touched).
-            if !self.replay_sched() && self.has_live_market_making_opening_buys() {
+            if self.has_live_market_making_opening_buys() {
                 if self.hedge_regime_guard.state() == crate::service::HedgeMarketRegime::TrendShock
                 {
                     self.pull_live_market_making_quotes("regime_trend_shock", now_ms);
@@ -1057,9 +1057,7 @@ impl Core {
         // open position is dropped, never left to fire on a later position.
         let intents = std::mem::take(&mut self.strategy_exits);
         if self.positions.open_positions().is_empty() {
-            if !self.replay_sched() {
-                self.sync_hedge_exit_makers(now_ms);
-            }
+            self.sync_hedge_exit_makers(now_ms);
             return Ok(());
         }
 
@@ -1185,7 +1183,7 @@ impl Core {
             // linger on the book and get picked off by a later directional dump.
             // If unpaired shares remain on one token, only cancel resting orders
             // on that same token (never cancel a hedge order on the opposite leg).
-            if outcome.pairs_merged > Decimal::ZERO && !self.replay_sched() {
+            if outcome.pairs_merged > Decimal::ZERO {
                 let open_tokens: HashSet<String> = self
                     .positions
                     .open_positions()
@@ -1247,12 +1245,9 @@ impl Core {
         // scan entirely (a holder never places a working sell, so the
         // residual backstop has nothing to answer between events). A mixed
         // book (any non-holder registered) keeps the full historical pass.
-        let all_hold = self.config.backtest_fast
-            && self.config.mode.settles_locally()
-            && self
-                .engine
-                .as_ref()
-                .is_some_and(|e| e.all_strategies_hold_to_settlement());
+        // Replay/dry/live parity: never bypass the holder exit ladder,
+        // EV-overlay, or residual scan for hold-to-settlement strategies.
+        let all_hold = false;
         // Issue #390: the scalar projection (BookView) instead of the full
         // snapshot — the ladder reads best_bid/best_ask/mid_price/depths/
         // timestamp and never the level vectors, so the two owned clones and
@@ -1365,7 +1360,7 @@ impl Core {
                     continue;
                 };
                 if holds_settlement(&pos) {
-                    if self.replay_sched() || pos.strategy.starts_with("pair_") {
+                    if pos.strategy.starts_with("pair_") {
                         continue;
                     }
                     let is_pair_leg = self.positions.open_positions().iter().any(|other| {
@@ -1437,10 +1432,7 @@ impl Core {
         // `FairValueSalvage`), while protecting pair-arb / atomic-batch / hedge
         // positions and preserving offline backtest baselines unless auto_route
         // is explicitly enabled.
-        if self.config.auto_exits_enabled
-            && !all_hold
-            && (!self.replay_sched() || self.spot_panic_guard.auto_route_enabled())
-        {
+        if self.config.auto_exits_enabled {
             let open_snapshot = self.positions.open_positions().to_vec();
             for pos in &open_snapshot {
                 if has_job.contains(&pos.id)
@@ -1529,21 +1521,18 @@ impl Core {
                 ) else {
                     continue;
                 };
-                // Protect hold-to-settlement strategies (e.g. `calm_*` high-prob
-                // favorites) from `OverpricedTakeProfit` taker crumb-cutting
-                // (+$0.27..+$0.49) while still carrying full tail stop-loss risk;
-                // their holder ladder already governs `ceiling_tp_price`.
+                // Protect hold-to-settlement strategies from both
+                // `OverpricedTakeProfit` taker crumb-cutting and mid-round
+                // `FairValueSalvage` taker fire-sales (which insta-killed
+                // low-price convexity entries within 50–100ms of fill).
+                // Their `holder_view()` exit ladder governs `ceiling_tp_price`
+                // and tail stop-loss identically in replay, dry, and live.
                 if holds_settlement(pos)
-                    && sig.kind == crate::fair_value::EvExitKind::OverpricedTakeProfit
-                {
-                    continue;
-                }
-                // Protect hold-to-settlement strategies from uncalibrated
-                // mid-round FairValueSalvage taker fire-sales until online FV
-                // calibration has observed at least 20 verified settlements.
-                if holds_settlement(pos)
-                    && sig.kind == crate::fair_value::EvExitKind::FairValueSalvage
-                    && self.fair_value_engine.calibration_snapshot().total_samples < 20
+                    && matches!(
+                        sig.kind,
+                        crate::fair_value::EvExitKind::OverpricedTakeProfit
+                            | crate::fair_value::EvExitKind::FairValueSalvage
+                    )
                 {
                     continue;
                 }
@@ -1684,9 +1673,7 @@ impl Core {
 
         self.submit_exit_jobs(jobs, now_ms);
         self.auto_merge_hedge_exit_pairs(now_ms);
-        if !self.replay_sched() {
-            self.sync_hedge_exit_makers(now_ms);
-        }
+        self.sync_hedge_exit_makers(now_ms);
         Ok(())
     }
 
