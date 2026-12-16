@@ -175,6 +175,16 @@ pub const HOLDER_BREAKEVEN_LOCK_FLOOR_PCT: Decimal = dec!(5);
 /// profit-lock to fire (`30s`), protecting near-expiry 0%-fee settlement.
 pub const HOLDER_BREAKEVEN_MIN_TIME_LEFT_SEC: i64 = 30;
 
+/// Minimum peak unrealized profit (%) before a hold-to-settlement position arms
+/// trailing take-profit (`65%`), preventing 2-3c spread noise on cheap binary
+/// contracts (`0.22-0.52`) from chopping winners out prematurely.
+pub const HOLDER_TRAILING_MIN_HIGH_PCT: Decimal = dec!(65);
+
+/// Minimum drawdown (%) from peak before a hold-to-settlement trailing stop
+/// fires (`25%`), preserving right-tail convexity while still locking gains on
+/// genuine reversals.
+pub const HOLDER_MIN_TRAIL_PCT: Decimal = dec!(25);
+
 impl ExitConfig {
     /// The config-in-force for a position whose strategy declared
     /// hold-to-settlement: disables fixed TP, floor/ceiling taker exits,
@@ -205,6 +215,11 @@ impl ExitConfig {
             // so backstop take-profit on low-entry positions never pays taker
             // fees.
             exit_maker_timeout_ms: -1,
+            // Calibrate holder trailing thresholds for cheap convexity contracts
+            // (0.22-0.52) so normal 2-3c noise does not amputate winners, while
+            // still honoring wider operator overrides.
+            trailing_min_high_pct: self.trailing_min_high_pct.max(HOLDER_TRAILING_MIN_HIGH_PCT),
+            min_trail_pct: self.min_trail_pct.max(HOLDER_MIN_TRAIL_PCT),
             ..self.clone()
         }
     }

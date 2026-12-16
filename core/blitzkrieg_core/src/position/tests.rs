@@ -1337,11 +1337,12 @@ fn holder_inherits_global_trailing_while_opt_out_holds_and_stop_fires() {
     held_trail.strategy = "holder".into();
     let pos_trail = enter(&mut pm, held_trail, OrderRole::Maker, 0);
 
-    // Peak to +60% (0.80), then pull back to +24% (0.62): inherits global
-    // trailing_enabled=true and fires TrailingStop.
+    // Peak to +70% (0.85 >= 65% holder floor), then pull back to +24% (0.62,
+    // drop 46% >= 25% holder trail): inherits global trailing_enabled=true and
+    // fires TrailingStop.
     pm.tick(
         &pos_trail.id,
-        Some(&two_sided_book(dec!(0.80), dec!(0.82), 10_000)),
+        Some(&two_sided_book(dec!(0.85), dec!(0.87), 10_000)),
         10_000,
     );
     let now = 20_000;
@@ -1379,7 +1380,7 @@ fn holder_inherits_global_trailing_while_opt_out_holds_and_stop_fires() {
 
     pm.tick(
         &pos_opt_out.id,
-        Some(&two_sided_book(dec!(0.80), dec!(0.82), 30_000)),
+        Some(&two_sided_book(dec!(0.85), dec!(0.87), 30_000)),
         30_000,
     );
     let now = 40_000;
