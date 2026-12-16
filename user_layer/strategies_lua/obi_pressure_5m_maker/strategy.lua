@@ -323,13 +323,14 @@ function bk_evaluate()
     if now_ms <= 0 then return out end
 
     local params = bk.params() or {}
-    local min_px = num_param(params, "min_px", 0.25)
+    local min_px = num_param(params, "min_px", 0.30)
     local max_px = num_param(params, "max_px", 0.50)
     local min_tl = int_param_num(params, "min_time_left", 45)
-    local max_tl = int_param_num(params, "max_time_left", 240)
+    local max_tl = int_param_num(params, "max_time_left", 180)
     local min_obi = num_param(params, "min_obi", 0.85)
     local max_opp_obi = num_param(params, "max_opp_obi", -0.70)
     local min_bid_depth = num_param(params, "min_bid_depth", 400.0)
+    local min_r5 = num_param(params, "min_r5_bps", 1.5)
     local max_spread = num_param(params, "max_spread", 0.02)
     local assets_csv = str_param(params, "assets", "BTC,ETH,SOL,XRP")
     local direction = str_param(params, "direction", "BOTH")
@@ -375,7 +376,7 @@ function bk_evaluate()
                                     and obi >= min_obi
                                     and opp_obi <= max_opp_obi
                                     and bid_d >= min_bid_depth
-                                    and (r5 * dir_sign) >= 0.0
+                                    and (r5 * dir_sign) >= min_r5
                                 then
                                     local score = (obi - opp_obi) * 100.0 + math.min(bid_d, 2000.0) * 0.01
                                     if best == nil or score > best.score then
@@ -439,5 +440,5 @@ function bk_thesis_death(h)
     local r5 = get_spot_ret_bps(asset, 5000, now_ms)
     if r5 == nil then return false end
 
-    return obi <= -0.50 and opp_obi >= 0.50 and (r5 * dir_sign) <= -5.0
+    return obi <= -0.65 and opp_obi >= 0.65 and (r5 * dir_sign) <= -8.0
 end

@@ -3,9 +3,9 @@
   "version": "0.1.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "785f1de8d7625363384a71a38a69b4493ed61a1513d21ab20b32550c1b5320f6",
+  "sha256": "8f98a68f71f68f381d1060d2c292b330a105d518ac8875f88a37fcfffff53d7a",
   "author": "BlitzkriegBot",
-  "description": "L2 Orderbook Imbalance Microstructure 5m: enters 0.25-0.50 when top-3 bid wall dominates (OBI >= +0.85, opp OBI <= -0.70, bid depth >= 400) with tight spread.",
+  "description": "L2 Orderbook Imbalance Microstructure 5m: enters 0.30-0.50 during 45-180s left when top-3 bid wall dominates (OBI >= +0.85, opp OBI <= -0.70, bid depth >= 400) with positive 5s spot confirmation (>= +1.5 bps) and tight spread.",
   "holds_to_settlement": true,
   "entry_maker": false,
   "gate_exemptions": {
@@ -24,7 +24,7 @@
     },
     "min_px": {
       "type": "decimal",
-      "default": "0.25",
+      "default": "0.30",
       "min": "0.15",
       "max": "0.45"
     },
@@ -42,7 +42,7 @@
     },
     "max_time_left": {
       "type": "int",
-      "default": "240",
+      "default": "180",
       "min": "90",
       "max": "275"
     },
@@ -63,6 +63,12 @@
       "default": "400",
       "min": "100",
       "max": "2000"
+    },
+    "min_r5_bps": {
+      "type": "decimal",
+      "default": "1.5",
+      "min": "0.0",
+      "max": "15.0"
     },
     "max_spread": {
       "type": "decimal",
