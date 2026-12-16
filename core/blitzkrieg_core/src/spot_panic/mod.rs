@@ -50,7 +50,7 @@ pub const DEFAULT_PANIC_15M_DROP_PCT: Decimal = dec!(3.0);
 pub const DEFAULT_PANIC_1H_DROP_PCT: Decimal = dec!(3.5);
 pub const DEFAULT_PANIC_24H_DROP_PCT: Decimal = dec!(7.0);
 pub const DEFAULT_ELEVATED_1H_MOVE_PCT: Decimal = dec!(2.0);
-pub const DEFAULT_ELEVATED_SIZE_SCALE: Decimal = dec!(0.50);
+pub const DEFAULT_ELEVATED_SIZE_SCALE: Decimal = dec!(0.75);
 pub const DEFAULT_BID_DRAIN_PCT: Decimal = dec!(85.0);
 pub const DEFAULT_BID_DRAIN_MIN_BASELINE: Decimal = dec!(200);
 pub const DEFAULT_DRAIN_TOKENS_TRIGGER: usize = 4;
@@ -226,11 +226,10 @@ impl Default for SpotPanicConfig {
     fn default() -> Self {
         let mut exempt_strategies = HashSet::new();
         for s in [
-            // 5 canonical Panic makers (asset-agnostic)
+            // 4 canonical Panic makers (asset-agnostic; panic_rebound pruned as negative-EV)
             "panic_crush_5m_maker",
             "panic_dual_5m_maker",
             "panic_mom_5m_maker",
-            "panic_rebound_5m_maker",
             "panic_lockin_5m_maker",
             // 3 canonical directionless pair-discount merge collectors
             "pair_tight_5m_maker",
@@ -708,19 +707,23 @@ impl SpotPanicGuard {
     }
 
     /// Canonical asset-agnostic strategy pool routed by regime:
-    /// - 9 canonical 5m high-vol Makers (4 Elevated / 5 Panic)
-    /// - 3 empirically verified +EV core directional strategies
-    ///   (`reversion_fade_5m_maker`, `squeeze_fade_5m_maker`, `obi_pressure_5m_maker`);
-    ///   all 8 pruned negative-EV strategies remain in `managed_strategies()` so
-    ///   `auto-route` actively disables them
+    /// - 8 canonical 5m high-vol Makers (4 Elevated / 4 Panic; `panic_rebound_5m_maker` pruned)
+    /// - 3 orthogonal empirically verified +EV core directional strategies:
+    ///   1. `reversion_fade_5m_maker` (overreaction mean-reversion fade, 0.22–0.52)
+    ///   2. `obi_pressure_5m_maker` (pure L2 top-3 orderbook imbalance, 0.25–0.50)
+    ///   3. `thin_book_anchor_5m_maker` (cheap-convexity spot-impulse continuation, 0.25–0.52;
+    ///      routed strictly during `Trending`, `VolSqueeze`, and `ThinBookStress` so it
+    ///      covers `reversion_fade`'s blind spots with zero slot cannibalization in `Balanced`)
+    /// - Pruned strategies (including `squeeze_fade_5m_maker` and `beta_diverge_5m_maker`)
+    ///   remain in `managed_strategies()` so `auto-route` actively disables them.
     /// - 3 canonical directionless pair-discount merge collectors (`pair_*_5m_maker`)
     pub fn eligible_pool_for_regime(&self) -> Vec<&'static str> {
         match self.level() {
             SpotPanicLevel::Normal => vec![
-                // 3 empirically verified +EV core directional strategies
+                // 3 orthogonal empirically verified +EV core directional strategies
                 "reversion_fade_5m_maker",
-                "squeeze_fade_5m_maker",
                 "obi_pressure_5m_maker",
+                "thin_book_anchor_5m_maker",
                 // 3 canonical Pair-Discount merge collectors
                 "pair_tight_5m_maker",
                 "pair_mid_5m_maker",
@@ -732,21 +735,20 @@ impl SpotPanicGuard {
                 "elevated_mom_5m_maker",
                 "elevated_agree_5m_maker",
                 "elevated_snr_5m_maker",
-                // 3 empirically verified +EV core directional strategies
+                // 3 orthogonal empirically verified +EV core directional strategies
                 "reversion_fade_5m_maker",
-                "squeeze_fade_5m_maker",
                 "obi_pressure_5m_maker",
+                "thin_book_anchor_5m_maker",
                 // 3 canonical Pair-Discount merge collectors
                 "pair_tight_5m_maker",
                 "pair_mid_5m_maker",
                 "pair_passive_5m_maker",
             ],
             SpotPanicLevel::Panic => vec![
-                // 5 canonical Panic makers
+                // 4 canonical Panic makers (panic_rebound pruned as negative-EV)
                 "panic_crush_5m_maker",
                 "panic_dual_5m_maker",
                 "panic_mom_5m_maker",
-                "panic_rebound_5m_maker",
                 "panic_lockin_5m_maker",
                 // 3 canonical Pair-Discount merge collectors
                 "pair_tight_5m_maker",
@@ -959,26 +961,13 @@ impl SpotPanicGuard {
     }
 
     /// Live Smart Routing pool combining macro `SpotPanicLevel` with calibrated
-    /// microstructure pattern routing: keeps the 10 orthogonal pattern-specific
-    /// alpha strategies active in `Normal` (filtered by `MarketPattern`), while
-    /// gating `panic_*` makers strictly to `Panic` macro or micro-vol stress tiers.
-    pub fn smart_route_target_pool(&self, now_ms: i64) -> Vec<&'static str> {
-        let mut pool = self.eligible_pool_for_regime();
-        if self.level() == SpotPanicLevel::Normal
-            && self.micro_vol_tier(now_ms) == MicroVolTier::Panic
-        {
-            for s in [
-                "panic_crush_5m_maker",
-                "panic_dual_5m_maker",
-                "panic_mom_5m_maker",
-                "panic_rebound_5m_maker",
-                "panic_lockin_5m_maker",
-            ] {
-                if !pool.contains(&s) {
-                    pool.push(s);
-                }
-            }
-        }
+    /// microstructure pattern routing: keeps the empirically verified +EV core
+    /// directional strategies and pair collectors active in `Normal`/`Elevated`
+    /// (filtered by `MarketPattern`), while keeping `panic_*` makers strictly
+    /// gated to macro `SpotPanicLevel::Panic` (avoiding negative-EV slot
+    /// cannibalization from routine 28bps micro-vol spikes).
+    pub fn smart_route_target_pool(&self, _now_ms: i64) -> Vec<&'static str> {
+        let pool = self.eligible_pool_for_regime();
         if matches!(
             self.level(),
             SpotPanicLevel::Normal | SpotPanicLevel::Elevated
@@ -1845,16 +1834,23 @@ impl SpotPanicGuard {
         self.cfg.elevated_size_scale
     }
 
-    /// Returns `< 1.0` (default `0.50`) when a 5m Maker strategy's opening BUY
-    /// fires early in a round (`time_left_sec > early_entry_cutoff_secs`,
-    /// default `120s`), keeping tail entries (`<= 120s`) at full `1.0x` size
-    /// while halving early-entry exposure to mid-round V-reversals.
-    /// Scoped to `*_maker` strategies so legacy core/synthetic strategies stay untouched.
-    pub fn early_entry_size_scale(&self, strategy: &str, time_left_sec: i64) -> Decimal {
+    /// Returns `< 1.0` (default `0.50`) when a high-price (`> 0.65`)
+    /// negative-asymmetry 5m Maker opening BUY fires early in a round
+    /// (`time_left_sec > early_entry_cutoff_secs`, default `120s`).
+    /// Cheap-convexity entries (`<= 0.65`) and tail entries (`<= 120s`) stay
+    /// at full `1.0x` size so positive-convexity setups are not unnecessarily
+    /// halved.
+    pub fn early_entry_size_scale(
+        &self,
+        strategy: &str,
+        price: Decimal,
+        time_left_sec: i64,
+    ) -> Decimal {
         if !self.cfg.enabled
             || !self.auto_route
             || !strategy.ends_with("_maker")
             || strategy.starts_with("pair_")
+            || price <= DEFAULT_SMART_ROUTE_MAX_ENTRY_PX
             || self.cfg.early_entry_cutoff_secs <= 0
             || self.cfg.early_entry_size_scale >= Decimal::ONE
             || self.cfg.early_entry_size_scale <= Decimal::ZERO

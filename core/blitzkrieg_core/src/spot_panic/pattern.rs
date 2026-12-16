@@ -175,33 +175,28 @@ impl SpotPanicGuard {
     }
 
     /// Filters a `Normal` or `Elevated` regime pool according to the active
-    /// microstructure pattern. Always keeps `pair_*` merge collectors intact.
+    /// microstructure pattern so orthogonal specialists fire strictly in their
+    /// native regimes without cannibalizing `reversion_fade_5m_maker`:
+    /// - `Balanced` / `ChopWhipsaw` / `Divergence`: `reversion_fade_5m_maker` + `obi_pressure_5m_maker` + `pair_*`
+    /// - `Trending`: `thin_book_anchor_5m_maker` (impulse continuation) + `obi_pressure_5m_maker` + Elevated + `pair_*`
+    /// - `VolSqueeze`: `reversion_fade_5m_maker` + `obi_pressure_5m_maker` + `thin_book_anchor_5m_maker` + `pair_*`
+    /// - `ThinBookStress`: `thin_book_anchor_5m_maker` + `obi_pressure_5m_maker` + `pair_*`
     pub(super) fn filter_pool_by_pattern(&self, pool: Vec<&'static str>) -> Vec<&'static str> {
         // ponytail: fixed pattern->strategy allow/suppress table; move to config only if live tuning demands it.
         match self.market_pattern() {
-            MarketPattern::Balanced => pool,
+            MarketPattern::Balanced => pool
+                .into_iter()
+                .filter(|&s| s != "thin_book_anchor_5m_maker")
+                .collect(),
             MarketPattern::Trending => pool
                 .into_iter()
-                .filter(|&s| {
-                    !matches!(
-                        s,
-                        "reversion_fade_5m_maker"
-                            | "squeeze_fade_5m_maker"
-                            | "consensus_fade_5m_maker"
-                    )
-                })
+                .filter(|&s| !matches!(s, "reversion_fade_5m_maker" | "squeeze_fade_5m_maker"))
                 .collect(),
             MarketPattern::ChopWhipsaw => pool
                 .into_iter()
                 .filter(|&s| {
                     s.starts_with("pair_")
-                        || matches!(
-                            s,
-                            "reversion_fade_5m_maker"
-                                | "squeeze_fade_5m_maker"
-                                | "consensus_fade_5m_maker"
-                                | "obi_pressure_5m_maker"
-                        )
+                        || matches!(s, "reversion_fade_5m_maker" | "obi_pressure_5m_maker")
                 })
                 .collect(),
             MarketPattern::VolSqueeze => pool
@@ -210,19 +205,22 @@ impl SpotPanicGuard {
                     s.starts_with("pair_")
                         || matches!(
                             s,
-                            "vol_squeeze_5m_maker"
-                                | "squeeze_fade_5m_maker"
+                            "reversion_fade_5m_maker"
                                 | "obi_pressure_5m_maker"
+                                | "thin_book_anchor_5m_maker"
                         )
                 })
                 .collect(),
             MarketPattern::Divergence => pool
                 .into_iter()
-                .filter(|&s| !matches!(s, "elevated_agree_5m_maker" | "late_drift_5m_maker"))
+                .filter(|&s| !matches!(s, "elevated_agree_5m_maker" | "thin_book_anchor_5m_maker"))
                 .collect(),
             MarketPattern::ThinBookStress => pool
                 .into_iter()
-                .filter(|&s| s.starts_with("pair_") || s == "obi_pressure_5m_maker")
+                .filter(|&s| {
+                    s.starts_with("pair_")
+                        || matches!(s, "thin_book_anchor_5m_maker" | "obi_pressure_5m_maker")
+                })
                 .collect(),
         }
     }
@@ -257,7 +255,7 @@ impl SpotPanicGuard {
     }
 
     fn classify_raw_pattern(&self, m: &MarketPatternMetrics) -> (MarketPattern, u8, String) {
-        if m.drained_tokens >= 1 && m.drained_tokens < self.cfg.drain_tokens_trigger {
+        if m.drained_tokens >= 2 && m.drained_tokens < self.cfg.drain_tokens_trigger {
             let conf = 75u8.saturating_add((m.drained_tokens as u8).saturating_mul(8).min(20));
             return (
                 MarketPattern::ThinBookStress,

@@ -1873,9 +1873,9 @@ impl Core {
         if probation_scale <= Decimal::ZERO {
             return false;
         }
-        let early_scale = self
-            .spot_panic_guard
-            .early_entry_size_scale(strategy_name, time_left_sec);
+        let early_scale =
+            self.spot_panic_guard
+                .early_entry_size_scale(strategy_name, req.price, time_left_sec);
         let mut payoff_scale = self
             .spot_panic_guard
             .payoff_size_scale(strategy_name, req.price);
