@@ -12,9 +12,155 @@
 //! snapshot back; unparseable lines are skipped, not fatal.
 
 use crate::model::Mode;
+use crate::model::Side;
 use crate::position::OpenPosition;
+use rust_decimal::Decimal;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+
+const RECON_STATE_VERSION: u32 = 1;
+const MAX_SEEN_PER_SCOPE: usize = 2_048;
+const PRUNE_TARGET_PER_SCOPE: usize = 1_792;
+
+fn default_recon_state_version() -> u32 {
+    RECON_STATE_VERSION
+}
+
+/// Per-`(venue, account)` external-fill deduplication state.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ReconScopeState {
+    /// Newest external-fill timestamp observed in this scope.
+    #[serde(default)]
+    pub watermark_ms: i64,
+    /// Highest evicted fill timestamp once `seen` exceeds `MAX_SEEN_PER_SCOPE`.
+    /// Stays `0` until bounded pruning occurs, so out-of-order late fills inside
+    /// the retained window are never dropped.
+    #[serde(default)]
+    pub pruned_floor_ms: i64,
+    /// Stable fill identities already folded or parked in this scope -> `ts_ms`.
+    #[serde(default)]
+    pub seen: BTreeMap<String, i64>,
+}
+
+/// Persistent deduplication state for external (untracked) venue fills.
+///
+/// Isolates reconcile progress per `(venue, account)` scope and deduplicates
+/// by stable fill identity so cross-venue, multi-account, same-millisecond,
+/// and out-of-order late external fills are never dropped by another scope's
+/// newer timestamp.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ReconDedupState {
+    #[serde(default = "default_recon_state_version")]
+    pub version: u32,
+    /// Non-zero only when loaded from a legacy single-integer `.recon` file;
+    /// prevents re-applying pre-upgrade fills on first boot after upgrade.
+    #[serde(default)]
+    pub legacy_watermark_ms: i64,
+    /// Isolated per-`(venue, account)` dedup tables keyed by `scope_key`.
+    #[serde(default)]
+    pub scopes: BTreeMap<String, ReconScopeState>,
+}
+
+impl Default for ReconDedupState {
+    fn default() -> Self {
+        Self {
+            version: RECON_STATE_VERSION,
+            legacy_watermark_ms: 0,
+            scopes: BTreeMap::new(),
+        }
+    }
+}
+
+impl ReconDedupState {
+    pub fn scope_key(venue: &str, account: Option<&str>) -> String {
+        let v = venue.trim().to_ascii_lowercase();
+        let a = account.map(str::trim).unwrap_or("");
+        format!("{v}|{a}")
+    }
+
+    pub fn fill_key(
+        trade_id: &str,
+        venue_order_id: &str,
+        token_id: &str,
+        side: Side,
+        ts_ms: i64,
+        size: Decimal,
+        price: Decimal,
+    ) -> String {
+        let tid = trade_id.trim();
+        if !tid.is_empty() {
+            format!("id:{tid}|{token_id}|{side:?}")
+        } else {
+            format!(
+                "fp:{}|{}|{:?}|{}|{}|{}",
+                venue_order_id.trim(),
+                token_id,
+                side,
+                ts_ms,
+                size.normalize(),
+                price.normalize()
+            )
+        }
+    }
+
+    pub fn is_seen(&self, venue: &str, account: Option<&str>, fill_key: &str, ts_ms: i64) -> bool {
+        if self.legacy_watermark_ms > 0 && ts_ms <= self.legacy_watermark_ms {
+            return true;
+        }
+        let sk = Self::scope_key(venue, account);
+        let Some(scope) = self.scopes.get(&sk) else {
+            return false;
+        };
+        if scope.pruned_floor_ms > 0 && ts_ms <= scope.pruned_floor_ms {
+            return true;
+        }
+        scope.seen.contains_key(fill_key)
+    }
+
+    pub fn mark_seen(&mut self, venue: &str, account: Option<&str>, fill_key: String, ts_ms: i64) {
+        let sk = Self::scope_key(venue, account);
+        let scope = self.scopes.entry(sk).or_default();
+        if ts_ms > scope.watermark_ms {
+            scope.watermark_ms = ts_ms;
+        }
+        scope.seen.insert(fill_key, ts_ms);
+        if scope.seen.len() > MAX_SEEN_PER_SCOPE {
+            let excess = scope.seen.len().saturating_sub(PRUNE_TARGET_PER_SCOPE);
+            let mut by_ts: Vec<(i64, String)> =
+                scope.seen.iter().map(|(k, &ts)| (ts, k.clone())).collect();
+            by_ts.sort_unstable();
+            for (evicted_ts, evicted_key) in by_ts.into_iter().take(excess) {
+                scope.seen.remove(&evicted_key);
+                if evicted_ts > scope.pruned_floor_ms {
+                    scope.pruned_floor_ms = evicted_ts;
+                }
+            }
+        }
+    }
+
+    pub fn max_watermark_ms(&self) -> i64 {
+        self.scopes
+            .values()
+            .map(|s| s.watermark_ms)
+            .max()
+            .unwrap_or(0)
+            .max(self.legacy_watermark_ms)
+    }
+
+    pub fn scope_watermark_ms(&self, venue: &str, account: Option<&str>) -> i64 {
+        let sk = Self::scope_key(venue, account);
+        self.scopes.get(&sk).map(|s| s.watermark_ms).unwrap_or(0)
+    }
+
+    pub fn clear_account(&mut self, account: &str, clear_legacy: bool) {
+        let target_suffix = format!("|{}", account.trim());
+        self.scopes.retain(|k, _| !k.ends_with(&target_suffix));
+        if clear_legacy {
+            self.legacy_watermark_ms = 0;
+        }
+    }
+}
 
 /// issue #953 (the snapshot follows the book): the DEFAULT open-position
 /// snapshot is per-run-mode, closing the same gap the trade log's split
@@ -110,9 +256,54 @@ impl PositionDb {
         }
     }
 
-    /// Persist the newest external (unknown-order) fill timestamp already
-    /// applied to the position book. Without this, a restart would re-apply
-    /// every manual close the sweep still reports. Best effort.
+    /// Persist structured per-scope external-fill deduplication state next to
+    /// the position book. Best effort.
+    pub fn save_recon_state(&self, state: &ReconDedupState) {
+        let Ok(bytes) = serde_json::to_vec(state) else {
+            tracing::warn!(
+                path = %self.recon_path.display(),
+                "recon dedup state serialize failed"
+            );
+            return;
+        };
+        if !crate::jsonl::rewrite_atomic(&self.recon_path, &bytes) {
+            tracing::warn!(
+                path = %self.recon_path.display(),
+                "recon dedup state persist failed"
+            );
+        }
+    }
+
+    /// Load structured per-scope external-fill deduplication state. Missing or
+    /// corrupt file returns an empty default; a legacy plain-integer `.recon`
+    /// file migrates cleanly into `legacy_watermark_ms` so pre-upgrade fills
+    /// are not replayed after restart.
+    pub fn load_recon_state(&self) -> ReconDedupState {
+        let Ok(raw) = std::fs::read_to_string(&self.recon_path) else {
+            return ReconDedupState::default();
+        };
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return ReconDedupState::default();
+        }
+        if let Ok(state) = serde_json::from_str::<ReconDedupState>(trimmed) {
+            return state;
+        }
+        if let Ok(ms) = trimmed.parse::<i64>() {
+            return ReconDedupState {
+                version: RECON_STATE_VERSION,
+                legacy_watermark_ms: ms.max(0),
+                scopes: BTreeMap::new(),
+            };
+        }
+        tracing::warn!(
+            path = %self.recon_path.display(),
+            "recon dedup state file corrupt — starting with empty dedup state"
+        );
+        ReconDedupState::default()
+    }
+
+    /// Persist a legacy single-integer watermark (kept for backward compatibility).
     pub fn save_watermark(&self, ms: i64) {
         if !crate::jsonl::rewrite_atomic(&self.recon_path, ms.to_string().as_bytes()) {
             tracing::warn!(
@@ -122,13 +313,9 @@ impl PositionDb {
         }
     }
 
-    /// Load the reconciliation watermark. Missing file = 0 (apply everything
-    /// the sweep reports; on a fresh book that is nothing anyway).
+    /// Load the highest recorded reconciliation watermark across all scopes.
     pub fn load_watermark(&self) -> i64 {
-        std::fs::read_to_string(&self.recon_path)
-            .ok()
-            .and_then(|t| t.trim().parse().ok())
-            .unwrap_or(0)
+        self.load_recon_state().max_watermark_ms()
     }
 
     /// Load the persisted open positions. Missing file = none. Unparseable lines
@@ -413,5 +600,58 @@ mod tests {
             default_position_log_for(crate::model::Mode::ReadOnly),
             "data/positions/positions.dry.jsonl"
         );
+    }
+
+    #[test]
+    fn recon_dedup_state_roundtrips_migrates_legacy_and_bounds_seen() {
+        let dir = std::env::temp_dir().join(format!("positiondb-recon-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let db = PositionDb::new(dir.join("positions.jsonl"));
+
+        // 1. Legacy plain-integer `.recon` file migrates into legacy_watermark_ms.
+        db.save_watermark(50_000);
+        let migrated = db.load_recon_state();
+        assert_eq!(migrated.legacy_watermark_ms, 50_000);
+        assert_eq!(migrated.max_watermark_ms(), 50_000);
+        assert!(migrated.is_seen("polymarket", Some("default"), "id:old", 50_000));
+        assert!(!migrated.is_seen("polymarket", Some("default"), "id:new", 50_001));
+
+        // 2. Structured JSON state isolates scopes, round-trips, and clears per account.
+        let mut state = ReconDedupState::default();
+        state.mark_seen("polymarket", Some("default"), "id:pm-1".into(), 1_100);
+        state.mark_seen("kalshi", Some("paper"), "id:ka-1".into(), 1_099);
+        db.save_recon_state(&state);
+        let reloaded = db.load_recon_state();
+        assert_eq!(reloaded, state);
+        assert!(reloaded.is_seen("polymarket", Some("default"), "id:pm-1", 1_100));
+        assert!(reloaded.is_seen("kalshi", Some("paper"), "id:ka-1", 1_099));
+        assert!(!reloaded.is_seen("kalshi", Some("paper"), "id:ka-2", 1_099));
+
+        let mut cleared = reloaded.clone();
+        cleared.clear_account("default", false);
+        assert!(!cleared.is_seen("polymarket", Some("default"), "id:pm-1", 1_100));
+        assert!(
+            cleared.is_seen("kalshi", Some("paper"), "id:ka-1", 1_099),
+            "resetting default must not clear paper account recon dedup state"
+        );
+
+        // 3. Bounded pruning evicts oldest entries and advances pruned_floor_ms.
+        let mut bounded = ReconDedupState::default();
+        for i in 1..=(MAX_SEEN_PER_SCOPE as i64 + 10) {
+            bounded.mark_seen("polymarket", Some("default"), format!("id:t-{i}"), i * 10);
+        }
+        let sk = ReconDedupState::scope_key("polymarket", Some("default"));
+        let scope = &bounded.scopes[&sk];
+        assert!(scope.seen.len() <= MAX_SEEN_PER_SCOPE);
+        assert!(scope.pruned_floor_ms > 0);
+        assert!(bounded.is_seen("polymarket", Some("default"), "id:t-1", 10));
+        assert!(bounded.is_seen(
+            "polymarket",
+            Some("default"),
+            &format!("id:t-{}", MAX_SEEN_PER_SCOPE + 10),
+            (MAX_SEEN_PER_SCOPE as i64 + 10) * 10
+        ));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
