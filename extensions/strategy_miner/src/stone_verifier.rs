@@ -10,8 +10,9 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::ffi::OsString;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use tokio::process::Command;
 
 fn default_min_t_stat() -> f64 {
@@ -349,6 +350,80 @@ pub struct StoneVerifyJob<'a> {
     pub gate: &'a AcceptanceGate,
 }
 
+/// Build CLI arguments for invoking `blitzkrieg-core` Stone backtest verification
+/// on an exact batch of candidate strategies.
+///
+/// Explicitly omits `--auto-route` (which overwrites `--enable-strategy` with the
+/// smart-routing managed pool) and passes `--no-strategy-state` so persisted host
+/// strategy toggles in `data/strategy-state.json` never leak into candidate batches.
+pub fn build_stone_verify_args(
+    corpus: &Path,
+    lua_strategy_dir: &Path,
+    candidate_names: &[String],
+    round_sec: i64,
+    tick_ms: u64,
+    report_path: &Path,
+) -> Vec<OsString> {
+    let mut args: Vec<OsString> = vec![
+        "--engine".into(),
+        "--no-strategy-state".into(),
+        "--round-sec".into(),
+        round_sec.to_string().into(),
+        "--backtest".into(),
+        corpus.as_os_str().to_os_string(),
+        "--backtest-fast".into(),
+        "--backtest-tick-ms".into(),
+        tick_ms.to_string().into(),
+        "--fill-model".into(),
+        "l2-strict".into(),
+        "--max-positions".into(),
+        "40".into(),
+        "--max-positions-per-asset".into(),
+        "15".into(),
+        "--max-daily-loss".into(),
+        "10000".into(),
+        "--max-daily-loss-pct".into(),
+        "100".into(),
+        "--lua-strategy-dir".into(),
+        lua_strategy_dir.as_os_str().to_os_string(),
+    ];
+    for s in candidate_names {
+        args.push("--enable-strategy".into());
+        args.push(s.into());
+    }
+    args.push("--backtest-report".into());
+    args.push(report_path.as_os_str().to_os_string());
+    args
+}
+
+/// Verify that Stone evaluated the exact set of submitted candidate strategies:
+/// no missing candidates, no unexpected strategies, and no duplicate rows.
+pub fn validate_stone_batch_identities(
+    expected_candidates: &[String],
+    metrics: &[StoneMetrics],
+) -> Result<()> {
+    let expected: BTreeSet<&str> = expected_candidates.iter().map(String::as_str).collect();
+    let mut returned: BTreeSet<&str> = BTreeSet::new();
+    let mut duplicates: BTreeSet<&str> = BTreeSet::new();
+    for m in metrics {
+        if !returned.insert(m.strategy.as_str()) {
+            duplicates.insert(m.strategy.as_str());
+        }
+    }
+    let unexpected: Vec<&str> = returned.difference(&expected).copied().collect();
+    let missing: Vec<&str> = expected.difference(&returned).copied().collect();
+    if !unexpected.is_empty() || !missing.is_empty() || !duplicates.is_empty() {
+        anyhow::bail!(
+            "Stone backtest strategy identity mismatch: expected={:?}, missing={:?}, unexpected={:?}, duplicates={:?}",
+            expected.into_iter().collect::<Vec<_>>(),
+            missing,
+            unexpected,
+            duplicates.into_iter().collect::<Vec<_>>(),
+        );
+    }
+    Ok(())
+}
+
 /// Run real Stone backtests in parallel batches for the given candidate strategy names.
 pub async fn verify_candidates_with_stone(job: &StoneVerifyJob<'_>) -> Result<Vec<StoneMetrics>> {
     fs::create_dir_all(job.report_dir)?;
@@ -366,31 +441,9 @@ pub async fn verify_candidates_with_stone(job: &StoneVerifyJob<'_>) -> Result<Ve
 
         handles.push(tokio::spawn(async move {
             let mut cmd = Command::new(&bin);
-            cmd.arg("--engine")
-                .arg("--auto-route")
-                .arg("--round-sec")
-                .arg(round_sec.to_string())
-                .arg("--backtest")
-                .arg(&corpus)
-                .arg("--backtest-fast")
-                .arg("--backtest-tick-ms")
-                .arg(tick_ms.to_string())
-                .arg("--fill-model")
-                .arg("l2-strict")
-                .arg("--max-positions")
-                .arg("40")
-                .arg("--max-positions-per-asset")
-                .arg("15")
-                .arg("--max-daily-loss")
-                .arg("10000")
-                .arg("--max-daily-loss-pct")
-                .arg("100")
-                .arg("--lua-strategy-dir")
-                .arg(&ldir);
-            for s in &names {
-                cmd.arg("--enable-strategy").arg(s);
-            }
-            cmd.arg("--backtest-report").arg(&report_path);
+            let args =
+                build_stone_verify_args(&corpus, &ldir, &names, round_sec, tick_ms, &report_path);
+            cmd.args(&args);
 
             let output = cmd
                 .output()
@@ -404,14 +457,15 @@ pub async fn verify_candidates_with_stone(job: &StoneVerifyJob<'_>) -> Result<Ve
                     stderr.chars().take(400).collect::<String>()
                 );
             }
-            Ok::<PathBuf, anyhow::Error>(report_path)
+            Ok::<(Vec<String>, PathBuf), anyhow::Error>((names, report_path))
         }));
     }
 
     let mut all_metrics = Vec::new();
     for h in handles {
-        let report_path = h.await??;
+        let (expected_names, report_path) = h.await??;
         let mut batch_metrics = parse_stone_report(&report_path, job.gate)?;
+        validate_stone_batch_identities(&expected_names, &batch_metrics)?;
         all_metrics.append(&mut batch_metrics);
     }
     all_metrics.sort_by(|a, b| {
@@ -985,19 +1039,46 @@ pub fn apply_execution_friction_calibration(
     }
 }
 
-/// Remove emitted candidate directories that failed Stone `+EV` verification.
+fn is_safe_single_dir_name(name: &str) -> bool {
+    if name.is_empty() {
+        return false;
+    }
+    let mut comps = Path::new(name).components();
+    matches!(comps.next(), Some(Component::Normal(_))) && comps.next().is_none()
+}
+
+/// Remove ONLY newly created candidate directories from this mining batch that
+/// failed Stone `+EV` verification.
+///
+/// Any strategy not listed in `prunable_candidates` (such as pre-existing
+/// production strategies or previously promoted strategies) is never deleted.
 pub fn prune_failed_candidates(
     lua_strategy_dir: &Path,
     metrics: &[StoneMetrics],
+    prunable_candidates: &BTreeSet<String>,
 ) -> Result<Vec<String>> {
     let mut pruned = Vec::new();
     for m in metrics {
-        if !m.passed_gate {
-            let p = lua_strategy_dir.join(&m.strategy);
-            if p.is_dir() {
-                fs::remove_dir_all(&p)?;
-                pruned.push(m.strategy.clone());
-            }
+        if m.passed_gate {
+            continue;
+        }
+        if !prunable_candidates.contains(&m.strategy) {
+            tracing::warn!(
+                strategy = %m.strategy,
+                "refusing to prune strategy directory not created by this mining batch"
+            );
+            continue;
+        }
+        if !is_safe_single_dir_name(&m.strategy) {
+            anyhow::bail!(
+                "refusing to prune unsafe strategy directory name: {:?}",
+                m.strategy
+            );
+        }
+        let p = lua_strategy_dir.join(&m.strategy);
+        if p.is_dir() {
+            fs::remove_dir_all(&p)?;
+            pruned.push(m.strategy.clone());
         }
     }
     Ok(pruned)
@@ -1259,5 +1340,133 @@ mod tests {
         assert!((rt.raw_net_pnl_usd - 12.0).abs() < 1e-9);
         assert!((rt.net_pnl_usd - 10.80).abs() < 1e-9);
         assert!((rt.applied_friction_per_share - 0.02).abs() < 1e-9);
+    }
+
+    #[test]
+    fn stone_verify_args_omit_auto_route_and_isolate_strategy_state() {
+        let candidates = vec![
+            "mined_calm_late_lockin".to_string(),
+            "mined_open_spot_jump".to_string(),
+        ];
+        let args = build_stone_verify_args(
+            Path::new("/tmp/corpus.jsonl"),
+            Path::new("/tmp/strategies_lua"),
+            &candidates,
+            300,
+            1000,
+            Path::new("/tmp/stone-batch-0.json"),
+        );
+        let strings: Vec<String> = args
+            .iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            !strings.iter().any(|a| a == "--auto-route"),
+            "Stone verification must never pass --auto-route"
+        );
+        assert!(
+            strings.iter().any(|a| a == "--no-strategy-state"),
+            "Stone verification must isolate from persisted strategy-state.json"
+        );
+        let enabled: Vec<&str> = strings
+            .windows(2)
+            .filter(|w| w[0] == "--enable-strategy")
+            .map(|w| w[1].as_str())
+            .collect();
+        assert_eq!(
+            enabled,
+            vec!["mined_calm_late_lockin", "mined_open_spot_jump"]
+        );
+    }
+
+    #[test]
+    fn validate_stone_batch_identities_detects_missing_unexpected_and_duplicate_rows() {
+        let expected = vec!["mined_calm_late_lockin".to_string()];
+        let ok_row = dummy_winner("mined_calm_late_lockin", 1.0, 5.0, &[("c1", 5.0)]);
+        validate_stone_batch_identities(&expected, std::slice::from_ref(&ok_row))
+            .expect("exact match must succeed");
+
+        let unexpected_builtin = dummy_winner("obi_pressure_5m_maker", 0.0, 0.0, &[]);
+        let err =
+            validate_stone_batch_identities(&expected, std::slice::from_ref(&unexpected_builtin))
+                .expect_err("auto-route substitution must fail closed");
+        let msg = err.to_string();
+        assert!(
+            msg.contains("mined_calm_late_lockin"),
+            "missing listed: {msg}"
+        );
+        assert!(
+            msg.contains("obi_pressure_5m_maker"),
+            "unexpected listed: {msg}"
+        );
+
+        let err_extra =
+            validate_stone_batch_identities(&expected, &[ok_row.clone(), unexpected_builtin])
+                .expect_err("extra unexpected strategy must fail closed");
+        assert!(err_extra.to_string().contains("obi_pressure_5m_maker"));
+
+        let err_dup = validate_stone_batch_identities(&expected, &[ok_row.clone(), ok_row])
+            .expect_err("duplicate strategy row must fail closed");
+        assert!(err_dup.to_string().contains("duplicates"));
+    }
+
+    #[test]
+    fn prune_failed_candidates_preserves_existing_pool_and_prunes_only_batch_new_dirs() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "bk_stone_prune_guard_{}_{}",
+            std::process::id(),
+            nanos
+        ));
+        let lua_dir = root.join("strategies_lua");
+        fs::create_dir_all(lua_dir.join("obi_pressure_5m_maker")).unwrap();
+        fs::create_dir_all(lua_dir.join("pair_tight_5m_maker")).unwrap();
+        fs::create_dir_all(lua_dir.join("mined_existing_champion")).unwrap();
+        fs::create_dir_all(lua_dir.join("mined_new_failed")).unwrap();
+        fs::create_dir_all(lua_dir.join("mined_new_passed")).unwrap();
+
+        let mut failed_builtin = dummy_winner("obi_pressure_5m_maker", 0.0, 0.0, &[]);
+        failed_builtin.passed_gate = false;
+        let mut failed_existing_mined = dummy_winner("mined_existing_champion", 0.0, 0.0, &[]);
+        failed_existing_mined.passed_gate = false;
+        let mut failed_new = dummy_winner("mined_new_failed", 0.0, 0.0, &[]);
+        failed_new.passed_gate = false;
+        let passed_new = dummy_winner("mined_new_passed", 1.5, 10.0, &[("c1", 10.0)]);
+
+        let prunable: BTreeSet<String> = [
+            "mined_new_failed".to_string(),
+            "mined_new_passed".to_string(),
+        ]
+        .into_iter()
+        .collect();
+
+        let pruned = prune_failed_candidates(
+            &lua_dir,
+            &[
+                failed_builtin,
+                failed_existing_mined,
+                failed_new,
+                passed_new,
+            ],
+            &prunable,
+        )
+        .unwrap();
+
+        assert_eq!(pruned, vec!["mined_new_failed".to_string()]);
+        assert!(lua_dir.join("obi_pressure_5m_maker").is_dir());
+        assert!(lua_dir.join("pair_tight_5m_maker").is_dir());
+        assert!(lua_dir.join("mined_existing_champion").is_dir());
+        assert!(lua_dir.join("mined_new_passed").is_dir());
+        assert!(!lua_dir.join("mined_new_failed").exists());
+
+        let mut traversal = dummy_winner("../escape", 0.0, 0.0, &[]);
+        traversal.passed_gate = false;
+        let bad_allowlist: BTreeSet<String> = ["../escape".to_string()].into_iter().collect();
+        assert!(prune_failed_candidates(&lua_dir, &[traversal], &bad_allowlist).is_err());
+
+        let _ = fs::remove_dir_all(&root);
     }
 }
