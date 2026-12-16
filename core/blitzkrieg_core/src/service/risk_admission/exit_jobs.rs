@@ -994,39 +994,38 @@ impl Core {
                 (pos.entry_price * Decimal::new(125, 2)).min(max_px)
             };
             let base_tp_opp = (Decimal::ONE - tp_held).round_dp(2);
-            // Guarantee strictly positive locked profit (`entry + opp <= 0.99`),
-            // strictly passive post-only resting (`opp < opp_best_ask`), and
-            // skip `$0.01-$0.02` opposite-leg penny floors where holding to
-            // `$1.00` expiry avoids paying nuisance drag on near-certain wins.
+            // Guarantee strictly positive NET locked profit after any Taker entry
+            // fee (`entry + opp + entry_fee <= 0.99`), strictly passive post-only
+            // resting (`opp < opp_best_ask`), and skip `$0.01-$0.02` opposite-leg
+            // penny floors where holding to `$1.00` expiry avoids nuisance drag.
             let min_maker_opp_px = Decimal::new(3, 2);
-            let max_profit_opp = Decimal::ONE - pos.entry_price - one_cent;
-            let post_only_cap = opp_best_ask - one_cent;
-            // Right-tail-preserving profit-hedge Maker approach:
-            // - While a winner is rising uninterrupted, keep the passive 0%-fee
-            //   hedge resting at `base_tp_opp` so cheap convexity winners are
-            //   not prematurely capped at +35%/+60%.
-            // - Step passively to top-of-book (`opp_best_ask - 0.01`) only when
-            //   (a) trailing is armed and price has pulled back meaningfully
-            //   from peak (`drawdown >= half_trail`, min 5%) so a 0%-fee Maker
-            //   hedge can catch the reversal before a Taker trailing stop fires,
-            //   or (b) the held contract is already near `$1.00` (`>= 0.85`).
-            let drawdown_from_peak_pct = if pos.state.high_water_mark > Decimal::ZERO
-                && held_mark < pos.state.high_water_mark
-            {
-                (pos.state.high_water_mark - held_mark) / pos.state.high_water_mark
-                    * Decimal::ONE_HUNDRED
-            } else {
+            let fees = crate::exit_policy::fee_schedule();
+            let entry_fee_per_share = if pos.was_maker_entry {
                 Decimal::ZERO
+            } else if pos.flows.opened_shares > Decimal::ZERO
+                && pos.flows.entry_fee_usd > Decimal::ZERO
+            {
+                pos.flows.entry_fee_usd / pos.flows.opened_shares
+            } else {
+                fees.fee_per_share(pos.entry_price)
             };
-            let min_pullback_pct =
-                (effective_exit_cfg.min_trail_pct / Decimal::from(2)).max(Decimal::from(5));
-            let trailing_pullback = effective_exit_cfg.trailing_enabled
-                && pos.state.high_pnl_pct >= effective_exit_cfg.trailing_min_high_pct
-                && pos.state.high_water_mark > pos.entry_price
-                && drawdown_from_peak_pct >= min_pullback_pct;
+            let max_profit_opp =
+                (Decimal::ONE - pos.entry_price - entry_fee_per_share - one_cent).round_dp(2);
+            let post_only_cap = opp_best_ask - one_cent;
+            // Calibrated 0%-fee profit-hedge Maker approach:
+            // - Below `+40%` peak gain, keep the passive hedge resting at
+            //   `base_tp_opp` so normal low-profit noise does not cap upside.
+            // - Once unrealized gain reaches `+40%` (while momentum is still
+            //   pushing the opposite leg down into our passive bid), step
+            //   immediately to `opp_best_ask - 0.01` (capped by `max_profit_opp`)
+            //   to capture 0%-fee net profit before a reversal runs away.
+            // - Also hug top-of-book when held mark surges near `$1.00` (`>= 0.85`).
+            let peak_pnl_pct = pos.state.high_pnl_pct.max(pnl_pct);
+            let profit_maker_armed = effective_exit_cfg.trailing_enabled
+                && peak_pnl_pct >= crate::exit_policy::HOLDER_PROFIT_HEDGE_MAKER_ARM_PCT;
             let near_settlement_lock =
                 pos.entry_price < Decimal::new(80, 2) && held_mark >= Decimal::new(85, 2);
-            let dynamic_opp = if trailing_pullback || near_settlement_lock {
+            let dynamic_opp = if profit_maker_armed || near_settlement_lock {
                 base_tp_opp.max(post_only_cap)
             } else {
                 base_tp_opp
@@ -1797,7 +1796,7 @@ mod hedge_exit_tests {
     }
 
     #[test]
-    fn profit_hedge_maker_preserves_rising_right_tail_and_hugs_on_near_settlement_or_pullback() {
+    fn profit_hedge_maker_arms_at_40_pct_and_covers_taker_entry_fee() {
         let mut core = make_dry_core_with_balance(dec!(200), true);
         // Factory backstop take_profit_pct = 100% -> for entry 0.35, base_tp_opp = 0.30.
         core.config.positions.exit.take_profit_pct = dec!(100);
@@ -1828,19 +1827,18 @@ mod hedge_exit_tests {
             OrderRole::Taker,
         );
 
-        // 1. Uninterrupted mid-rally (+65.7%: 0.35 -> 0.58, opp_ask = 0.43):
-        //    must keep resting at base_tp_opp (0.30) instead of prematurely capping
-        //    upside at opp_ask - 0.01 (0.42).
+        // 1. Modest gain below +40% (+28.6%: 0.35 -> 0.45, opp_ask = 0.56):
+        //    stays patiently at base_tp_opp (0.30) without capping normal breathing.
         core.book_snapshot(
             "tok_up",
-            vec![(dec!(0.58), dec!(100))],
-            vec![(dec!(0.59), dec!(100))],
+            vec![(dec!(0.45), dec!(100))],
+            vec![(dec!(0.46), dec!(100))],
             10_000,
         );
         core.book_snapshot(
             "tok_dn",
-            vec![(dec!(0.41), dec!(100))],
-            vec![(dec!(0.43), dec!(100))],
+            vec![(dec!(0.54), dec!(100))],
+            vec![(dec!(0.56), dec!(100))],
             10_000,
         );
         core.sync_hedge_exit_makers(10_000);
@@ -1848,7 +1846,100 @@ mod hedge_exit_tests {
         assert_eq!(m1.len(), 1);
         assert_eq!(m1[0].price, dec!(0.30));
 
-        // 2. Near-settlement surge (0.35 -> 0.86 >= 0.85, opp_ask = 0.15):
+        // 2. Once gain hits >= +40% (+42.9%: 0.35 -> 0.50, opp_ask = 0.51),
+        //    immediately steps 0%-fee Maker BUY to opp_ask - 0.01 = 0.50 while
+        //    momentum pushes into the passive bid (no dead pullback wait).
+        core.book_snapshot(
+            "tok_up",
+            vec![(dec!(0.50), dec!(100))],
+            vec![(dec!(0.51), dec!(100))],
+            13_000,
+        );
+        core.book_snapshot(
+            "tok_dn",
+            vec![(dec!(0.49), dec!(100))],
+            vec![(dec!(0.51), dec!(100))],
+            13_000,
+        );
+        core.sync_hedge_exit_makers(13_000);
+        let m_armed = core.ome.live_for("tok_dn", Side::Buy);
+        assert_eq!(m_armed.len(), 1);
+        assert_eq!(m_armed[0].price, dec!(0.50));
+
+        // 3. Entry-fee guard: when a Taker entry at 0.24 (fee ~0.013/share)
+        //    rallies >= +40% and then pulls back to 0.25 (opp_ask = 0.76),
+        //    max_profit_opp must subtract entry_fee_per_share so the resting
+        //    Maker BUY caps at 0.74 (not 0.75) and never fills at a net loss.
+        let mut core_fee = make_dry_core_with_balance(dec!(200), true);
+        core_fee.config.positions.exit.take_profit_pct = dec!(100);
+        let pos_fee = core_fee.positions.open(
+            OpenParams {
+                strategy: "reversion_fade_5m_maker".into(),
+                asset: "ETH".into(),
+                direction: SignalDirection::Up,
+                token_id: "tok_up".into(),
+                condition_id: "cond_eth_fee".into(),
+                entry_price: dec!(0.24),
+                was_maker: false,
+                target_exit_price: None,
+                expires_at_ms: 300_000,
+                account_id: crate::model::default_account_id(),
+                venue: String::new(),
+                partner_token_id: "tok_dn".into(),
+                round_duration_sec: 300,
+                round_slot: 100,
+            },
+            1_000,
+        );
+        let entry_fee_usd = crate::exit_policy::fee_schedule().fee_per_share(dec!(0.24)) * dec!(20);
+        core_fee.positions.apply_entry_fill(
+            &pos_fee.id,
+            dec!(20),
+            dec!(0.24),
+            entry_fee_usd,
+            OrderRole::Taker,
+        );
+        core_fee.book_snapshot(
+            "tok_up",
+            vec![(dec!(0.36), dec!(100))],
+            vec![(dec!(0.37), dec!(100))],
+            5_000,
+        );
+        let books = &core_fee.books;
+        let peak_books = |tok: &str| {
+            books
+                .get(tok)
+                .map(|b| crate::exit_policy::BookView::from_book(b, b.received_ms))
+        };
+        core_fee.positions.valuate(&peak_books, 5_000);
+        core_fee.book_snapshot(
+            "tok_up",
+            vec![(dec!(0.25), dec!(100))],
+            vec![(dec!(0.26), dec!(100))],
+            10_000,
+        );
+        core_fee.book_snapshot(
+            "tok_dn",
+            vec![(dec!(0.74), dec!(100))],
+            vec![(dec!(0.76), dec!(100))],
+            10_000,
+        );
+        core_fee.sync_hedge_exit_makers(10_000);
+        let m_fee = core_fee.ome.live_for("tok_dn", Side::Buy);
+        assert_eq!(m_fee.len(), 1);
+        let expected_cap = (Decimal::ONE
+            - dec!(0.24)
+            - crate::exit_policy::fee_schedule().fee_per_share(dec!(0.24))
+            - dec!(0.01))
+        .round_dp(2);
+        assert_eq!(m_fee[0].price, expected_cap);
+        assert!(
+            m_fee[0].price < dec!(0.75),
+            "entry-fee guard must cap opposite Maker BUY strictly below gross breakeven 0.75, got {}",
+            m_fee[0].price
+        );
+
+        // 4. Near-settlement surge (0.35 -> 0.86 >= 0.85, opp_ask = 0.15):
         //    steps passively to opp_ask - 0.01 = 0.14 to lock right-tail gain at 0% fee,
         //    and auto-merges into $1.00 collateral once filled.
         let mut core_hi = make_dry_core_with_balance(dec!(200), true);
@@ -1921,67 +2012,5 @@ mod hedge_exit_tests {
                 .iter()
                 .all(|t| t.exit_reason == ExitReason::Merge)
         );
-
-        // 3. Armed post-peak meaningful pullback while still profitable
-        //    (peak 0.50/+42.9% >= 15%, now 0.45 -> 10% drawdown >= 5% min_pullback,
-        //    opp_ask = 0.56): hugs `opp_ask - 0.01 = 0.55` to lock profit at 0% Maker fee.
-        let mut core_pb = make_dry_core_with_balance(dec!(200), true);
-        core_pb.config.positions.exit.take_profit_pct = dec!(100);
-        let pos_pb = core_pb.positions.open(
-            OpenParams {
-                strategy: "reversion_fade_5m_maker".into(),
-                asset: "ETH".into(),
-                direction: SignalDirection::Up,
-                token_id: "tok_up".into(),
-                condition_id: "cond_eth_5m".into(),
-                entry_price: dec!(0.35),
-                was_maker: false,
-                target_exit_price: None,
-                expires_at_ms: 300_000,
-                account_id: crate::model::default_account_id(),
-                venue: String::new(),
-                partner_token_id: "tok_dn".into(),
-                round_duration_sec: 300,
-                round_slot: 100,
-            },
-            1_000,
-        );
-        core_pb.positions.apply_entry_fill(
-            &pos_pb.id,
-            dec!(20),
-            dec!(0.35),
-            Decimal::ZERO,
-            OrderRole::Taker,
-        );
-        core_pb.book_snapshot(
-            "tok_up",
-            vec![(dec!(0.50), dec!(100))],
-            vec![(dec!(0.51), dec!(100))],
-            5_000,
-        );
-        let books = &core_pb.books;
-        let peak_books = |tok: &str| {
-            books
-                .get(tok)
-                .map(|b| crate::exit_policy::BookView::from_book(b, b.received_ms))
-        };
-        core_pb.positions.valuate(&peak_books, 5_000);
-        // Pull back 10% from peak 0.50 -> 0.45 (>= 5% min_pullback_pct), opp_ask = 0.56.
-        core_pb.book_snapshot(
-            "tok_up",
-            vec![(dec!(0.45), dec!(100))],
-            vec![(dec!(0.46), dec!(100))],
-            10_000,
-        );
-        core_pb.book_snapshot(
-            "tok_dn",
-            vec![(dec!(0.54), dec!(100))],
-            vec![(dec!(0.56), dec!(100))],
-            10_000,
-        );
-        core_pb.sync_hedge_exit_makers(10_000);
-        let m_pb = core_pb.ome.live_for("tok_dn", Side::Buy);
-        assert_eq!(m_pb.len(), 1);
-        assert_eq!(m_pb[0].price, dec!(0.55));
     }
 }

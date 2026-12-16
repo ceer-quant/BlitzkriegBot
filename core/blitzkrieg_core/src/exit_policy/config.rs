@@ -162,18 +162,27 @@ pub(super) const BOOK_TRUST_SEC: i64 = QUOTE_TRUST_SEC * 2;
 /// `holder_stop_pct` or opt into any conditional guard hot via `risk.setExit`.
 pub const HOLDS_STOP_PCT: Decimal = dec!(60);
 
-/// Default unrealized profit (%) that arms hold-to-settlement profit-lock
-/// protection (`30%` armed -> `+5%` lock floor when `time_left_sec > 30s`).
-/// Operators can tune or disable (`0`) hot via `risk.setExit`.
-pub const DEFAULT_HOLDER_BREAKEVEN_TRIGGER_PCT: Decimal = dec!(30);
+/// Default unrealized profit (%) that arms hold-to-settlement Taker
+/// breakeven-lock protection (`0` = disabled by default: on cheap 5m binary
+/// options, a fixed `+5%` taker breakeven trigger pays ~9-10% round-trip taker
+/// fees and chops normal noise into net losses; profit protection is handled by
+/// the 0%-fee profit-hedge Maker at `+40%` plus `65%/25%` trailing backstop).
+/// Operators can still opt in hot via `risk.setExit`.
+pub const DEFAULT_HOLDER_BREAKEVEN_TRIGGER_PCT: Decimal = Decimal::ZERO;
 
-/// Profit-lock floor (%) above entry once `holder_breakeven_trigger_pct` is
-/// armed (`+5%`), covering exit fee and spread so locked winners close positive.
+/// Profit-lock floor (%) above entry when an operator explicitly enables
+/// `holder_breakeven_trigger_pct > 0`.
 pub const HOLDER_BREAKEVEN_LOCK_FLOOR_PCT: Decimal = dec!(5);
 
 /// Minimum remaining round time (seconds) required for hold-to-settlement
 /// profit-lock to fire (`30s`), protecting near-expiry 0%-fee settlement.
 pub const HOLDER_BREAKEVEN_MIN_TIME_LEFT_SEC: i64 = 30;
+
+/// Unrealized profit (%) at which the passive 0%-fee opposite-leg profit-hedge
+/// Maker (`exit-hedge-maker:`) steps immediately to `opp_best_ask - 0.01`
+/// (calibrated on 17h real `l2-delay` replay: captures peak-side liquidity at
+/// 0% exit fee while guaranteeing net profit after entry fee).
+pub const HOLDER_PROFIT_HEDGE_MAKER_ARM_PCT: Decimal = dec!(40);
 
 /// Minimum peak unrealized profit (%) before a hold-to-settlement position arms
 /// trailing take-profit (`65%`), preventing 2-3c spread noise on cheap binary

@@ -1020,8 +1020,8 @@ fn exit_readout_carries_the_maker_first_gate() {
     );
     assert_eq!(
         e.get("holderBreakevenTriggerPct"),
-        Some(&serde_json::json!("30")),
-        "holderBreakevenTriggerPct defaults to 30% profit-lock"
+        Some(&serde_json::json!("0")),
+        "holderBreakevenTriggerPct defaults to 0 (disabled)"
     );
 
     // Hot-writable mirrors hot-read: flip the knob, readout follows.
@@ -1048,7 +1048,7 @@ fn factory_default_exit_toggles_are_enabled() {
     assert!(cfg.strategy_exit_maker_first);
     assert_eq!(cfg.holder_stop_pct, dec!(60));
     assert_eq!(cfg.floor_stop_price, dec!(0.15));
-    assert_eq!(cfg.holder_breakeven_trigger_pct, dec!(30));
+    assert_eq!(cfg.holder_breakeven_trigger_pct, Decimal::ZERO);
     assert!(!cfg.simple_exit_enabled);
     assert!(cfg.dynamic_stop_enabled);
     assert!(cfg.tight_stop_enabled);
@@ -1380,7 +1380,7 @@ fn holder_breakeven_lock_protects_reversals_after_18_pct_gain_with_wick_guard() 
         ExitConfig::default()
             .holder_view()
             .holder_breakeven_trigger_pct,
-        dec!(30)
+        Decimal::ZERO
     );
     let hv = ExitConfig {
         holder_breakeven_trigger_pct: dec!(18),
