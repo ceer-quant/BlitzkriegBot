@@ -772,3 +772,62 @@ fn disabling_spread_arb_stops_its_entries() {
         "re-enabling restores entries"
     );
 }
+
+#[test]
+fn directional_taker_reason_submits_direct_capped_taker_while_preserving_other_modes() {
+    let mut cfg = cfg();
+    cfg.scanner.min_round_age_sec = 0;
+    let mut e = engine_from(cfg);
+    e.register_user_strategy(
+        Box::new(DipBuyer::exempting(
+            "obi_pressure_5m_maker",
+            dec!(0.45),
+            &["BTC"],
+            GateExemptions {
+                timing: true,
+                momentum: true,
+                timing_min_time_left_sec: None,
+            },
+        )),
+        "test".into(),
+    )
+    .unwrap();
+    assert!(e.set_strategy_enabled("obi_pressure_5m_maker", true));
+    let now = 1_000_000i64;
+    e.on_data(DataEvent::RoundMarkets {
+        markets: vec![market(1_800_000)],
+        now_ms: now,
+    });
+    trend_then_dip(&mut e, "up", now);
+
+    // 1. Directional `*-taker` crossing signal -> direct FillPolicy::Taker capped at +2c.
+    let mut taker_sig = scoped_signal(DEFAULT_ACCT, "up");
+    taker_sig.strategy = "obi_pressure_5m_maker".into();
+    taker_sig.price = dec!(0.40);
+    taker_sig.reason = "obi-pressure-5m-taker".into();
+    let orders = e.submit_candidate_orders_for_test(vec![taker_sig], now + 12_000);
+    assert_eq!(orders.len(), 1);
+    assert_eq!(orders[0].mode, crate::model::FillPolicy::Taker);
+    assert_eq!(orders[0].price, dec!(0.42));
+
+    // 2. Prefix `late-taker` keeps its exact explicit price without adding +2c.
+    let mut late_sig = scoped_signal(DEFAULT_ACCT, "down");
+    late_sig.strategy = "obi_pressure_5m_maker".into();
+    late_sig.price = dec!(0.85);
+    late_sig.reason = "late-taker-lockin".into();
+    let late_orders = e.submit_candidate_orders_for_test(vec![late_sig], now + 12_001);
+    assert_eq!(late_orders.len(), 1);
+    assert_eq!(late_orders[0].mode, crate::model::FillPolicy::Taker);
+    assert_eq!(late_orders[0].price, dec!(0.85));
+
+    // 3. Plain non-taker reason retains MakerThenTaker at exact quoted price.
+    let mut mtt_sig = scoped_signal("paper", "up");
+    e.set_account_trading("paper", true);
+    mtt_sig.strategy = "obi_pressure_5m_maker".into();
+    mtt_sig.price = dec!(0.40);
+    mtt_sig.reason = "obi-passive".into();
+    let mtt_orders = e.submit_candidate_orders_for_test(vec![mtt_sig], now + 12_002);
+    assert_eq!(mtt_orders.len(), 1);
+    assert_eq!(mtt_orders[0].mode, crate::model::FillPolicy::MakerThenTaker);
+    assert_eq!(mtt_orders[0].price, dec!(0.40));
+}
