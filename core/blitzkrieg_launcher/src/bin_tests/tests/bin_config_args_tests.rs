@@ -977,3 +977,15 @@ fn a_non_numeric_orderbook_staleness_budget_is_rejected_at_parse() {
     assert!("".trim().parse::<i64>().is_err());
     assert!(" 8000 ".trim().parse::<i64>().is_ok());
 }
+
+#[test]
+fn backtest_rejects_auto_route_combined_with_explicit_enable_strategy() {
+    assert!(backtest_auto_route_conflict(false, &[]).is_none());
+    assert!(backtest_auto_route_conflict(true, &[]).is_none());
+    assert!(backtest_auto_route_conflict(false, &["mined_calm_late_lockin".to_string()]).is_none());
+    let why = backtest_auto_route_conflict(true, &["mined_calm_late_lockin".to_string()])
+        .expect("combining --auto-route and --enable-strategy must be rejected");
+    assert!(why.contains("--auto-route"));
+    assert!(why.contains("--enable-strategy"));
+    assert!(why.contains("mined_calm_late_lockin"));
+}
