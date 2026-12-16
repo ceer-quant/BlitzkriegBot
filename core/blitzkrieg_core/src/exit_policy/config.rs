@@ -163,9 +163,9 @@ pub(super) const BOOK_TRUST_SEC: i64 = QUOTE_TRUST_SEC * 2;
 pub const HOLDS_STOP_PCT: Decimal = dec!(60);
 
 /// Default unrealized profit (%) that arms hold-to-settlement profit-lock
-/// protection (`0` = disabled by default so convexity winners are not cut
-/// short by a mid-round wick; operators can opt in hot via `risk.setExit`).
-pub const DEFAULT_HOLDER_BREAKEVEN_TRIGGER_PCT: Decimal = Decimal::ZERO;
+/// protection (`30%` armed -> `+5%` lock floor when `time_left_sec > 30s`).
+/// Operators can tune or disable (`0`) hot via `risk.setExit`.
+pub const DEFAULT_HOLDER_BREAKEVEN_TRIGGER_PCT: Decimal = dec!(30);
 
 /// Profit-lock floor (%) above entry once `holder_breakeven_trigger_pct` is
 /// armed (`+5%`), covering exit fee and spread so locked winners close positive.
@@ -177,25 +177,24 @@ pub const HOLDER_BREAKEVEN_MIN_TIME_LEFT_SEC: i64 = 30;
 
 impl ExitConfig {
     /// The config-in-force for a position whose strategy declared
-    /// hold-to-settlement: pure settlement-first (`0%` default stop, `0%`
-    /// breakeven lock, `floor_stop_price = 0`, `ceiling_tp_price = 0`,
-    /// `min_time_left_sec = 0`, trailing/ratchet off) so positions ride to
-    /// 0%-fee binary settlement (`$1.00`/`$0.00`). If an operator explicitly
-    /// sets a positive `holder_stop_pct` via `risk.setExit`, the stop stays
-    /// FLAT at that width across time-to-expiry.
+    /// hold-to-settlement: disables fixed TP, floor/ceiling taker exits,
+    /// ratchet, and `min_time_left_sec` while honoring `holder_stop_pct`,
+    /// `holder_breakeven_trigger_pct`, and `trailing_enabled` so strong
+    /// winners can ride to 0%-fee `$1.00` settlement yet protect floating
+    /// profit on sharp pullbacks instead of reversing into tail stop-losses.
     pub fn holder_view(&self) -> ExitConfig {
         ExitConfig {
             stop_loss_pct: self.holder_stop_pct,
             stop_min_pct: self.holder_stop_pct,
             tight_stop_pct: self.holder_stop_pct,
-            // Pure @almach hold-to-settlement: disable mid-round fixed TP and
-            // floor/ceiling taker exits so binary convexity winners ride to
-            // 0%-fee `$1.00` settlement instead of getting capped at `+100%`.
+            // Hold-to-settlement: disable mid-round fixed TP and floor/ceiling
+            // taker exits so uninterrupted winners ride to 0%-fee `$1.00`
+            // settlement, while inheriting `trailing_enabled` and
+            // `holder_breakeven_trigger_pct` to lock gains on sharp pullbacks.
             take_profit_pct: Decimal::ZERO,
             ceiling_tp_price: Decimal::ZERO,
             floor_stop_price: Decimal::ZERO,
             simple_exit_enabled: true,
-            trailing_enabled: false,
             ratchet_enabled: false,
             // Hold-to-settlement strategies enter near expiry (5-90s left) and
             // intend to hold to $1 settlement; the scanner's `min_time_left_sec`
