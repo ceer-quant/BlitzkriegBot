@@ -1072,7 +1072,7 @@ impl Core {
             venue_halts: VenueHalts::default(),
             last_error: None,
             persist_positions_failures: Arc::new(std::sync::atomic::AtomicU32::new(0)),
-            recon_watermark_ms: 0,
+            recon_dedup: crate::position_db::ReconDedupState::default(),
             boot_replayed_journal,
             last_self_check: None,
             applied_log,

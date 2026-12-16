@@ -611,3 +611,271 @@ fn venue_trade_without_account_is_rejected_not_folded() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn cross_venue_independent_external_sells_do_not_drop_earlier_or_equal_timestamps() {
+    let now = 1_000_000;
+    for (a_first, b_ms) in [(false, 99), (true, 99), (true, 100), (true, 101)] {
+        let mut a = account("default");
+        let mut b = account("paper");
+        a.venue = "polymarket".into();
+        b.venue = "kalshi".into();
+        let book = crate::account::AccountLedgers::new(
+            vec![a, b],
+            crate::account::AccountId::from("default"),
+        );
+        let mut c = Core::with_account_book(
+            CoreConfig {
+                risk: RiskConfig {
+                    max_order_notional: SEED,
+                    ..Default::default()
+                },
+                dry_seed_balance: SEED,
+                auto_exits_enabled: false,
+                trade_log_path: None,
+                order_log_path: None,
+                position_log_path: None,
+                ..Default::default()
+            },
+            book,
+        );
+        for (acct, token) in [("default", "tok-A"), ("paper", "tok-B")] {
+            let mut req = order_for(acct, token, dec!(0.40), dec!(2000));
+            req.token_id = token.into();
+            req.condition_id = format!("cond-{token}");
+            let (id, _) = c.place_pending(req, now).unwrap();
+            c.confirm_live(&id, now).unwrap();
+            let mut f = fill_for(&id, &format!("entry-{acct}"), acct, dec!(0.40), dec!(2000));
+            f.token_id = token.into();
+            c.ingest_fill(f, now + 1).unwrap();
+            assert_eq!(balance_of(&c, acct), dec!(9200));
+        }
+        let sell = |acct: &str, token: &str, trade: &str, offset: i64, at: i64| {
+            let mut row = VenueTradeSpec {
+                venue_order_id: &format!("order-{token}"),
+                trade_id: trade,
+                side: Side::Sell,
+                size: dec!(2000),
+                price: dec!(0.60),
+                ts_ms: now + offset,
+                maker: true,
+                account: Some(acct),
+            }
+            .build();
+            row.token_id = token.into();
+            crate::reconcile::VenueSnapshot {
+                open_order_ids: vec![],
+                trades: vec![row],
+                now_ms: now + at,
+            }
+        };
+        if a_first {
+            c.reconcile_for_venue(sell("default", "tok-A", "sell-A", 100, 200), "polymarket")
+                .unwrap();
+            assert_eq!(balance_of(&c, "default"), dec!(10400));
+        }
+        let result = c
+            .reconcile_for_venue(sell("paper", "tok-B", "sell-B", b_ms, 250), "kalshi")
+            .unwrap();
+        assert_eq!(result.unknown_fills.len(), 1);
+        assert!(
+            open_snapshot(&c, "paper").is_none(),
+            "paper position must close for a_first={a_first}, b_ms={b_ms}"
+        );
+        assert_eq!(
+            balance_of(&c, "paper"),
+            dec!(10400),
+            "paper cash must credit 10400 for a_first={a_first}, b_ms={b_ms}"
+        );
+
+        // Replaying the exact same sell on kalshi must be strictly idempotent.
+        c.reconcile_for_venue(sell("paper", "tok-B", "sell-B", b_ms, 300), "kalshi")
+            .unwrap();
+        assert_eq!(
+            balance_of(&c, "paper"),
+            dec!(10400),
+            "replaying sell-B must not double-credit cash"
+        );
+    }
+}
+
+#[test]
+fn same_venue_out_of_order_and_same_millisecond_external_fills_all_apply_once() {
+    let now = 2_000_000;
+    let mut c = two_book_core(None);
+    for (token, size) in [("tok-1", dec!(100)), ("tok-2", dec!(100))] {
+        let mut req = order_for("default", token, dec!(0.40), size);
+        req.token_id = token.into();
+        req.condition_id = format!("cond-{token}");
+        let (id, _) = c.place_pending(req, now).unwrap();
+        c.confirm_live(&id, now).unwrap();
+        let mut f = fill_for(&id, &format!("entry-{token}"), "default", dec!(0.40), size);
+        f.token_id = token.into();
+        c.ingest_fill(f, now + 1).unwrap();
+    }
+    // Spent 80 USD total (200 shares @ 0.40, maker 0 fee).
+    assert_eq!(balance_of(&c, "default"), dec!(9920));
+
+    let make_sell = |token: &str, trade: &str, size: Decimal, ts_ms: i64| {
+        let mut row = VenueTradeSpec {
+            venue_order_id: &format!("ext-{token}"),
+            trade_id: trade,
+            side: Side::Sell,
+            size,
+            price: dec!(0.60),
+            ts_ms,
+            maker: true,
+            account: Some("default"),
+        }
+        .build();
+        row.token_id = token.into();
+        row
+    };
+
+    // Sweep 1: partial sell of 40 shares on tok-1 at now + 100.
+    let s1 = crate::reconcile::VenueSnapshot {
+        open_order_ids: vec![],
+        trades: vec![make_sell("tok-1", "t-100-a", dec!(40), now + 100)],
+        now_ms: now + 150,
+    };
+    c.reconcile_for_venue(s1, "polymarket").unwrap();
+    assert_eq!(balance_of(&c, "default"), dec!(9944));
+
+    // Sweep 2: replays t-100-a, adds same-ms split fill t-100-b (60 shares on tok-1),
+    // AND delivers an earlier out-of-order fill t-99 (100 shares on tok-2 at now + 99).
+    let s2 = crate::reconcile::VenueSnapshot {
+        open_order_ids: vec![],
+        trades: vec![
+            make_sell("tok-1", "t-100-a", dec!(40), now + 100),
+            make_sell("tok-1", "t-100-b", dec!(60), now + 100),
+            make_sell("tok-2", "t-99", dec!(100), now + 99),
+        ],
+        now_ms: now + 200,
+    };
+    c.reconcile_for_venue(s2, "polymarket").unwrap();
+    assert!(
+        c.positions().open_positions().is_empty(),
+        "both tok-1 (same-ms split) and tok-2 (out-of-order late fill) must close"
+    );
+    // 9920 + 200 * 0.60 = 10040.
+    assert_eq!(balance_of(&c, "default"), dec!(10040));
+
+    // Sweep 3: replaying all three must be a complete no-op.
+    let s3 = crate::reconcile::VenueSnapshot {
+        open_order_ids: vec![],
+        trades: vec![
+            make_sell("tok-1", "t-100-a", dec!(40), now + 100),
+            make_sell("tok-1", "t-100-b", dec!(60), now + 100),
+            make_sell("tok-2", "t-99", dec!(100), now + 99),
+        ],
+        now_ms: now + 250,
+    };
+    c.reconcile_for_venue(s3, "polymarket").unwrap();
+    assert_eq!(balance_of(&c, "default"), dec!(10040));
+}
+
+#[test]
+fn external_fill_dedup_persists_across_restart_and_honors_legacy_watermark() {
+    let dir = std::env::temp_dir().join(format!("recon-restart-dedup-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let pos_path = dir.join("positions.jsonl");
+    let now = 3_000_000;
+
+    let make_core = || {
+        let mut a = account("default");
+        let mut b = account("paper");
+        a.venue = "polymarket".into();
+        b.venue = "kalshi".into();
+        let book = crate::account::AccountLedgers::new(
+            vec![a, b],
+            crate::account::AccountId::from("default"),
+        );
+        Core::with_account_book(
+            CoreConfig {
+                risk: RiskConfig {
+                    max_order_notional: SEED,
+                    ..Default::default()
+                },
+                dry_seed_balance: SEED,
+                auto_exits_enabled: false,
+                trade_log_path: None,
+                order_log_path: None,
+                position_log_path: Some(pos_path.to_string_lossy().into_owned()),
+                ..Default::default()
+            },
+            book,
+        )
+    };
+
+    let sell = |acct: &str, token: &str, trade: &str, ts_ms: i64, at: i64| {
+        let mut row = VenueTradeSpec {
+            venue_order_id: &format!("ext-{token}"),
+            trade_id: trade,
+            side: Side::Sell,
+            size: dec!(100),
+            price: dec!(0.60),
+            ts_ms,
+            maker: true,
+            account: Some(acct),
+        }
+        .build();
+        row.token_id = token.into();
+        crate::reconcile::VenueSnapshot {
+            open_order_ids: vec![],
+            trades: vec![row],
+            now_ms: at,
+        }
+    };
+
+    // Boot 1: both accounts open and close externally on different venues.
+    {
+        let mut c1 = make_core();
+        for (acct, token) in [("default", "tok-A"), ("paper", "tok-B")] {
+            let mut req = order_for(acct, token, dec!(0.40), dec!(100));
+            req.token_id = token.into();
+            req.condition_id = format!("cond-{token}");
+            let (id, _) = c1.place_pending(req, now).unwrap();
+            c1.confirm_live(&id, now).unwrap();
+            let mut f = fill_for(&id, &format!("entry-{acct}"), acct, dec!(0.40), dec!(100));
+            f.token_id = token.into();
+            c1.ingest_fill(f, now + 1).unwrap();
+        }
+        c1.reconcile_for_venue(
+            sell("default", "tok-A", "sell-A", now + 100, now + 200),
+            "polymarket",
+        )
+        .unwrap();
+        c1.reconcile_for_venue(
+            sell("paper", "tok-B", "sell-B", now + 99, now + 250),
+            "kalshi",
+        )
+        .unwrap();
+        assert_eq!(balance_of(&c1, "default"), dec!(10020));
+        assert_eq!(balance_of(&c1, "paper"), dec!(10020));
+    }
+
+    // Boot 2: fresh core restores dedup state from `.recon`; replaying both fills
+    // must NOT re-park or re-apply them, while a new fill on either venue still works.
+    {
+        let mut c2 = make_core();
+        c2.restore_positions().unwrap();
+        c2.reconcile_for_venue(
+            sell("default", "tok-A", "sell-A", now + 100, now + 500),
+            "polymarket",
+        )
+        .unwrap();
+        c2.reconcile_for_venue(
+            sell("paper", "tok-B", "sell-B", now + 99, now + 550),
+            "kalshi",
+        )
+        .unwrap();
+        assert!(
+            c2.unverified_exposure_report().parked.is_empty(),
+            "replayed post-restart fills must be deduped instead of parked as UnknownPosition"
+        );
+        assert_eq!(balance_of(&c2, "default"), SEED);
+        assert_eq!(balance_of(&c2, "paper"), SEED);
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

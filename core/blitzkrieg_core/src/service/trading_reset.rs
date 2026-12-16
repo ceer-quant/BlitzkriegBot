@@ -385,7 +385,12 @@ impl Core {
         // 结算簿键无账户归属，保持整簿重置 —— 账户维清算绝不产生跨账户
         // claims 复活。
         self.settlement = crate::settlement::SettlementBook::new(None);
-        self.recon_watermark_ms = 0;
+        let single_account = self.accounts.account_list().len() <= 1;
+        self.recon_dedup
+            .clear_account(account_id.as_str(), single_account);
+        if let Some(db) = self.position_db.as_ref() {
+            db.save_recon_state(&self.recon_dedup);
+        }
 
         // 记账审计与交易记录同生共死：trade_db 清零后，带着旧 realized 的锚点
         // 会让 trade_ledger_identity 永久假红（锚点不动但账目已归零），

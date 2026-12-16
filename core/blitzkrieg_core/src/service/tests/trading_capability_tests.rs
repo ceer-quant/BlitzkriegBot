@@ -678,7 +678,8 @@ fn manual_venue_close_reconciles_the_position() {
         seed - cost - entry_fee + dec!(6) - fee,
         "the ledger must reflect the cash the manual close actually moved"
     );
-    assert_eq!(c.recon_watermark_ms, 2_000);
+    assert_eq!(c.recon_dedup.max_watermark_ms(), 2_000);
+    assert_eq!(c.recon_dedup.scope_watermark_ms("", Some("default")), 2_000);
 
     // Idempotent: replaying the same sweep must not double-count.
     let snap2 = crate::reconcile::VenueSnapshot {

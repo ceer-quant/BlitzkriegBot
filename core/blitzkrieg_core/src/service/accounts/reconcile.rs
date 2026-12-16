@@ -795,38 +795,52 @@ impl Core {
     /// `positions.unverified_exposure` and raises a `RiskAlert` — an unknown
     /// owner is a first-class state, never a default (L4).
     ///
-    /// Dedup is a persisted watermark: only fills strictly newer than the last
-    /// applied one count, so a restart cannot re-apply what the sweep still
-    /// reports. The watermark advances over parked rows too — they are booked
-    /// in the unverified-exposure report, and re-parking them every sweep would
-    /// turn one unknown into a permanent alert storm.
+    /// Dedup is persisted per `(venue, account)` scope using stable fill
+    /// identities (primary `trade_id`, falling back to a deterministic fill
+    /// fingerprint when `trade_id` is empty), so cross-venue, multi-account,
+    /// same-millisecond, and late out-of-order external fills are never dropped
+    /// by another scope's newer timestamp while replays remain strictly
+    /// idempotent across restarts. Parked rows are recorded too so an
+    /// unattributed fill is reported once rather than turning into an alert
+    /// storm.
     ///
     /// F2 still truncates an attributed SELL to the inventory it can actually
     /// prove (size AND proceeds), so a mis-sized venue row cannot mint cash.
-    /// #175: the attribution VERDICT seam. `pub(crate)` (not `pub(super)`):
-    /// the falsification tests live in `service::tests::reconcile_attribution_tests`
-    /// and must assert the verdict directly — the skill under test is the
-    /// refusal, not just its report row.
     pub(crate) fn apply_external_fills(
         &mut self,
         fills: &[crate::reconcile::VenueTrade],
         venue: &str,
         now_ms: i64,
     ) -> Vec<crate::reconcile::FoldVerdict> {
+        use crate::position_db::ReconDedupState;
         use crate::reconcile::{FoldVerdict, UnattributedFill, UnattributedReason};
 
         if fills.is_empty() {
             return Vec::new();
         }
-        let fresh: Vec<&crate::reconcile::VenueTrade> = fills
-            .iter()
-            .filter(|t| t.ts_ms > self.recon_watermark_ms)
-            .collect();
-        if fresh.is_empty() {
-            return Vec::new();
-        }
-        let mut verdicts: Vec<FoldVerdict> = Vec::with_capacity(fresh.len());
-        for t in &fresh {
+        let mut verdicts: Vec<FoldVerdict> = Vec::with_capacity(fills.len());
+        let mut mutated = false;
+        for t in fills {
+            let acct_str = t.account.as_ref().map(|a| a.as_str());
+            let fill_key = ReconDedupState::fill_key(
+                &t.trade_id,
+                &t.venue_order_id,
+                t.token_id.as_str(),
+                t.side,
+                t.ts_ms,
+                t.size,
+                t.price,
+            );
+            if self
+                .recon_dedup
+                .is_seen(venue, acct_str, &fill_key, t.ts_ms)
+            {
+                continue;
+            }
+            self.recon_dedup
+                .mark_seen(venue, acct_str, fill_key, t.ts_ms);
+            mutated = true;
+
             // A venue row with no account cannot be attributed at all. This
             // check runs BEFORE the side split: an unattributed BUY used to be
             // force-landed on `default`, and an unattributed SELL used to be
@@ -855,14 +869,8 @@ impl Core {
                 }
             }
         }
-        let new_mark = fresh
-            .iter()
-            .map(|t| t.ts_ms)
-            .max()
-            .unwrap_or(self.recon_watermark_ms);
-        self.recon_watermark_ms = self.recon_watermark_ms.max(new_mark);
-        if let Some(db) = self.position_db.as_ref() {
-            db.save_watermark(self.recon_watermark_ms);
+        if mutated && let Some(db) = self.position_db.as_ref() {
+            db.save_recon_state(&self.recon_dedup);
         }
         verdicts
     }
