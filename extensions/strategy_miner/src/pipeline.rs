@@ -27,7 +27,7 @@ use crate::stone_verifier::{
 };
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, BufWriter, Write};
 use std::path::{Path, PathBuf};
@@ -817,9 +817,14 @@ pub async fn run_mining_cycle(cfg: &MiningConfig) -> Result<MiningCycleReport> {
     // 5. Emit compliant signed Lua packages for all pre-screened candidates
     let decimal_lib = load_decimal_lib(&cfg.lua_strategy_dir);
     let mut candidate_names = Vec::with_capacity(screened.len());
+    let mut newly_created_candidates = BTreeSet::new();
     let mut genome_by_name = std::collections::HashMap::new();
     for (g, m) in &screened {
+        let existed_before = cfg.lua_strategy_dir.join(&g.id).exists();
         emit_strategy_package(g, &cfg.lua_strategy_dir, &decimal_lib, Some(m), now_ms)?;
+        if !existed_before {
+            newly_created_candidates.insert(g.id.clone());
+        }
         candidate_names.push(g.id.clone());
         genome_by_name.insert(g.id.clone(), g.clone());
     }
@@ -855,7 +860,8 @@ pub async fn run_mining_cycle(cfg: &MiningConfig) -> Result<MiningCycleReport> {
         );
         apply_multiple_testing_correction(&mut metrics, cumulative_trials, &cfg.gate);
         deduplicate_correlated_winners(&mut metrics, &cfg.gate);
-        let pruned = prune_failed_candidates(&cfg.lua_strategy_dir, &metrics)?;
+        let pruned =
+            prune_failed_candidates(&cfg.lua_strategy_dir, &metrics, &newly_created_candidates)?;
         (metrics, pruned)
     };
 
@@ -1358,5 +1364,286 @@ mod tests {
                 "mined_cand_collinear_child".to_string(),
             ]
         );
+    }
+
+    #[cfg(unix)]
+    fn write_synthetic_30_round_corpus(path: &Path) {
+        let mut out = String::new();
+        for i in 0..30_i64 {
+            let t = 1_800_000_000_000_i64 + 300_000 * i;
+            let a = format!("{}", 10_000 + 2 * i);
+            let b = format!("{}", 10_001 + 2 * i);
+            let cid = format!("0x{:064x}", 1000 + i);
+            let qid = format!("0x{:064x}", 2000 + i);
+            out.push_str(&format!(
+                "{{\"at\":{t},\"k\":\"round\",\"m\":[{{\"asset\":\"BTC\",\"conditionId\":\"{cid}\",\"downPrice\":0.3,\"downTokenId\":\"{b}\",\"expiresAtMs\":{},\"negRisk\":false,\"question\":\"BTC Up or Down?\",\"questionId\":\"{qid}\",\"roundSlot\":{},\"roundDurationSec\":300,\"upPrice\":0.7,\"upTokenId\":\"{a}\",\"venue\":\"polymarket\"}}]}}\n",
+                t + 300_000,
+                t / 300_000 + 1
+            ));
+            for dt in (0..300_i64).step_by(5) {
+                let spot_t = t + dt * 1_000 + 2;
+                let book_t = t + dt * 1_000 + 3;
+                let u = if dt < 290 { 70_i64 } else { 97_i64 };
+                let dn = 99 - u;
+                out.push_str(&format!(
+                    "{{\"at\":{spot_t},\"k\":\"spot\",\"s\":\"BTC\",\"p\":\"{}\"}}\n",
+                    90_000 + dt
+                ));
+                out.push_str(&format!(
+                    "{{\"at\":{book_t},\"k\":\"books\",\"books\":[{{\"t\":\"{a}\",\"b\":[[\"{:.2}\",\"100\"]],\"a\":[[\"{:.2}\",\"100\"]]}},{{\"t\":\"{b}\",\"b\":[[\"{:.2}\",\"100\"]],\"a\":[[\"{:.2}\",\"100\"]]}}]}}\n",
+                    u as f64 / 100.0,
+                    (u + 1) as f64 / 100.0,
+                    dn as f64 / 100.0,
+                    (dn + 1) as f64 / 100.0
+                ));
+            }
+        }
+        fs::write(path, out).unwrap();
+    }
+
+    #[cfg(unix)]
+    fn write_executable_script(path: &Path, body: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        fs::write(path, body).unwrap();
+        let mut perms = fs::metadata(path).unwrap().permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(path, perms).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn run_mining_cycle_preserves_existing_pool_and_prunes_only_newly_created_failures() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "bk_miner_preserve_pool_{}_{}",
+            std::process::id(),
+            nanos
+        ));
+        let lua_dir = root.join("strategies_lua");
+        let state_dir = root.join("state");
+        let corpus_path = root.join("corpus.jsonl");
+        let fake_bin = root.join("fake-blitzkrieg-core.sh");
+        fs::create_dir_all(&lua_dir).unwrap();
+        fs::create_dir_all(&state_dir).unwrap();
+
+        let existing_pool = [
+            "obi_pressure_5m_maker",
+            "pair_tight_5m_maker",
+            "reversion_fade_5m_maker",
+        ];
+        for name in existing_pool {
+            let d = lua_dir.join(name);
+            fs::create_dir_all(&d).unwrap();
+            fs::write(d.join("manifest.json"), format!("{{\"name\":\"{name}\"}}")).unwrap();
+        }
+        write_synthetic_30_round_corpus(&corpus_path);
+        write_executable_script(
+            &fake_bin,
+            r#"#!/bin/sh
+set -eu
+report=""
+no_state=0
+enabled=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --auto-route)
+      echo "unexpected --auto-route" >&2
+      exit 11
+      ;;
+    --no-strategy-state)
+      no_state=1
+      shift
+      ;;
+    --enable-strategy)
+      enabled="$enabled $2"
+      shift 2
+      ;;
+    --backtest-report)
+      report="$2"
+      shift 2
+      ;;
+    *)
+      shift
+      ;;
+  esac
+done
+if [ "$no_state" -ne 1 ]; then
+  echo "missing --no-strategy-state" >&2
+  exit 12
+fi
+mkdir -p "$(dirname "$report")"
+{
+  printf '{"forcedDry":true,"strategies":['
+  first=1
+  for s in $enabled; do
+    if [ "$first" -eq 0 ]; then printf ','; fi
+    first=0
+    printf '{"name":"%s","enabled":true,"closedTrades":0,"wins":0,"losses":0,"netPnlUsd":0.0,"feesUsd":0.0,"ordersRejected":0}' "$s"
+  done
+  printf '],"tradeLines":[]}\n'
+} > "$report"
+"#,
+        );
+
+        let cfg = MiningConfig {
+            corpus_path: Some(corpus_path.clone()),
+            archive_dir: None,
+            lua_strategy_dir: lua_dir.clone(),
+            blitzkrieg_bin: fake_bin.clone(),
+            kernel_socket: None,
+            state_dir: state_dir.clone(),
+            round_sec: 300,
+            stone_tick_ms: 1000,
+            stone_batch_size: 4,
+            max_candidates: 1,
+            max_per_regime: 4,
+            mutations_per_champion: 0,
+            gate: AcceptanceGate::default(),
+            auto_enable_in_kernel: false,
+            enable_shadow_evolution: false,
+            skip_stone_verify: false,
+            loop_interval_sec: None,
+            min_taker_slippage_px: 0.0,
+            min_maker_adverse_cost_px: 0.0,
+            min_active_strategies: 0,
+        };
+
+        // Cycle 1: candidate directory is newly created, fails min_trades, and is pruned;
+        // every pre-existing original strategy directory stays intact.
+        let rep1 = run_mining_cycle(&cfg).await.unwrap();
+        assert_eq!(rep1.pre_screened.len(), 1);
+        let cand_id = rep1.pre_screened[0].genome_id.clone();
+        assert_eq!(rep1.pruned_candidates, vec![cand_id.clone()]);
+        assert!(!lua_dir.join(&cand_id).exists());
+        for name in existing_pool {
+            assert!(
+                lua_dir.join(name).join("manifest.json").is_file(),
+                "original strategy {name} must be preserved"
+            );
+        }
+
+        // Cycle 2: if a directory with that candidate's name already existed before the cycle,
+        // failing Stone must NEVER delete the pre-existing directory.
+        fs::create_dir_all(lua_dir.join(&cand_id)).unwrap();
+        fs::write(lua_dir.join(&cand_id).join("keep.marker"), "preexisting").unwrap();
+        let rep2 = run_mining_cycle(&cfg).await.unwrap();
+        assert!(
+            rep2.pruned_candidates.is_empty(),
+            "pre-existing directory must not be pruned: {:?}",
+            rep2.pruned_candidates
+        );
+        assert!(lua_dir.join(&cand_id).join("keep.marker").is_file());
+        for name in existing_pool {
+            assert!(lua_dir.join(name).join("manifest.json").is_file());
+        }
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn run_mining_cycle_aborts_without_pruning_on_stone_identity_mismatch() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "bk_miner_mismatch_guard_{}_{}",
+            std::process::id(),
+            nanos
+        ));
+        let lua_dir = root.join("strategies_lua");
+        let state_dir = root.join("state");
+        let corpus_path = root.join("corpus.jsonl");
+        let fake_bin = root.join("fake-mismatch-core.sh");
+        fs::create_dir_all(&lua_dir).unwrap();
+        fs::create_dir_all(&state_dir).unwrap();
+
+        for name in ["obi_pressure_5m_maker", "pair_tight_5m_maker"] {
+            let d = lua_dir.join(name);
+            fs::create_dir_all(&d).unwrap();
+            fs::write(d.join("manifest.json"), format!("{{\"name\":\"{name}\"}}")).unwrap();
+        }
+        write_synthetic_30_round_corpus(&corpus_path);
+        write_executable_script(
+            &fake_bin,
+            r#"#!/bin/sh
+set -eu
+report=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --backtest-report)
+      report="$2"
+      shift 2
+      ;;
+    *)
+      shift
+      ;;
+  esac
+done
+mkdir -p "$(dirname "$report")"
+cat > "$report" <<'JSON'
+{
+  "forcedDry": true,
+  "strategies": [
+    {"name":"obi_pressure_5m_maker","enabled":true,"closedTrades":0,"wins":0,"losses":0,"netPnlUsd":0.0,"feesUsd":0.0,"ordersRejected":0},
+    {"name":"pair_tight_5m_maker","enabled":true,"closedTrades":0,"wins":0,"losses":0,"netPnlUsd":0.0,"feesUsd":0.0,"ordersRejected":0},
+    {"name":"mined_calm_late_lockin","enabled":false,"closedTrades":0,"wins":0,"losses":0,"netPnlUsd":0.0,"feesUsd":0.0,"ordersRejected":0}
+  ],
+  "tradeLines": []
+}
+JSON
+"#,
+        );
+
+        let cfg = MiningConfig {
+            corpus_path: Some(corpus_path),
+            archive_dir: None,
+            lua_strategy_dir: lua_dir.clone(),
+            blitzkrieg_bin: fake_bin,
+            kernel_socket: None,
+            state_dir,
+            round_sec: 300,
+            stone_tick_ms: 1000,
+            stone_batch_size: 4,
+            max_candidates: 1,
+            max_per_regime: 4,
+            mutations_per_champion: 0,
+            gate: AcceptanceGate::default(),
+            auto_enable_in_kernel: false,
+            enable_shadow_evolution: false,
+            skip_stone_verify: false,
+            loop_interval_sec: None,
+            min_taker_slippage_px: 0.0,
+            min_maker_adverse_cost_px: 0.0,
+            min_active_strategies: 0,
+        };
+
+        let err = run_mining_cycle(&cfg)
+            .await
+            .expect_err("identity mismatch must abort before pruning");
+        let msg = err.to_string();
+        assert!(
+            msg.contains("identity mismatch"),
+            "expected identity mismatch error, got: {msg}"
+        );
+        assert!(msg.contains("obi_pressure_5m_maker"));
+        assert!(
+            lua_dir
+                .join("obi_pressure_5m_maker")
+                .join("manifest.json")
+                .is_file()
+        );
+        assert!(
+            lua_dir
+                .join("pair_tight_5m_maker")
+                .join("manifest.json")
+                .is_file()
+        );
+
+        let _ = fs::remove_dir_all(&root);
     }
 }
