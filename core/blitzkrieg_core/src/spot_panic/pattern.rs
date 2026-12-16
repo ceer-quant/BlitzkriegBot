@@ -177,50 +177,32 @@ impl SpotPanicGuard {
     /// Filters a `Normal` or `Elevated` regime pool according to the active
     /// microstructure pattern so orthogonal specialists fire strictly in their
     /// native regimes without cannibalizing `reversion_fade_5m_maker`:
-    /// - `Balanced` / `ChopWhipsaw` / `Divergence`: `reversion_fade_5m_maker` + `obi_pressure_5m_maker` + `pair_*`
-    /// - `Trending`: `thin_book_anchor_5m_maker` (impulse continuation) + `obi_pressure_5m_maker` + Elevated + `pair_*`
-    /// - `VolSqueeze`: `reversion_fade_5m_maker` + `obi_pressure_5m_maker` + `thin_book_anchor_5m_maker` + `pair_*`
-    /// - `ThinBookStress`: `thin_book_anchor_5m_maker` + `obi_pressure_5m_maker` + `pair_*`
+    /// - `Balanced` / `ChopWhipsaw` / `VolSqueeze`: `reversion_fade_5m_maker` + `obi_pressure_5m_maker` + `pair_*`
+    /// - `Trending`: `obi_pressure_5m_maker` + `elevated_agree_5m_maker` + `pair_*` (suppress `reversion_fade`)
+    /// - `Divergence`: `reversion_fade_5m_maker` + `obi_pressure_5m_maker` + `pair_*` (suppress `elevated_agree`)
+    /// - `ThinBookStress`: defensive `obi_pressure_5m_maker` + `pair_*`
     pub(super) fn filter_pool_by_pattern(&self, pool: Vec<&'static str>) -> Vec<&'static str> {
         // ponytail: fixed pattern->strategy allow/suppress table; move to config only if live tuning demands it.
         match self.market_pattern() {
-            MarketPattern::Balanced => pool
-                .into_iter()
-                .filter(|&s| s != "thin_book_anchor_5m_maker")
-                .collect(),
+            MarketPattern::Balanced => pool,
             MarketPattern::Trending => pool
                 .into_iter()
-                .filter(|&s| !matches!(s, "reversion_fade_5m_maker" | "squeeze_fade_5m_maker"))
+                .filter(|&s| s != "reversion_fade_5m_maker")
                 .collect(),
-            MarketPattern::ChopWhipsaw => pool
+            MarketPattern::ChopWhipsaw | MarketPattern::VolSqueeze => pool
                 .into_iter()
                 .filter(|&s| {
                     s.starts_with("pair_")
                         || matches!(s, "reversion_fade_5m_maker" | "obi_pressure_5m_maker")
                 })
                 .collect(),
-            MarketPattern::VolSqueeze => pool
-                .into_iter()
-                .filter(|&s| {
-                    s.starts_with("pair_")
-                        || matches!(
-                            s,
-                            "reversion_fade_5m_maker"
-                                | "obi_pressure_5m_maker"
-                                | "thin_book_anchor_5m_maker"
-                        )
-                })
-                .collect(),
             MarketPattern::Divergence => pool
                 .into_iter()
-                .filter(|&s| !matches!(s, "elevated_agree_5m_maker" | "thin_book_anchor_5m_maker"))
+                .filter(|&s| s != "elevated_agree_5m_maker")
                 .collect(),
             MarketPattern::ThinBookStress => pool
                 .into_iter()
-                .filter(|&s| {
-                    s.starts_with("pair_")
-                        || matches!(s, "thin_book_anchor_5m_maker" | "obi_pressure_5m_maker")
-                })
+                .filter(|&s| s.starts_with("pair_") || s == "obi_pressure_5m_maker")
                 .collect(),
         }
     }

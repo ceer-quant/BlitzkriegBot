@@ -306,10 +306,10 @@ pub fn evaluate_lifecycle_gate(
                     "rolling_ev_negative_ci: rolling_n={} upper_95=${} < 0",
                     rci.sample_size, rci.upper_95
                 ))
-            } else if rci.lower_95 < eff_cfg.retirement_ev_floor_usd {
+            } else if rci.mean < Decimal::ZERO && rci.lower_95 < eff_cfg.retirement_ev_floor_usd {
                 Some(format!(
-                    "rolling_ev_floor_breach: rolling_n={} lower_95=${} < floor=${}",
-                    rci.sample_size, rci.lower_95, eff_cfg.retirement_ev_floor_usd
+                    "rolling_ev_floor_breach: rolling_n={} mean=${} < 0 and lower_95=${} < floor=${}",
+                    rci.sample_size, rci.mean, rci.lower_95, eff_cfg.retirement_ev_floor_usd
                 ))
             } else {
                 None
@@ -969,6 +969,41 @@ mod tests {
         assert_eq!(
             reg.active_size_scale("mined_calm_late_lockin"),
             Decimal::ONE
+        );
+    }
+
+    #[test]
+    fn profitable_high_variance_strategy_is_not_falsely_retired_by_ev_floor() {
+        let mut reg = StrategyLifecycleRegistry::new(LifecycleGateConfig::default());
+        // 32 trades across 32 distinct 5m buckets: alternating +12 / -9 -> mean = +1.50 > 0,
+        // high variance pushes bootstrap lower_95 below -0.50 floor, yet positive mean
+        // must NOT trigger rolling_ev_floor_breach false retirement.
+        let trades: Vec<_> = (0..32)
+            .map(|i| {
+                let pnl = if i % 2 == 0 { dec!(12.0) } else { dec!(-9.0) };
+                let mut t = make_trade("reversion_fade_5m_maker", i, pnl, false);
+                t.exit_time = 1_700_000_000_000 + i * 300_000;
+                t.entry_time = t.exit_time - 30_000;
+                t
+            })
+            .collect();
+        let d = reg.evaluate_and_apply("reversion_fade_5m_maker", &trades, 1_700_020_000_000);
+        let rci = d.rolling_bootstrap_ci.as_ref().expect("rolling CI present");
+        assert!(
+            rci.mean > Decimal::ZERO,
+            "expected positive mean, got {}",
+            rci.mean
+        );
+        assert!(
+            rci.lower_95 < dec!(-0.50),
+            "test fixture should exercise lower_95 < -0.50, got {}",
+            rci.lower_95
+        );
+        assert_ne!(
+            d.next_state,
+            LifecycleState::Retired,
+            "profitable high-variance strategy must not be falsely retired: {}",
+            d.reason
         );
     }
 }

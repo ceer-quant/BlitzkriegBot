@@ -706,39 +706,37 @@ impl SpotPanicGuard {
         self.eligible_pool_for_regime()
     }
 
-    /// Canonical asset-agnostic strategy pool routed by regime:
-    /// - 8 canonical 5m high-vol Makers (4 Elevated / 4 Panic; `panic_rebound_5m_maker` pruned)
-    /// - 3 orthogonal empirically verified +EV core directional strategies:
+    /// Canonical asset-agnostic strategy pool routed by regime (empirically
+    /// calibrated across multi-dataset l2-delay & identity backtests):
+    /// - 1 verified +EV Elevated specialist (`elevated_agree_5m_maker`; `-EV`
+    ///   `elevated_dual/mom/snr` pruned)
+    /// - 4 verified +EV Panic makers (`panic_crush/dual/mom/lockin`; `panic_rebound` pruned)
+    /// - 2 orthogonal empirically verified +EV core directional strategies
+    ///   (both operating in the 0.22–0.52 cheap-convexity band, aligned with
+    ///   `smart_route_max_entry_px = 0.65`):
     ///   1. `reversion_fade_5m_maker` (overreaction mean-reversion fade, 0.22–0.52)
     ///   2. `obi_pressure_5m_maker` (pure L2 top-3 orderbook imbalance, 0.25–0.50)
-    ///   3. `thin_book_anchor_5m_maker` (cheap-convexity spot-impulse continuation, 0.25–0.52;
-    ///      routed strictly during `Trending`, `VolSqueeze`, and `ThinBookStress` so it
-    ///      covers `reversion_fade`'s blind spots with zero slot cannibalization in `Balanced`)
-    /// - Pruned strategies (including `squeeze_fade_5m_maker` and `beta_diverge_5m_maker`)
+    /// - Pruned strategies (`squeeze_fade_5m_maker`, `thin_book_anchor_5m_maker`,
+    ///   `vol_squeeze_5m_maker`, `elevated_dual/mom/snr`, `beta_diverge_5m_maker`)
     ///   remain in `managed_strategies()` so `auto-route` actively disables them.
     /// - 3 canonical directionless pair-discount merge collectors (`pair_*_5m_maker`)
     pub fn eligible_pool_for_regime(&self) -> Vec<&'static str> {
         match self.level() {
             SpotPanicLevel::Normal => vec![
-                // 3 orthogonal empirically verified +EV core directional strategies
+                // 2 orthogonal empirically verified +EV core directional strategies
                 "reversion_fade_5m_maker",
                 "obi_pressure_5m_maker",
-                "thin_book_anchor_5m_maker",
                 // 3 canonical Pair-Discount merge collectors
                 "pair_tight_5m_maker",
                 "pair_mid_5m_maker",
                 "pair_passive_5m_maker",
             ],
             SpotPanicLevel::Elevated => vec![
-                // 4 canonical Elevated makers
-                "elevated_dual_5m_maker",
-                "elevated_mom_5m_maker",
+                // Verified +EV Elevated specialist (elevated_dual/mom/snr pruned as -EV)
                 "elevated_agree_5m_maker",
-                "elevated_snr_5m_maker",
-                // 3 orthogonal empirically verified +EV core directional strategies
+                // 2 orthogonal empirically verified +EV core directional strategies
                 "reversion_fade_5m_maker",
                 "obi_pressure_5m_maker",
-                "thin_book_anchor_5m_maker",
                 // 3 canonical Pair-Discount merge collectors
                 "pair_tight_5m_maker",
                 "pair_mid_5m_maker",
