@@ -253,14 +253,15 @@ fn managed_strategies_pool_reaches_24_without_duplicates() {
     );
     assert!(unique.contains("passive_market_maker"));
 
-    // Normal regime: 3 orthogonal verified +EV core directional + 3 Pair = 6
+    // Normal regime: 2 verified +EV core directional + 3 Pair = 5
     // (pruned strategies and passive_market_maker stay in managed_strategies
     // so auto-routing actively disables them)
-    assert_eq!(g.recommended_strategies().len(), 6);
-    assert_eq!(g.eligible_pool_for_regime().len(), 6);
+    assert_eq!(g.recommended_strategies().len(), 5);
+    assert_eq!(g.eligible_pool_for_regime().len(), 5);
     for pruned in [
         "passive_market_maker",
         "squeeze_fade_5m_maker",
+        "thin_book_anchor_5m_maker",
         "beta_diverge_5m_maker",
         "mid_snapback_5m_maker",
         "trend_pullback_5m_maker",
@@ -282,13 +283,13 @@ fn managed_strategies_pool_reaches_24_without_duplicates() {
         );
     }
 
-    // Elevated regime (> 2.5% 1h move without panic drop): 4 Elevated + 3 Core + 3 Pair = 10
+    // Elevated regime (> 2.5% 1h move without panic drop): 1 Elevated + 2 Core + 3 Pair = 6
     let t0 = 1_700_000_000_000i64;
     g.on_spot("BTC", dec!(60000), t0);
     g.on_spot("BTC", dec!(61600), t0 + 120_000);
     assert_eq!(g.level(), SpotPanicLevel::Elevated);
-    assert_eq!(g.recommended_strategies().len(), 10);
-    assert_eq!(g.eligible_pool_for_regime().len(), 10);
+    assert_eq!(g.recommended_strategies().len(), 6);
+    assert_eq!(g.eligible_pool_for_regime().len(), 6);
     for s in g
         .recommended_strategies()
         .into_iter()
@@ -1116,7 +1117,7 @@ fn market_pattern_recognition_classifies_all_microstructures_and_enforces_dwell(
     assert!(!trend_pool.contains(&"reversion_fade_5m_maker"));
     assert!(!trend_pool.contains(&"squeeze_fade_5m_maker"));
     assert!(!trend_pool.contains(&"beta_diverge_5m_maker"));
-    assert!(trend_pool.contains(&"thin_book_anchor_5m_maker"));
+    assert!(!trend_pool.contains(&"thin_book_anchor_5m_maker"));
     assert!(trend_pool.contains(&"obi_pressure_5m_maker"));
     assert!(trend_pool.contains(&"pair_tight_5m_maker"));
 
@@ -1145,7 +1146,7 @@ fn market_pattern_recognition_classifies_all_microstructures_and_enforces_dwell(
     assert!(!chop_pool.contains(&"beta_diverge_5m_maker"));
 
     // 3. Divergence: BTC surges +20 bps while ETH/SOL/XRP drop -15 bps
-    //    -> routes reversion_fade, obi_pressure, beta_diverge & pair collectors.
+    //    -> routes reversion_fade, obi_pressure & pair collectors.
     let mut g_div = SpotPanicGuard::default();
     let t_div0 = base_slot_ms;
     for step in 0..=6 {
@@ -1186,12 +1187,12 @@ fn market_pattern_recognition_classifies_all_microstructures_and_enforces_dwell(
     assert_eq!(g_sq.market_pattern(), MarketPattern::VolSqueeze);
     let sq_pool = g_sq.smart_route_target_pool(t_sq);
     assert!(sq_pool.contains(&"reversion_fade_5m_maker"));
-    assert!(sq_pool.contains(&"thin_book_anchor_5m_maker"));
+    assert!(!sq_pool.contains(&"thin_book_anchor_5m_maker"));
     assert!(sq_pool.contains(&"obi_pressure_5m_maker"));
     assert!(!sq_pool.contains(&"beta_diverge_5m_maker"));
 
     // 5. ThinBookStress: 2 drained tokens (< 4 global Panic threshold)
-    //    -> routes `thin_book_anchor_5m_maker`, `obi_pressure_5m_maker`, and `pair_*`.
+    //    -> routes `obi_pressure_5m_maker` and `pair_*`.
     let mut g_thin = SpotPanicGuard::default();
     g_thin.on_spot("BTC", dec!(60000), base_slot_ms);
     for tok in ["tok-a", "tok-b"] {
@@ -1210,7 +1211,7 @@ fn market_pattern_recognition_classifies_all_microstructures_and_enforces_dwell(
     assert_eq!(snap.pattern, "thin_book_stress");
     assert_eq!(snap.metrics.drained_tokens, 2);
     let thin_pool = g_thin.smart_route_target_pool(t_thin + 600);
-    assert!(thin_pool.contains(&"thin_book_anchor_5m_maker"));
+    assert!(!thin_pool.contains(&"thin_book_anchor_5m_maker"));
     assert!(!thin_pool.contains(&"reversion_fade_5m_maker"));
     assert!(!thin_pool.contains(&"beta_diverge_5m_maker"));
     assert!(thin_pool.contains(&"obi_pressure_5m_maker"));
