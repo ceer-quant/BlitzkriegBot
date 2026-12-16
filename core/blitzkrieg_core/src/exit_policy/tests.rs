@@ -1020,8 +1020,8 @@ fn exit_readout_carries_the_maker_first_gate() {
     );
     assert_eq!(
         e.get("holderBreakevenTriggerPct"),
-        Some(&serde_json::json!("0")),
-        "holderBreakevenTriggerPct defaults to 0 (disabled)"
+        Some(&serde_json::json!("30")),
+        "holderBreakevenTriggerPct defaults to 30% profit-lock"
     );
 
     // Hot-writable mirrors hot-read: flip the knob, readout follows.
@@ -1048,7 +1048,7 @@ fn factory_default_exit_toggles_are_enabled() {
     assert!(cfg.strategy_exit_maker_first);
     assert_eq!(cfg.holder_stop_pct, dec!(60));
     assert_eq!(cfg.floor_stop_price, dec!(0.15));
-    assert_eq!(cfg.holder_breakeven_trigger_pct, Decimal::ZERO);
+    assert_eq!(cfg.holder_breakeven_trigger_pct, dec!(30));
     assert!(!cfg.simple_exit_enabled);
     assert!(cfg.dynamic_stop_enabled);
     assert!(cfg.tight_stop_enabled);
@@ -1380,10 +1380,11 @@ fn holder_breakeven_lock_protects_reversals_after_18_pct_gain_with_wick_guard() 
         ExitConfig::default()
             .holder_view()
             .holder_breakeven_trigger_pct,
-        Decimal::ZERO
+        dec!(30)
     );
     let hv = ExitConfig {
         holder_breakeven_trigger_pct: dec!(18),
+        trailing_enabled: false,
         ..ExitConfig::default()
     }
     .holder_view();
@@ -1517,10 +1518,14 @@ fn holder_breakeven_lock_protects_reversals_after_18_pct_gain_with_wick_guard() 
 fn holder_view_uses_pure_maker_timeout_and_holds_winners_to_settlement() {
     let cfg = ExitConfig::default();
     assert!(
-        !cfg.hedge_exit_enabled,
-        "factory default disables hedge_exit_enabled so winners ride to 0%-fee settlement"
+        cfg.hedge_exit_enabled,
+        "factory default enables hedge_exit_enabled (synthetic hedge stop-loss)"
     );
     let hv = cfg.holder_view();
+    assert!(
+        hv.hedge_exit_enabled,
+        "holder_view preserves hedge_exit_enabled from parent ExitConfig"
+    );
     assert_eq!(
         hv.exit_maker_timeout_ms, -1,
         "holder_view must disable maker->taker escalation"
@@ -1567,6 +1572,91 @@ fn holder_view_uses_pure_maker_timeout_and_holds_winners_to_settlement() {
         })
         .is_none(),
         "0.60 -> 0.98 should hold for 0%-fee settlement under pure @almach discipline"
+    );
+}
+
+#[test]
+fn holder_view_honors_trailing_stop_with_wick_guard_and_grace() {
+    let hv = ExitConfig::default().holder_view();
+    assert!(
+        hv.trailing_enabled,
+        "holder_view must inherit trailing_enabled from factory default"
+    );
+
+    // Entry 0.35 rallied to 0.56 (+60%), then pulled back to 0.52 (+48.6%, -11.4% >= 8% trail).
+    let mut st = ExitState::new(dec!(0.35), 0);
+    st.high_pnl_pct = dec!(60);
+    st.high_water_mark = dec!(0.56);
+
+    // Inside exit_grace_sec (< 3s): trailing stop waits.
+    let pullback = book(0.52, 0.53);
+    assert!(
+        decide_exit(ExitTickInput {
+            entry_price: dec!(0.35),
+            book: Some(&pullback),
+            fallback_price: None,
+            time_left_sec: 120,
+            hold_sec: 2,
+            state: &st,
+            now_ms: 2_000,
+            cfg: &hv,
+        })
+        .is_none(),
+        "holder trailing stop must respect exit_grace_sec"
+    );
+
+    // After grace: real pullback fires TrailingStop.
+    let d = decide_exit(ExitTickInput {
+        entry_price: dec!(0.35),
+        book: Some(&pullback),
+        fallback_price: None,
+        time_left_sec: 120,
+        hold_sec: 20,
+        state: &st,
+        now_ms: 20_000,
+        cfg: &hv,
+    })
+    .expect("holder_view must fire TrailingStop on confirmed pullback from +60% peak");
+    assert_eq!(d.reason, ExitReason::TrailingStop);
+
+    // Single-sided hollow bid wick (bid 0.40, ask 0.70 -> mid 0.55 = +57.1%, drop 2.9% < 8%)
+    // must NOT misfire TrailingStop.
+    let wick = book(0.40, 0.70);
+    assert!(
+        decide_exit(ExitTickInput {
+            entry_price: dec!(0.35),
+            book: Some(&wick),
+            fallback_price: None,
+            time_left_sec: 120,
+            hold_sec: 20,
+            state: &st,
+            now_ms: 20_000,
+            cfg: &hv,
+        })
+        .is_none(),
+        "holder trailing stop must not misfire on a single-sided hollow bid wick"
+    );
+
+    // Disabling trailing_enabled on the parent ExitConfig turns it off in holder_view too.
+    let off = ExitConfig {
+        trailing_enabled: false,
+        ..ExitConfig::default()
+    }
+    .holder_view();
+    assert!(!off.trailing_enabled);
+    assert!(
+        decide_exit(ExitTickInput {
+            entry_price: dec!(0.35),
+            book: Some(&pullback),
+            fallback_price: None,
+            time_left_sec: 120,
+            hold_sec: 20,
+            state: &st,
+            now_ms: 20_000,
+            cfg: &off,
+        })
+        .is_none(),
+        "operator disabling trailing_enabled must disable holder trailing stop"
     );
 }
 
