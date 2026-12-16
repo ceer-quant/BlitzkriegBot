@@ -290,10 +290,11 @@ impl Default for ExitConfig {
             stop_min_time_left_sec: 0,
             stop_max_spread: Decimal::ZERO,
             stop_require_spot_flip: false,
-            // Default OFF: synthetic opposite-leg hedge-exit merges destroy
-            // hold-to-settlement binary convexity (backtest Arm F +$36.90 PF 1.57
-            // vs Arm G -$6.37 PF 0.92). Operators can opt in hot via `risk.setExit`.
-            hedge_exit_enabled: false,
+            // Default ON ("用对冲来止损"): protective and profit-lock exits compare
+            // direct SELL against buying the opposite leg to lock `$1.00` settlement,
+            // routing to whichever yields higher net proceeds (or hedging when bids
+            // are hollow). Operators can still toggle it hot via `risk.setExit`.
+            hedge_exit_enabled: true,
         }
     }
 }
