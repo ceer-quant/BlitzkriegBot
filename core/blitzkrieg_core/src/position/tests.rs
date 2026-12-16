@@ -1307,13 +1307,13 @@ fn a_holder_declaration_widens_the_protective_stop_for_its_positions() {
     assert_eq!(reqs[0].reason, ExitReason::StopLoss);
 }
 
-/// Even when global `trailing_enabled = true` and `ceiling_tp_price = 0.98`,
-/// a hold-to-settlement strategy without an explicit `wants_trailing_exit`
-/// override MUST keep trailing AND ceiling TP OFF (respecting pure `@almach`
-/// `ExitConfig::holder_view()` so winners settle at `$1.00` with 0% fee),
-/// while an explicitly configured `holder_stop_pct` (-50%) still fires.
+/// When global `trailing_enabled = true`, a hold-to-settlement strategy without
+/// an explicit `trailing_exit: false` override inherits trailing stop to lock
+/// floating profits on sharp pullbacks; when a strategy explicitly disables
+/// trailing (or global `trailing_enabled = false`), it holds through pullbacks
+/// and at 0.98 (no ceiling TP), while `holder_stop_pct` still fires.
 #[test]
-fn holder_keeps_trailing_off_under_global_trailing_while_ceiling_tp_and_stop_fire() {
+fn holder_inherits_global_trailing_while_opt_out_holds_and_stop_fires() {
     let mut pm = PositionManager::new(PositionConfig {
         exit: ExitConfig {
             trailing_enabled: true,
@@ -1324,19 +1324,23 @@ fn holder_keeps_trailing_off_under_global_trailing_while_ceiling_tp_and_stop_fir
         ..Default::default()
     });
     pm.set_holder_stop_overrides(
-        [("holder".into(), pm.config.exit.holder_stop_pct)]
-            .into_iter()
-            .collect(),
+        [
+            ("holder".into(), pm.config.exit.holder_stop_pct),
+            ("holder_no_trail".into(), pm.config.exit.holder_stop_pct),
+        ]
+        .into_iter()
+        .collect(),
     );
+    pm.set_trailing_overrides([("holder_no_trail".into(), false)].into_iter().collect());
 
-    let mut held = params("BTC", SignalDirection::Up, dec!(0.50));
-    held.strategy = "holder".into();
-    let pos = enter(&mut pm, held, OrderRole::Maker, 0);
+    let mut held_trail = params("BTC", SignalDirection::Up, dec!(0.50));
+    held_trail.strategy = "holder".into();
+    let pos_trail = enter(&mut pm, held_trail, OrderRole::Maker, 0);
 
-    // Peak to +60% (0.80), then pull back to +24% (0.62): a normal strategy
-    // would fire TrailingStop, but a holder must hold to settlement.
+    // Peak to +60% (0.80), then pull back to +24% (0.62): inherits global
+    // trailing_enabled=true and fires TrailingStop.
     pm.tick(
-        &pos.id,
+        &pos_trail.id,
         Some(&two_sided_book(dec!(0.80), dec!(0.82), 10_000)),
         10_000,
     );
@@ -1351,13 +1355,51 @@ fn holder_keeps_trailing_off_under_global_trailing_while_ceiling_tp_and_stop_fir
         },
         now,
     );
-    assert!(
-        reqs.is_empty(),
-        "holder must not fire TrailingStop even when global trailing_enabled=true: {reqs:?}"
+    assert_eq!(
+        reqs.len(),
+        1,
+        "holder must fire TrailingStop when global trailing_enabled=true: {reqs:?}"
+    );
+    assert_eq!(reqs[0].reason, ExitReason::TrailingStop);
+
+    // Close the first position and verify an explicit trailing_exit=false holder
+    // still holds through pullbacks and at 0.98, while cutting at holder_stop_pct.
+    pm.close(
+        &pos_trail.id,
+        dec!(0.62),
+        ExitReason::TrailingStop,
+        false,
+        now,
+        "test",
     );
 
-    // Pure @almach holder_view disables ceiling_tp_price so winners settle at $1.00 (0% fee).
-    let now = 30_000;
+    let mut held_opt_out = params("ETH", SignalDirection::Up, dec!(0.50));
+    held_opt_out.strategy = "holder_no_trail".into();
+    let pos_opt_out = enter(&mut pm, held_opt_out, OrderRole::Maker, 21_000);
+
+    pm.tick(
+        &pos_opt_out.id,
+        Some(&two_sided_book(dec!(0.80), dec!(0.82), 30_000)),
+        30_000,
+    );
+    let now = 40_000;
+    let reqs = pm.check_exits(
+        &|_| {
+            Some(BookView::from_snapshot(&two_sided_book(
+                dec!(0.62),
+                dec!(0.64),
+                now,
+            )))
+        },
+        now,
+    );
+    assert!(
+        reqs.is_empty(),
+        "holder with explicit trailing_exit=false must hold through pullback: {reqs:?}"
+    );
+
+    // holder_view disables ceiling_tp_price so uninterrupted winners ride to $1.00.
+    let now = 50_000;
     let reqs = pm.check_exits(
         &|_| {
             Some(BookView::from_snapshot(&two_sided_book(
@@ -1374,7 +1416,7 @@ fn holder_keeps_trailing_off_under_global_trailing_while_ceiling_tp_and_stop_fir
     );
 
     // An explicitly configured holder_stop_pct (-50%) still fires at -56% (bid 0.22).
-    let now = 40_000;
+    let now = 60_000;
     let reqs = pm.check_exits(
         &|_| {
             Some(BookView::from_snapshot(&two_sided_book(

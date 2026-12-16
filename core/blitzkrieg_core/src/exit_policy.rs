@@ -1019,14 +1019,20 @@ pub fn decide_exit_verdict(input: ExitTickInput) -> ExitVerdict {
                 });
             }
         }
-        if profit_judge.is_some()
+        if hold_sec >= cfg.exit_grace_sec
+            && profit_judge.is_some()
             && cfg.trailing_enabled
             && state.high_pnl_pct >= cfg.trailing_min_high_pct
         {
+            // Honor the wick guard when a single-sided bid dislocation is
+            // present so a 1-tick hollow bid never knocks out a winning holder.
+            let trailing_pct = stop_ref
+                .filter(|r| r.suppressed_bid.is_some())
+                .map_or(pct, |r| pnl_pct(r.price, entry_price));
             let profit_trail = get_profit_trail_pct(state.high_pnl_pct, cfg);
             let time_trail = get_time_trail_pct(time_left_sec);
             let trail = cfg.min_trail_pct.max(profit_trail.min(time_trail));
-            if state.high_pnl_pct - pct >= trail {
+            if state.high_pnl_pct - trailing_pct >= trail {
                 return ExitVerdict::exit(ExitReason::TrailingStop, false, None);
             }
         }

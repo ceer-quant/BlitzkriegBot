@@ -302,13 +302,15 @@ impl PositionManager {
                     };
                     &overridden
                 }
-                // Holder (with or without a trailing declaration — the
-                // kernel's trailing stays OFF by default for holders; an
-                // explicit per-strategy `Some(on)` still wins).
+                // Holder (with or without a trailing declaration): inherit the
+                // account's `trailing_enabled` switch from `holder_view()` so
+                // trailing stop protects floating profit on pullbacks; an
+                // explicit per-strategy `Some(on)` still wins.
                 (true, trailing_on) => {
+                    let holder_cfg = cfg.holder_view();
                     overridden = ExitConfig {
-                        trailing_enabled: trailing_on.unwrap_or(false),
-                        ..cfg.holder_view()
+                        trailing_enabled: trailing_on.unwrap_or(holder_cfg.trailing_enabled),
+                        ..holder_cfg
                     };
                     &overridden
                 }
