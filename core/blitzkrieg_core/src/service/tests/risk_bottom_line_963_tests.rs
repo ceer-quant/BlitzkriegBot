@@ -856,6 +856,54 @@ fn same_direction_round_cap_blocks_third_stack_but_allows_opposite_and_next_roun
 }
 
 #[test]
+fn operator_manual_orders_bypass_same_direction_round_cap() {
+    let cfg = CoreConfig {
+        risk: RiskConfig {
+            max_order_notional: dec!(100),
+            ..Default::default()
+        },
+        dry_seed_balance: dec!(1000),
+        positions: PositionConfig {
+            max_positions: 10,
+            max_same_direction_per_round: 2,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let mut c = Core::new(cfg);
+    c.spot_panic_guard = crate::spot_panic::SpotPanicGuard::disabled();
+    c.set_balance(dec!(1000));
+    let t = 1_700_000_000_000i64;
+    let slot = 1_700_000_000i64;
+
+    // Two automated UP entries fill the same-direction round cap (2/2).
+    for (tok, asset, key) in [("tok-op-btc", "BTC", "op-1"), ("tok-op-eth", "ETH", "op-2")] {
+        c.book_snapshot(tok, vec![], vec![(dec!(0.60), dec!(500))], t);
+        let mut req = fault_order_on(tok, asset, "up", dec!(0.60), dec!(5), key);
+        req.round_slot = slot;
+        c.place(req, 0, t).expect("first two entries allowed");
+    }
+
+    // 3rd automated UP entry is still blocked by same_direction_round_cap.
+    c.book_snapshot("tok-op-sol", vec![], vec![(dec!(0.60), dec!(500))], t);
+    let mut auto_req = fault_order_on("tok-op-sol", "SOL", "up", dec!(0.60), dec!(5), "op-auto3");
+    auto_req.round_slot = slot;
+    let err = c.place(auto_req, 0, t).unwrap_err();
+    assert!(
+        err.message.contains("same_direction_round_cap"),
+        "automated 3rd stack must remain blocked, got: {err}"
+    );
+
+    // Manual `operator` order in the same round and direction bypasses the cap.
+    c.book_snapshot("tok-op-link", vec![], vec![(dec!(0.60), dec!(500))], t);
+    let mut manual_req = fault_order_on("tok-op-link", "LINK", "up", dec!(0.60), dec!(5), "op-m3");
+    manual_req.strategy = "operator".into();
+    manual_req.round_slot = slot;
+    c.place(manual_req, 0, t)
+        .expect("operator manual order must bypass same_direction_round_cap");
+}
+
+#[test]
 fn high_vol_entry_price_cap_blocks_over_092_buy_in_elevated_regime() {
     let mut c = Core::new(CoreConfig {
         risk: RiskConfig {
