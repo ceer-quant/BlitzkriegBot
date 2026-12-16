@@ -164,10 +164,10 @@ mod notify_loader;
 // modules (`crate::position_db` / `crate::strategy_state`) so the bin and
 // any embedded reader share ONE name song.
 use bin_support::boot::{
-    EnvVars, builtin_registry, daily_loss_path_for, default_position_log_for, default_socket,
-    default_strategy_state_for, parse_args, parse_strategy_limits, parse_virtual_limits,
-    resolve_event_archive, resolved_policy_path, risk_state_path_for, round_duration_source_from,
-    run_net_check,
+    EnvVars, backtest_auto_route_conflict, builtin_registry, daily_loss_path_for,
+    default_position_log_for, default_socket, default_strategy_state_for, parse_args,
+    parse_strategy_limits, parse_virtual_limits, resolve_event_archive, resolved_policy_path,
+    risk_state_path_for, round_duration_source_from, run_net_check,
 };
 use bin_support::subcommands::{
     run_backtest, run_blueprint_compile, run_mode_backtest, run_regime_eval, run_replay,
@@ -980,6 +980,10 @@ async fn async_main(
     }
 
     if let Some(path) = &args.backtest {
+        if let Some(why) = backtest_auto_route_conflict(args.auto_route, &args.enable_strategy) {
+            eprintln!("blitzkrieg-core: {why}");
+            std::process::exit(2);
+        }
         // #203: install the counterfactual fee schedule BEFORE the core is built,
         // so every fill the replay charges is priced under it. Set-once: a failed
         // install means a schedule was already chosen, which cannot happen here

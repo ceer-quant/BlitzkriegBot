@@ -30,6 +30,7 @@ mod tests {
     use crate::screener::select_diverse_candidates;
     use crate::stone_verifier::{parse_stone_report, prune_failed_candidates};
     use serde_json::Value;
+    use std::collections::BTreeSet;
     use std::fs;
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     use tokio::net::UnixListener;
@@ -151,6 +152,7 @@ mod tests {
         fs::create_dir_all(lua_dir.join("winner_strat")).unwrap();
         fs::create_dir_all(lua_dir.join("lucky_small_strat")).unwrap();
         fs::create_dir_all(lua_dir.join("loser_strat")).unwrap();
+        fs::create_dir_all(lua_dir.join("preexisting_prod_strat")).unwrap();
 
         let mut trade_lines = Vec::new();
         // 30 trades for winner_strat: 22 wins (+0.80), 8 losses (-0.30) => net +15.2, high t-stat
@@ -206,10 +208,18 @@ mod tests {
                 .passed_gate
         );
 
-        let pruned = prune_failed_candidates(&lua_dir, &metrics).unwrap();
+        let prunable: BTreeSet<String> = [
+            "winner_strat".to_string(),
+            "lucky_small_strat".to_string(),
+            "loser_strat".to_string(),
+        ]
+        .into_iter()
+        .collect();
+        let pruned = prune_failed_candidates(&lua_dir, &metrics, &prunable).unwrap();
         assert!(pruned.contains(&"lucky_small_strat".to_string()));
         assert!(pruned.contains(&"loser_strat".to_string()));
         assert!(lua_dir.join("winner_strat").exists());
+        assert!(lua_dir.join("preexisting_prod_strat").exists());
         assert!(!lua_dir.join("lucky_small_strat").exists());
         assert!(!lua_dir.join("loser_strat").exists());
         let _ = fs::remove_dir_all(&dir);

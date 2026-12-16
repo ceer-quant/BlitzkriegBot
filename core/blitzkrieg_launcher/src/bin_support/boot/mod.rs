@@ -636,6 +636,23 @@ pub(crate) fn stale_budget_rejection(ms: i64) -> Option<String> {
     None
 }
 
+/// Reject combining `--auto-route` with explicit `--enable-strategy` flags during
+/// `--backtest`: smart routing overwrites `enabled_strategies` with its managed
+/// pool, so combining the two would silently ignore the requested strategies.
+pub(crate) fn backtest_auto_route_conflict(
+    auto_route: bool,
+    enable_strategy: &[String],
+) -> Option<String> {
+    if auto_route && !enable_strategy.is_empty() {
+        return Some(format!(
+            "--auto-route cannot be combined with --enable-strategy ({:?}): \
+             auto-route manages its own strategy pool; remove --auto-route to backtest specific strategies",
+            enable_strategy
+        ));
+    }
+    None
+}
+
 // ── Strict value parsing for every value-taking flag (#441) ──────────────────
 //
 // Until #441 roughly half the parse arms read `it.next().and_then(parse.ok())
