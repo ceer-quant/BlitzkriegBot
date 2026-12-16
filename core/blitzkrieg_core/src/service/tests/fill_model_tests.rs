@@ -478,6 +478,50 @@ fn a_post_only_maker_that_crosses_at_submission_is_refused_like_live() {
     assert!(c.ledger().is_balanced());
 }
 
+#[test]
+fn would_cross_entry_escalation_caps_slippage_at_two_cents_above_quoted_price() {
+    let mut c = core_with(FillModel::default());
+    // Thin ask: 2 shares at 0.40, remaining depth jumped to 0.55 (+15c slippage).
+    // A MakerThenTaker BUY quoted at 0.40 for 10 shares hits WouldCross, and its
+    // entry escalation MUST cap the chase at 0.42 (never sweeping 0.55..0.99).
+    c.book_snapshot(
+        "tok",
+        vec![],
+        vec![(dec!(0.40), dec!(2)), (dec!(0.55), dec!(100))],
+        900,
+    );
+    let (_, status) = c
+        .place(
+            buy(FillPolicy::MakerThenTaker, dec!(0.40), dec!(10)),
+            60_000,
+            1_000,
+        )
+        .unwrap();
+    assert_eq!(status, OrderStatus::Rejected);
+    assert!(
+        c.positions().open_positions().is_empty(),
+        "entry WouldCross escalation must not sweep past signal + 2c slippage cap"
+    );
+    assert_eq!(c.ledger().balance(), dec!(1000));
+
+    // When depth sits within 2c (2 shares @ 0.40 + 20 shares @ 0.42), escalation fills cleanly.
+    c.book_snapshot(
+        "tok",
+        vec![],
+        vec![(dec!(0.40), dec!(2)), (dec!(0.42), dec!(20))],
+        1_500,
+    );
+    let mut req2 = buy(FillPolicy::MakerThenTaker, dec!(0.40), dec!(10));
+    req2.internal_key = "test-capped-ok".into();
+    let (_, status2) = c.place(req2, 60_000, 1_600).unwrap();
+    assert_eq!(status2, OrderStatus::Rejected);
+    assert_eq!(c.positions().open_positions().len(), 1);
+    assert!(
+        c.positions().open_positions()[0].entry_price <= dec!(0.42),
+        "escalated entry fill must stay within 2c cap"
+    );
+}
+
 /// A plain `Maker` order has no escalation contract: the same crossing
 /// POST is refused, nothing fills, no position exists — the live parity
 /// for pure passive orders.

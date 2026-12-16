@@ -439,32 +439,34 @@ impl Engine {
                 .filter(|d| *d > 0)
                 .unwrap_or(self.cfg.scanner.round_duration_sec);
             let persisted_round_id = crate::round_id::venue_round_id(cand_round.slot, family_dur);
+            let explicit_prefix_taker =
+                sig.reason.starts_with("late-taker") || sig.reason.starts_with("gap-fill-taker");
+            let entry_maker = self.strategy_entry_maker(&sig.strategy);
+            let direct_crossing_taker =
+                !entry_maker && !explicit_prefix_taker && sig.reason.ends_with("-taker");
+            let mode = if explicit_prefix_taker || direct_crossing_taker {
+                crate::model::FillPolicy::Taker
+            } else if sig.reason.starts_with("late-maker") || entry_maker {
+                crate::model::FillPolicy::Maker
+            } else {
+                crate::model::FillPolicy::MakerThenTaker
+            };
+            // Directional crossing taker signals quote at `best_ask`; submit
+            // directly as a capped Taker (signal price + 2c, max 0.99) to avoid
+            // a guaranteed post-only WouldCross round-trip while bounding entry
+            // slippage on thin books.
+            let order_price = if direct_crossing_taker {
+                (sig.price + rust_decimal::Decimal::new(2, 2))
+                    .min(rust_decimal::Decimal::new(99, 2))
+            } else {
+                sig.price
+            };
             orders.push(crate::model::OrderRequest {
                 token_id: sig.token_id.clone(),
                 condition_id: sig.condition_id,
                 side: crate::model::Side::Buy,
-                // `entry_maker` doctrine (manifest `entry_maker` / trait
-                // `entry_maker`): a pure-maker package's legs rest post-only
-                // at their quoted price and NEVER escalate — the submission
-                // sites answer with `maker_timeout_ms = -1` (the OME's
-                // never-escalate clock). Every other strategy keeps the
-                // `MakerThenTaker` entry (maker first, taker chase at
-                // `entry_maker_timeout_ms`), byte-identically.
-                // `late-taker` is late_favorite's crossing entry. A post-only
-                // quote at the ask is rejected, and MakerThenTaker would
-                // rest before it crossed, so this reason is a taker fill.
-                mode: if sig.reason.starts_with("late-taker")
-                    || sig.reason.starts_with("gap-fill-taker")
-                {
-                    crate::model::FillPolicy::Taker
-                } else if sig.reason.starts_with("late-maker")
-                    || self.strategy_entry_maker(&sig.strategy)
-                {
-                    crate::model::FillPolicy::Maker
-                } else {
-                    crate::model::FillPolicy::MakerThenTaker
-                },
-                price: sig.price,
+                mode,
+                price: order_price,
                 size,
                 internal_key: if sig.account_id == blitzkrieg_market_api::DEFAULT_ACCOUNT_ID {
                     // Default scope: byte-identical to the pre-fanout key —

@@ -780,9 +780,10 @@ fn a_wouldcross_escalation_chases_only_the_unfilled_remainder() {
     // A fill that landed first: 2 of 5.
     c.ingest_fill(fill(&id, dec!(2), dec!(0.40), None), 2)
         .unwrap();
-    // The book the chase crosses: ask 0.45 is above the maker's limit, so the
-    // resting maker does not fill while the book is fed.
-    c.book_snapshot("tok", vec![], vec![(dec!(0.45), dec!(100))], 3);
+    // The book the chase crosses: ask 0.42 is above the maker's 0.40 limit
+    // (so the resting maker does not fill while fed) and within the 2c entry
+    // WouldCross slippage cap.
+    c.book_snapshot("tok", vec![], vec![(dec!(0.42), dec!(100))], 3);
 
     // The venue refuses the post-only POST: WouldCross.
     let err = CoreError::new(CoreErrorCode::WouldCross, "post only would cross");
