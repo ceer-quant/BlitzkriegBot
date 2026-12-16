@@ -189,7 +189,7 @@ pub fn deflated_sharpe_ratio(
     let sr_star = if m <= 1.0 {
         0.0
     } else {
-        let euler = 0.577_215_664_9;
+        let euler = std::f64::consts::EULER_GAMMA;
         let z1 = norm_inv(1.0 - 1.0 / m);
         let z2 = norm_inv(1.0 - 1.0 / (m * std::f64::consts::E));
         ((1.0 - euler) * z1 + euler * z2).max(0.0)
