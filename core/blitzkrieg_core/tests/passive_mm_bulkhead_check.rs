@@ -339,20 +339,21 @@ fn market_making_phase0_shadow_blocks_opening_entries_auto_routes_off_and_keeps_
     assert_eq!(st0.phase, "phase0_shadow");
     assert!(!st0.live_entries_allowed);
 
-    // 2. Register both late_drift_5m_maker and passive_market_maker, enable
+    // 2. Register both reversion_fade_5m_maker and passive_market_maker, enable
     //    passive_market_maker manually; auto-routing in Normal regime must enable
-    //    late_drift_5m_maker while actively disabling passive_market_maker.
+    //    reversion_fade_5m_maker while actively disabling passive_market_maker.
     let loaded = load_lua_package(&package_dir()).expect("passive_market_maker package must load");
     let adapter = LuaEngineAdapter::new(loaded.strategy, loaded.tunables).declare_entry_maker(true);
-    let calm_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../user_layer/strategies_lua/late_drift_5m_maker");
-    let calm_loaded = load_lua_package(&calm_dir).expect("late_drift_5m_maker package must load");
-    let calm_adapter =
-        LuaEngineAdapter::new(calm_loaded.strategy, calm_loaded.tunables).declare_entry_maker(true);
+    let normal_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../user_layer/strategies_lua/reversion_fade_5m_maker");
+    let normal_loaded =
+        load_lua_package(&normal_dir).expect("reversion_fade_5m_maker package must load");
+    let normal_adapter = LuaEngineAdapter::new(normal_loaded.strategy, normal_loaded.tunables)
+        .declare_entry_maker(true);
     let mut engine = Engine::new(EngineConfig::default());
     engine
-        .register_user_strategy(Box::new(calm_adapter), "test".to_string())
-        .expect("register late_drift_5m_maker");
+        .register_user_strategy(Box::new(normal_adapter), "test".to_string())
+        .expect("register reversion_fade_5m_maker");
     engine
         .register_user_strategy(Box::new(adapter), "test".to_string())
         .expect("register passive_market_maker");
@@ -370,8 +371,8 @@ fn market_making_phase0_shadow_blocks_opening_entries_auto_routes_off_and_keeps_
     );
     assert!(
         c.enabled_strategy_names()
-            .contains(&"late_drift_5m_maker".to_string()),
-        "Normal regime must keep late_drift_5m_maker enabled"
+            .contains(&"reversion_fade_5m_maker".to_string()),
+        "Normal regime must keep reversion_fade_5m_maker enabled"
     );
     assert!(
         !c.enabled_strategy_names()
