@@ -1517,10 +1517,14 @@ fn holder_breakeven_lock_protects_reversals_after_18_pct_gain_with_wick_guard() 
 fn holder_view_uses_pure_maker_timeout_and_holds_winners_to_settlement() {
     let cfg = ExitConfig::default();
     assert!(
-        !cfg.hedge_exit_enabled,
-        "factory default disables hedge_exit_enabled so winners ride to 0%-fee settlement"
+        cfg.hedge_exit_enabled,
+        "factory default enables hedge_exit_enabled (synthetic hedge stop-loss)"
     );
     let hv = cfg.holder_view();
+    assert!(
+        hv.hedge_exit_enabled,
+        "holder_view preserves hedge_exit_enabled from parent ExitConfig"
+    );
     assert_eq!(
         hv.exit_maker_timeout_ms, -1,
         "holder_view must disable maker->taker escalation"

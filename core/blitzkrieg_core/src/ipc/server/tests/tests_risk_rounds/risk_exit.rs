@@ -22,7 +22,7 @@ async fn risk_set_exit_writes_the_triple_and_names_each_change() {
         &core,
         &registry,
         &peer,
-        r#"{"jsonrpc":"2.0","id":1,"method":"risk.setExit","params":{"accountId":"default","stopLossPct":"8","takeProfitPct":"90","forceExitSec":120,"trailingEnabled":false,"reason":"tighten"}}"#.to_string(),
+        r#"{"jsonrpc":"2.0","id":1,"method":"risk.setExit","params":{"accountId":"default","stopLossPct":"8","takeProfitPct":"90","forceExitSec":120,"trailingEnabled":false,"hedgeExitEnabled":false,"reason":"tighten"}}"#.to_string(),
     )
     .await;
     assert!(
@@ -76,6 +76,11 @@ async fn risk_set_exit_writes_the_triple_and_names_each_change() {
         Some(("true".into(), "false".into(), "live".into())),
         "the trailing row carries old→new and live — the factory default ON toggles hot: {audit}"
     );
+    assert_eq!(
+        change_of("hedgeExitEnabled"),
+        Some(("true".into(), "false".into(), "live".into())),
+        "the hedge-exit row carries old→new and live — the factory default ON toggles hot: {audit}"
+    );
 
     // The readout answers with the new values.
     let read = rpc(
@@ -105,6 +110,11 @@ async fn risk_set_exit_writes_the_triple_and_names_each_change() {
         serde_json::json!(false),
         "the readout carries the arming switch the panel renders"
     );
+    assert_eq!(
+        read["result"]["exit"]["hedgeExitEnabled"],
+        serde_json::json!(false),
+        "the readout carries the hedge-exit switch after hot toggle"
+    );
 
     // The write path is live, not just the receipt: the arming switch the
     // exit sweep reads every tick moved with it (a flipped trailing flag
@@ -114,6 +124,10 @@ async fn risk_set_exit_writes_the_triple_and_names_each_change() {
         assert!(
             !c.config().positions.exit.trailing_enabled,
             "the write phase must move the LIVE exit config"
+        );
+        assert!(
+            !c.config().positions.exit.hedge_exit_enabled,
+            "the write phase must move the LIVE hedge_exit_enabled flag"
         );
     }
 
@@ -209,6 +223,11 @@ async fn risk_set_exit_writes_the_triple_and_names_each_change() {
         read_reset["result"]["exit"]["holderBreakevenTriggerPct"],
         serde_json::json!("0"),
         "resetDefaults restores holderBreakevenTriggerPct: {read_reset}"
+    );
+    assert_eq!(
+        read_reset["result"]["exit"]["hedgeExitEnabled"],
+        serde_json::json!(true),
+        "resetDefaults restores hedgeExitEnabled to factory default true: {read_reset}"
     );
     let reset_again = rpc(
         &core,
