@@ -458,9 +458,10 @@ pub struct Core {
     last_error: Option<LastError>,
     /// Consecutive `StoreApi::save_positions` failures (fail-visible alert at >= 2).
     pub(super) persist_positions_failures: Arc<std::sync::atomic::AtomicU32>,
-    /// Newest external (unknown-order) fill timestamp already folded into the
-    /// position book; persisted next to the position log.
-    recon_watermark_ms: i64,
+    /// Per-`(venue, account)` external-fill deduplication state persisted next
+    /// to the position log so cross-venue, multi-account, same-millisecond, and
+    /// late out-of-order external fills never block each other.
+    recon_dedup: crate::position_db::ReconDedupState,
     /// Whether this core's boot REPLAYED durable cash journals (at least one
     /// `data/ledger/<account>.journal.<live|dry>.jsonl` existed on disk, issue
     /// #941). The server's

@@ -325,9 +325,9 @@ impl Core {
         let Some(db) = self.position_db.as_ref() else {
             return Ok(0);
         };
-        // The watermark outlives the position set: a flat book must still
+        // The dedup state outlives the position set: a flat book must still
         // remember which external fills were already accounted for.
-        self.recon_watermark_ms = db.load_watermark();
+        self.recon_dedup = db.load_recon_state();
         let loaded = db.load();
         // issue #942: the counter also clears the closed-trade history's own
         // max tail — the open log goes flat while the history keeps every

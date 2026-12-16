@@ -164,7 +164,7 @@ fn external_sell(size: Decimal, price: Decimal, ts_ms: i64) -> crate::reconcile:
         open_order_ids: vec![],
         trades: vec![crate::reconcile::VenueTrade {
             venue_order_id: "0xmanual".into(),
-            trade_id: "t-manual".into(),
+            trade_id: format!("t-manual-{ts_ms}"),
             token_id: "tok".into(),
             side: Side::Sell,
             size,
