@@ -1284,3 +1284,155 @@ fn market_pattern_recognition_classifies_all_microstructures_and_enforces_dwell(
     let thin_pool = g_thin.smart_route_target_pool(t_thin + 600);
     assert_eq!(thin_pool, vec!["pair_passive_5m_maker"]);
 }
+
+#[test]
+fn smart_route_l2_quality_gates_spread_depth_impact_and_adverse_obi() {
+    let mut g = SpotPanicGuard::default();
+
+    // Healthy L2 book: 2c spread, $50 bid depth, 0.5c impact, balanced OBI -> ADMITTED.
+    assert!(
+        g.blocks_smart_route_l2_quality(
+            "late_drift_5m_maker",
+            false,
+            Some(dec!(0.50)),
+            Some(dec!(0.52)),
+            Some(dec!(50)),
+            None,
+            Some(dec!(0.10)),
+        )
+        .is_none()
+    );
+
+    // 1. Wide spread (5c > 4c) -> REJECTED.
+    let err_sp = g
+        .blocks_smart_route_l2_quality(
+            "late_drift_5m_maker",
+            false,
+            Some(dec!(0.48)),
+            Some(dec!(0.53)),
+            Some(dec!(50)),
+            None,
+            Some(dec!(0.0)),
+        )
+        .expect("spread > 4c must be rejected");
+    assert!(err_sp.contains("smart_route_l2_wide_spread"));
+
+    // 2. Thin L2 bid depth ($10 < $15) -> REJECTED.
+    let err_depth = g
+        .blocks_smart_route_l2_quality(
+            "late_drift_5m_maker",
+            false,
+            Some(dec!(0.50)),
+            Some(dec!(0.52)),
+            Some(dec!(10)),
+            None,
+            Some(dec!(0.0)),
+        )
+        .expect("thin L2 bid depth < $15 must be rejected");
+    assert!(err_depth.contains("smart_route_l2_thin_bid_depth"));
+
+    // 3. Taker VWAP impact (3c > 2c) -> REJECTED for Taker, ignored for Maker.
+    let err_imp = g
+        .blocks_smart_route_l2_quality(
+            "btc_lead_lag_5m_taker",
+            true,
+            Some(dec!(0.50)),
+            Some(dec!(0.52)),
+            Some(dec!(50)),
+            Some(dec!(0.03)),
+            Some(dec!(0.0)),
+        )
+        .expect("taker impact > 2c must be rejected");
+    assert!(err_imp.contains("smart_route_l2_excessive_impact"));
+    assert!(
+        g.blocks_smart_route_l2_quality(
+            "late_drift_5m_maker",
+            false,
+            Some(dec!(0.50)),
+            Some(dec!(0.52)),
+            Some(dec!(50)),
+            Some(dec!(0.03)),
+            Some(dec!(0.0)),
+        )
+        .is_none()
+    );
+
+    // 4. Extreme top-3 sell-wall OBI (-0.85 <= -0.80) -> REJECTED for directional,
+    //    EXEMPT for contrarian `reversion_fade_*`.
+    let err_obi = g
+        .blocks_smart_route_l2_quality(
+            "late_drift_5m_maker",
+            false,
+            Some(dec!(0.50)),
+            Some(dec!(0.52)),
+            Some(dec!(50)),
+            None,
+            Some(dec!(-0.85)),
+        )
+        .expect("extreme adverse OBI <= -0.80 must be rejected");
+    assert!(err_obi.contains("smart_route_l2_adverse_obi"));
+    assert!(
+        g.blocks_smart_route_l2_quality(
+            "reversion_fade_5m_maker",
+            false,
+            Some(dec!(0.40)),
+            Some(dec!(0.42)),
+            Some(dec!(50)),
+            None,
+            Some(dec!(-0.85)),
+        )
+        .is_none(),
+        "contrarian reversion_fade must be exempt from adverse OBI veto"
+    );
+
+    // 5. Exemptions: pair_*, passive_market_maker, atomic_batch, non-smart-routed legacy,
+    //    auto_route = false, and strict high_conviction mode.
+    for exempt in [
+        "pair_passive_5m_maker",
+        "passive_market_maker",
+        "atomic_batch",
+        "late_favorite",
+    ] {
+        assert!(
+            g.blocks_smart_route_l2_quality(
+                exempt,
+                true,
+                Some(dec!(0.40)),
+                Some(dec!(0.50)),
+                Some(dec!(2)),
+                Some(dec!(0.05)),
+                Some(dec!(-0.95)),
+            )
+            .is_none(),
+            "{exempt} must be exempt from smart-route L2 quality gate"
+        );
+    }
+
+    g.set_auto_route(false);
+    assert!(
+        g.blocks_smart_route_l2_quality(
+            "late_drift_5m_maker",
+            true,
+            Some(dec!(0.40)),
+            Some(dec!(0.50)),
+            Some(dec!(2)),
+            Some(dec!(0.05)),
+            Some(dec!(-0.95)),
+        )
+        .is_none()
+    );
+
+    let g_hc = SpotPanicGuard::new(SpotPanicConfig::strict_high_conviction());
+    assert!(
+        g_hc.blocks_smart_route_l2_quality(
+            "late_drift_5m_maker",
+            true,
+            Some(dec!(0.40)),
+            Some(dec!(0.50)),
+            Some(dec!(2)),
+            Some(dec!(0.05)),
+            Some(dec!(-0.95)),
+        )
+        .is_none()
+    );
+}
