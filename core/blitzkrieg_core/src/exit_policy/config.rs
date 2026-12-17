@@ -197,6 +197,19 @@ pub const HOLDER_PROFIT_HEDGE_MAKER_PULLBACK_ARM_PCT: Decimal = dec!(35);
 /// [`HOLDER_PROFIT_HEDGE_MAKER_PULLBACK_ARM_PCT`].
 pub const HOLDER_PROFIT_HEDGE_MAKER_PULLBACK_DROP_PCT: Decimal = dec!(10);
 
+/// Maximum opposite-leg ask-book VWAP slippage (`opp_vwap - opp_best_ask`)
+/// permitted for a Taker synthetic hedge-exit sweep (`5c`). When sweeping the
+/// opposite ask book causes deeper impact, the opposite book itself is a
+/// liquidity black hole and Taker hedge-exit yields to direct SELL or the
+/// bounded 0%-fee Maker escape channel.
+pub const DEFAULT_HEDGE_EXIT_MAX_OPP_IMPACT: Decimal = dec!(0.05);
+
+/// Hard combined complete-set cost ceiling (`entry_price + opp_vwap + hedge_fee`)
+/// for Taker synthetic hedge-exit (`$1.38`). Prevents a Taker opposite-leg sweep
+/// into an extreme `>= $0.90` spike or hollow-bid dislocation from locking in a
+/// worse loss than posting a bounded 0%-fee Maker escape order.
+pub const DEFAULT_HEDGE_EXIT_MAX_COMBINED_COST: Decimal = dec!(1.38);
+
 /// Per-strategy comfort-zone thresholds for the 0%-fee opposite-leg
 /// profit-hedge Maker: `(direct_arm_pct, pullback_arm_pct, pullback_drop_pct)`.
 ///

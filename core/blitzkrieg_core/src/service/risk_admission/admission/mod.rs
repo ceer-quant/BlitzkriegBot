@@ -372,7 +372,8 @@ impl Core {
         }
         let is_hedge_exit = req.side == Side::Buy
             && (req.internal_key.starts_with("exit-hedge:")
-                || req.internal_key.starts_with("exit-hedge-maker:"));
+                || req.internal_key.starts_with("exit-hedge-maker:")
+                || req.internal_key.starts_with("exit-hedge-escape:"));
         let is_hedge_taker_rescue = self.is_hedge_taker_rescue(&req) || is_hedge_exit;
         // Scheduled venue maintenance-window guard: block new opening BUY
         // entries during PreDrain / InWindow / PostCooldown; exits (SELL /
