@@ -225,12 +225,7 @@ export type MarketPatternKey =
 
 export interface AutoRouteFilteredStrategyDoc {
   strategy: string
-  reason:
-    | 'lifecycle_retired'
-    | 'toxic_paused'
-    | 'negative_ev_demoted'
-    | 'liquidity_cliff'
-    | string
+  reason: 'lifecycle_retired' | 'toxic_paused' | 'liquidity_cliff' | string
   detail?: string
 }
 
