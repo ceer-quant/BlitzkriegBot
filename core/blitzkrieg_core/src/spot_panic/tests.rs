@@ -301,14 +301,14 @@ fn managed_strategies_pool_reaches_24_without_duplicates() {
         );
     }
 
-    // Panic regime (> 2% 1m crash): 4 Panic + 3 Pair-Discount = 7 (all exempt)
+    // Panic regime (> 2% 1m crash): 5 Panic + 3 Pair-Discount = 8 (all exempt)
     g.on_spot("BTC", dec!(58000), t0 + 121_000);
     assert_eq!(g.level(), SpotPanicLevel::Panic);
-    assert_eq!(g.recommended_strategies().len(), 7);
-    assert_eq!(g.eligible_pool_for_regime().len(), 7);
-    assert_eq!(g.exempt_strategies_sorted().len(), 7);
+    assert_eq!(g.recommended_strategies().len(), 8);
+    assert_eq!(g.eligible_pool_for_regime().len(), 8);
+    assert_eq!(g.exempt_strategies_sorted().len(), 8);
     assert!(
-        !g.eligible_pool_for_regime()
+        g.eligible_pool_for_regime()
             .contains(&"panic_rebound_5m_maker")
     );
     for s in g
@@ -439,7 +439,21 @@ fn smart_route_entry_price_cap_blocks_above_065_and_exempts_pair_mm_hc() {
             .is_some()
     );
 
-    // Exempt: pair collectors, passive MM, atomic_batch, non-smart-routed legacy strategies.
+    // Exempt: elevated_*/panic_* high-vol lock-in specialists (governed by 0.92 cap),
+    // pair collectors, passive MM, atomic_batch, non-smart-routed legacy strategies.
+    for hv in [
+        "elevated_dual_5m_maker",
+        "elevated_snr_5m_maker",
+        "panic_lockin_5m_maker",
+    ] {
+        assert!(g.blocks_smart_route_entry_price(dec!(0.92), hv).is_none());
+        assert!(g.blocks_high_vol_entry_price(dec!(0.92), hv).is_none());
+        assert!(
+            g.blocks_high_vol_entry_price(dec!(0.93), hv)
+                .as_deref()
+                .is_some_and(|m| m.contains("high_vol_entry_price_cap"))
+        );
+    }
     assert!(
         g.blocks_smart_route_entry_price(dec!(0.92), "pair_mid_5m_maker")
             .is_none()
@@ -896,25 +910,48 @@ fn smart_route_micro_vol_pool_activates_elevated_and_panic_makers_without_macro_
     assert!(!calm_pool.contains(&"squeeze_fade_5m_maker"));
     assert!(!calm_pool.contains(&"elevated_dual_5m_maker"));
 
-    // 22 bps 3m range (below macro 100 bps Elevated threshold): keeps Normal
-    // core +EV pool without injecting noisy elevated_* makers.
+    // 22 bps 3m range (>= 18 bps micro-vol, below macro 100 bps Elevated threshold):
+    // activates High-Vol specialists (elevated_dual/elevated_snr) and drops reversion_fade,
+    // while keeping panic_* strictly gated to macro Panic.
     g.on_spot("BTC", dec!(60132), t0 + 60_000);
     assert_eq!(g.level(), SpotPanicLevel::Normal);
     assert_eq!(g.micro_vol_tier(t0 + 60_000), MicroVolTier::Elevated);
     let elev_pool = g.smart_route_target_pool(t0 + 60_000);
     assert!(elev_pool.contains(&"obi_pressure_5m_maker"));
-    assert!(!elev_pool.contains(&"elevated_dual_5m_maker"));
+    assert!(elev_pool.contains(&"elevated_dual_5m_maker"));
+    assert!(elev_pool.contains(&"elevated_snr_5m_maker"));
+    assert!(!elev_pool.contains(&"reversion_fade_5m_maker"));
+    assert!(!elev_pool.contains(&"panic_lockin_5m_maker"));
 
     // 32 bps 3m range (>= 28 bps micro-vol, still below macro 200 bps Panic crash):
-    // stays on verified +EV Normal core pool without injecting noisy panic_* makers.
+    // stays in High-Vol pool without injecting panic_* makers.
     g.on_spot("BTC", dec!(60192), t0 + 90_000);
     assert_eq!(g.level(), SpotPanicLevel::Normal);
     assert_eq!(g.micro_vol_tier(t0 + 90_000), MicroVolTier::Panic);
     let normal_high_micro_pool = g.smart_route_target_pool(t0 + 90_000);
-    assert!(normal_high_micro_pool.contains(&"reversion_fade_5m_maker"));
     assert!(normal_high_micro_pool.contains(&"obi_pressure_5m_maker"));
+    assert!(normal_high_micro_pool.contains(&"elevated_dual_5m_maker"));
+    assert!(!normal_high_micro_pool.contains(&"reversion_fade_5m_maker"));
     assert!(!normal_high_micro_pool.contains(&"panic_rebound_5m_maker"));
     assert!(!normal_high_micro_pool.contains(&"panic_crush_5m_maker"));
+
+    // 60s hysteresis: refresh at t0+180s (still 32 bps range -> holds until t0+240s);
+    // at t0+215s the 3m range drops to ~10 bps (Calm), yet High-Vol holds inside 60s
+    // hysteresis; after t0+245s it cleanly returns to Calm (restoring reversion_fade).
+    g.on_spot("BTC", dec!(60192), t0 + 180_000);
+    let t_cool = t0 + 215_000;
+    g.on_spot("BTC", dec!(60192), t_cool);
+    assert_eq!(g.micro_vol_tier(t_cool), MicroVolTier::Calm);
+    assert_eq!(g.effective_micro_vol_tier(t_cool), MicroVolTier::Elevated);
+    let hold_pool = g.smart_route_target_pool(t_cool);
+    assert!(hold_pool.contains(&"elevated_dual_5m_maker"));
+    assert!(!hold_pool.contains(&"reversion_fade_5m_maker"));
+    let t_recovered = t0 + 245_000;
+    g.on_spot("BTC", dec!(60192), t_recovered);
+    assert_eq!(g.effective_micro_vol_tier(t_recovered), MicroVolTier::Calm);
+    let recovered_pool = g.smart_route_target_pool(t_recovered);
+    assert!(recovered_pool.contains(&"reversion_fade_5m_maker"));
+    assert!(!recovered_pool.contains(&"elevated_dual_5m_maker"));
 }
 
 #[test]
@@ -1104,10 +1141,10 @@ fn market_pattern_recognition_classifies_all_microstructures_and_enforces_dwell(
     for step in 0..=10 {
         let ts = base_slot_ms + step * 5_000;
         let k = Decimal::from(step);
-        g_trend.on_spot("BTC", dec!(60000) + k * dec!(12), ts);
-        g_trend.on_spot("ETH", dec!(3000) + k * dec!(0.6), ts);
-        g_trend.on_spot("SOL", dec!(150) + k * dec!(0.03), ts);
-        g_trend.on_spot("XRP", dec!(2.0) + k * dec!(0.0004), ts);
+        g_trend.on_spot("BTC", dec!(60000) + k * dec!(6), ts);
+        g_trend.on_spot("ETH", dec!(3000) + k * dec!(0.3), ts);
+        g_trend.on_spot("SOL", dec!(150) + k * dec!(0.015), ts);
+        g_trend.on_spot("XRP", dec!(2.0) + k * dec!(0.0002), ts);
     }
     let t_trend = base_slot_ms + 50_000;
     g_trend.tick(t_trend);
@@ -1125,10 +1162,10 @@ fn market_pattern_recognition_classifies_all_microstructures_and_enforces_dwell(
     //    preempts Trending immediately even inside the 30s dwell window!
     let chop_prices = [
         dec!(60000),
-        dec!(60040),
-        dec!(59960),
-        dec!(60040),
-        dec!(59960),
+        dec!(60030),
+        dec!(59970),
+        dec!(60030),
+        dec!(59970),
         dec!(60000),
     ];
     let mut t_chop = t_trend + 5_000;
@@ -1145,17 +1182,17 @@ fn market_pattern_recognition_classifies_all_microstructures_and_enforces_dwell(
     assert!(!chop_pool.contains(&"thin_book_anchor_5m_maker"));
     assert!(!chop_pool.contains(&"beta_diverge_5m_maker"));
 
-    // 3. Divergence: BTC surges +20 bps while ETH/SOL/XRP drop -15 bps
+    // 3. Divergence: BTC rises +12 bps while ETH/XRP drop -12 bps (calm micro-vol < 18 bps)
     //    -> routes reversion_fade, obi_pressure & pair collectors.
     let mut g_div = SpotPanicGuard::default();
     let t_div0 = base_slot_ms;
     for step in 0..=6 {
         let ts = t_div0 + step * 5_000;
         let k = Decimal::from(step);
-        g_div.on_spot("BTC", dec!(60000) + k * dec!(20), ts);
-        g_div.on_spot("ETH", dec!(3000) - k * dec!(0.8), ts);
-        g_div.on_spot("SOL", dec!(150) + k * dec!(0.05), ts);
-        g_div.on_spot("XRP", dec!(2.0) - k * dec!(0.0006), ts);
+        g_div.on_spot("BTC", dec!(60000) + k * dec!(12), ts);
+        g_div.on_spot("ETH", dec!(3000) - k * dec!(0.6), ts);
+        g_div.on_spot("SOL", dec!(150) + k * dec!(0.03), ts);
+        g_div.on_spot("XRP", dec!(2.0) - k * dec!(0.0004), ts);
     }
     let t_div = t_div0 + 30_000;
     g_div.tick(t_div);

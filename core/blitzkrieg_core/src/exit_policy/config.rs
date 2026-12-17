@@ -197,6 +197,27 @@ pub const HOLDER_PROFIT_HEDGE_MAKER_PULLBACK_ARM_PCT: Decimal = dec!(35);
 /// [`HOLDER_PROFIT_HEDGE_MAKER_PULLBACK_ARM_PCT`].
 pub const HOLDER_PROFIT_HEDGE_MAKER_PULLBACK_DROP_PCT: Decimal = dec!(10);
 
+/// Per-strategy comfort-zone thresholds for the 0%-fee opposite-leg
+/// profit-hedge Maker: `(direct_arm_pct, pullback_arm_pct, pullback_drop_pct)`.
+///
+/// Cheap-convexity contrarian mean-reversion (`reversion_fade_5m_maker`) enters
+/// at `0.30–0.52` targeting right-tail payoff toward `$1.00` settlement; arming
+/// at `+35% / +75%` chops off its right tail and inverts its R:R. Giving it
+/// `(120%, 65%, 15pp)` preserves its convexity comfort zone while keeping
+/// global `hedge_exit_enabled`, near-settlement lock (`>= 0.85`), and
+/// `bk_thesis_death` / `holder_stop_pct` downside protection intact.
+pub fn profit_hedge_maker_thresholds(strategy: &str) -> (Decimal, Decimal, Decimal) {
+    if strategy == "reversion_fade_5m_maker" {
+        (dec!(120), dec!(65), dec!(15))
+    } else {
+        (
+            HOLDER_PROFIT_HEDGE_MAKER_ARM_PCT,
+            HOLDER_PROFIT_HEDGE_MAKER_PULLBACK_ARM_PCT,
+            HOLDER_PROFIT_HEDGE_MAKER_PULLBACK_DROP_PCT,
+        )
+    }
+}
+
 /// Minimum peak unrealized profit (%) before a hold-to-settlement position arms
 /// trailing take-profit (`80%`), preventing mid-round noise on cheap binary
 /// contracts (`0.22-0.52`) from chopping winners out prematurely.

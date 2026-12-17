@@ -1080,14 +1080,14 @@ impl Core {
             // - Stage 2 (direct lock): once unrealized gain reaches `+75%` or
             //   held mark surges near `$1.00` (`>= 0.85`), step immediately while
             //   momentum is still pushing the opposite leg into our passive bid.
+            let (direct_arm_pct, pullback_arm_pct, pullback_drop_pct) =
+                crate::exit_policy::profit_hedge_maker_thresholds(&pos.strategy);
             let peak_pnl_pct = pos.state.high_pnl_pct.max(pnl_pct);
             let pullback_maker_armed = effective_exit_cfg.trailing_enabled
-                && peak_pnl_pct >= crate::exit_policy::HOLDER_PROFIT_HEDGE_MAKER_PULLBACK_ARM_PCT
-                && (peak_pnl_pct - pnl_pct)
-                    >= crate::exit_policy::HOLDER_PROFIT_HEDGE_MAKER_PULLBACK_DROP_PCT;
+                && peak_pnl_pct >= pullback_arm_pct
+                && (peak_pnl_pct - pnl_pct) >= pullback_drop_pct;
             let profit_maker_armed = effective_exit_cfg.trailing_enabled
-                && (peak_pnl_pct >= crate::exit_policy::HOLDER_PROFIT_HEDGE_MAKER_ARM_PCT
-                    || pullback_maker_armed);
+                && (peak_pnl_pct >= direct_arm_pct || pullback_maker_armed);
             let near_settlement_lock =
                 pos.entry_price < Decimal::new(80, 2) && held_mark >= Decimal::new(85, 2);
             let dynamic_opp = if profit_maker_armed || near_settlement_lock {
@@ -1880,7 +1880,7 @@ mod hedge_exit_tests {
         core.config.positions.exit.take_profit_pct = dec!(100);
         let pos = core.positions.open(
             OpenParams {
-                strategy: "reversion_fade_5m_maker".into(),
+                strategy: "obi_pressure_5m_maker".into(),
                 asset: "BTC".into(),
                 direction: SignalDirection::Up,
                 token_id: "tok_up".into(),
@@ -1952,7 +1952,7 @@ mod hedge_exit_tests {
         core_fee.config.positions.exit.take_profit_pct = dec!(100);
         let pos_fee = core_fee.positions.open(
             OpenParams {
-                strategy: "reversion_fade_5m_maker".into(),
+                strategy: "obi_pressure_5m_maker".into(),
                 asset: "ETH".into(),
                 direction: SignalDirection::Up,
                 token_id: "tok_up".into(),
@@ -2024,7 +2024,7 @@ mod hedge_exit_tests {
         core_hi.config.positions.exit.take_profit_pct = dec!(100);
         let pos_hi = core_hi.positions.open(
             OpenParams {
-                strategy: "reversion_fade_5m_maker".into(),
+                strategy: "obi_pressure_5m_maker".into(),
                 asset: "SOL".into(),
                 direction: SignalDirection::Up,
                 token_id: "tok_up".into(),
@@ -2204,7 +2204,7 @@ mod hedge_exit_tests {
         core.config.positions.exit.take_profit_pct = dec!(100);
         let pos = core.positions.open(
             OpenParams {
-                strategy: "reversion_fade_5m_maker".into(),
+                strategy: "obi_pressure_5m_maker".into(),
                 asset: "BTC".into(),
                 direction: SignalDirection::Up,
                 token_id: "tok_up".into(),
@@ -2274,6 +2274,85 @@ mod hedge_exit_tests {
         let m_pb = core.ome.live_for("tok_dn", Side::Buy);
         assert_eq!(m_pb.len(), 1);
         assert_eq!(m_pb[0].price, dec!(0.48));
+    }
+
+    #[test]
+    fn reversion_fade_uses_wider_profit_hedge_maker_comfort_zone() {
+        let mut core = make_dry_core_with_balance(dec!(200), true);
+        core.config.positions.exit.take_profit_pct = dec!(100);
+        let pos = core.positions.open(
+            OpenParams {
+                strategy: "reversion_fade_5m_maker".into(),
+                asset: "BTC".into(),
+                direction: SignalDirection::Up,
+                token_id: "tok_up".into(),
+                condition_id: "cond_rev_cz".into(),
+                entry_price: dec!(0.35),
+                was_maker: true,
+                target_exit_price: None,
+                expires_at_ms: 300_000,
+                account_id: crate::model::default_account_id(),
+                venue: String::new(),
+                partner_token_id: "tok_dn".into(),
+                round_duration_sec: 300,
+                round_slot: 100,
+            },
+            1_000,
+        );
+        core.positions.apply_entry_fill(
+            &pos.id,
+            dec!(20),
+            dec!(0.35),
+            Decimal::ZERO,
+            OrderRole::Maker,
+        );
+
+        // +77.1% (0.35 -> 0.62) would arm default +75% strategies, but reversion_fade
+        // has a wider (120%, 65%, 15pp) comfort zone so it stays patiently at base_tp_opp (0.30).
+        core.book_snapshot(
+            "tok_up",
+            vec![(dec!(0.62), dec!(100))],
+            vec![(dec!(0.63), dec!(100))],
+            5_000,
+        );
+        core.book_snapshot(
+            "tok_dn",
+            vec![(dec!(0.37), dec!(100))],
+            vec![(dec!(0.39), dec!(100))],
+            5_000,
+        );
+        {
+            let books = &core.books;
+            let view = |tok: &str| {
+                books
+                    .get(tok)
+                    .map(|b| crate::exit_policy::BookView::from_book(b, b.received_ms))
+            };
+            core.positions.valuate(&view, 5_000);
+        }
+        core.sync_hedge_exit_makers(5_000);
+        let m_hold = core.ome.live_for("tok_dn", Side::Buy);
+        assert_eq!(m_hold.len(), 1);
+        assert_eq!(m_hold[0].price, dec!(0.30));
+
+        // Pullback of >= 15pp from +77.1% peak (>= 65% pullback arm) to +57.1% (0.55,
+        // opp_ask = 0.46) arms reversion_fade's pullback lock at opp_ask - 0.01 = 0.45.
+        core.book_snapshot(
+            "tok_up",
+            vec![(dec!(0.55), dec!(100))],
+            vec![(dec!(0.56), dec!(100))],
+            10_000,
+        );
+        core.book_snapshot(
+            "tok_dn",
+            vec![(dec!(0.44), dec!(100))],
+            vec![(dec!(0.46), dec!(100))],
+            10_000,
+        );
+        core.sync_hedge_exit_makers(10_000);
+        let m_pb = core.ome.live_for("tok_dn", Side::Buy);
+        assert_eq!(m_pb.len(), 1);
+        assert_eq!(m_pb[0].price, dec!(0.45));
     }
 
     #[test]
