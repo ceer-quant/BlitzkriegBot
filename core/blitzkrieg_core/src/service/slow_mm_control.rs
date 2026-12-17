@@ -10,6 +10,8 @@ use rust_decimal::prelude::ToPrimitive;
 use std::path::{Path, PathBuf};
 
 pub const PASSIVE_MM_STRATEGY: &str = "passive_market_maker";
+/// StoreApi `account_settings` key for persisting Slow-MM config across restarts.
+pub const SLOW_MM_CONFIG_SETTING: &str = "quant.slow_mm_config.v1";
 
 pub(crate) fn slow_mm_config_path_from_core_cfg(
     cfg: &crate::service::config::CoreConfig,
@@ -239,36 +241,105 @@ impl Core {
         view
     }
 
-    pub fn slow_mm_set_config(&mut self, patch: SlowMmConfigPatch) -> SlowMmStatusView {
+    fn persist_slow_mm_config_strict(
+        &self,
+        cfg: &crate::slow_mm::SlowMmPersistedConfig,
+    ) -> CoreResult<bool> {
+        if let Some(store) = self.store.as_deref() {
+            let json = serde_json::to_string(cfg).map_err(|e| {
+                CoreError::new(
+                    CoreErrorCode::Internal,
+                    format!("slow_mm config serialize failed: {e}"),
+                )
+            })?;
+            let default_acct = blitzkrieg_market_api::default_account_id();
+            let scope = crate::store::AccountScope::new(&default_acct);
+            return match store.put_setting(scope, SLOW_MM_CONFIG_SETTING, Some(&json)) {
+                Ok(crate::store::WriteOutcome::Persisted) => Ok(true),
+                Ok(crate::store::WriteOutcome::MemoryOnly { reason }) => Err(CoreError::new(
+                    CoreErrorCode::Internal,
+                    format!("slow_mm config store refused durable write ({reason:?})"),
+                )),
+                Err(e) => Err(CoreError::new(
+                    CoreErrorCode::Internal,
+                    format!("slow_mm config SQLite write failed: {}", e.message),
+                )),
+            };
+        }
+        if self.account_risk_db.is_some() {
+            return Err(CoreError::new(
+                CoreErrorCode::Internal,
+                "slow_mm config persistence fault: StoreApi is not attached while account_risk_db is open"
+                    .to_string(),
+            ));
+        }
+        if let Some(path) = slow_mm_config_path_from_core_cfg(&self.config) {
+            crate::store::slow_mm_config::save_slow_mm_config(&path, cfg)?;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    pub fn slow_mm_set_config_persisting(
+        &mut self,
+        patch: SlowMmConfigPatch,
+    ) -> CoreResult<SlowMmStatusView> {
         let ts = now_ms();
         let pull_requested = patch.pull_quotes == Some(true);
         let live_toggled = patch.live_entries_allowed;
+        let prev_cfg = self.slow_mm.persisted_config();
+        let mut preview = crate::slow_mm::SlowMmShadowManager::from_persisted(prev_cfg, ts);
+        preview.set_config(patch.clone(), ts);
+        let next_persisted = preview.persisted_config();
+        self.persist_slow_mm_config_strict(&next_persisted)?;
+
         self.slow_mm.set_config(patch, ts);
-        if let Some(path) = slow_mm_config_path_from_core_cfg(&self.config)
-            && let Err(e) = crate::store::slow_mm_config::save_slow_mm_config(
-                &path,
-                &self.slow_mm.persisted_config(),
-            )
-        {
-            tracing::warn!(
-                path = %path.display(),
-                error = %e.message,
-                "failed to persist slow-mm-config.json"
-            );
-        }
         self.apply_slow_mm_config_to_engine(live_toggled.is_some());
         if pull_requested {
             self.pull_live_market_making_quotes("operator_emergency_pull", ts);
         } else if live_toggled == Some(false) {
             self.pull_live_market_making_quotes("live_mode_locked", ts);
         }
-        self.slow_mm_status()
+        Ok(self.slow_mm_status())
+    }
+
+    pub fn slow_mm_set_config(&mut self, patch: SlowMmConfigPatch) -> SlowMmStatusView {
+        match self.slow_mm_set_config_persisting(patch) {
+            Ok(view) => view,
+            Err(e) => {
+                tracing::warn!(
+                    error = %e.message,
+                    "slow_mm_set_config persistence failed"
+                );
+                self.slow_mm_status()
+            }
+        }
+    }
+
+    pub fn slow_mm_reset_persisting(&mut self) -> CoreResult<SlowMmStatusView> {
+        let ts = now_ms();
+        let prev_cfg = self.slow_mm.persisted_config();
+        let mut preview = crate::slow_mm::SlowMmShadowManager::from_persisted(prev_cfg, ts);
+        preview.reset(ts);
+        let next_persisted = preview.persisted_config();
+        self.persist_slow_mm_config_strict(&next_persisted)?;
+
+        self.slow_mm.reset(ts);
+        self.apply_slow_mm_config_to_engine(true);
+        Ok(self.slow_mm_status())
     }
 
     pub fn slow_mm_reset(&mut self) -> SlowMmStatusView {
-        let ts = now_ms();
-        self.slow_mm.reset(ts);
-        self.slow_mm_status()
+        match self.slow_mm_reset_persisting() {
+            Ok(view) => view,
+            Err(e) => {
+                tracing::warn!(
+                    error = %e.message,
+                    "slow_mm_reset persistence failed"
+                );
+                self.slow_mm_status()
+            }
+        }
     }
 
     pub(crate) fn feed_slow_mm_book(

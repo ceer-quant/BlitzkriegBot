@@ -20,9 +20,23 @@ impl Core {
         if self.account_risk_db.is_some() {
             return Ok(());
         }
-        let db = crate::risk::account_store::AccountRiskDb::open(path)
+        let path_buf = path.into();
+        if self.store.is_none() {
+            let sqlite = crate::store::SqliteStore::open(&path_buf)
+                .map_err(|e| format!("account risk store open failed: {e}"))?;
+            let db = sqlite.risk_db().clone();
+            self.install_risk_db(db)?;
+            self.store = Some(std::sync::Arc::new(sqlite));
+            return Ok(());
+        }
+        let db = crate::risk::account_store::AccountRiskDb::open(path_buf)
             .map_err(|e| format!("account risk store open failed: {e}"))?;
         self.install_risk_db(db)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn detach_store_for_test(&mut self) {
+        self.store = None;
     }
 
     /// 把一个已打开的 `AccountRiskDb` 安装进核心：风控行、退出纪律、账户
@@ -156,6 +170,47 @@ impl Core {
                         Err(e) => tracing::warn!(
                             error = %e,
                             "account_settings maker markout JSON is invalid — starting empty"
+                        ),
+                    }
+                }
+                if let Some(raw) = keys.get(crate::service::slow_mm_control::SLOW_MM_CONFIG_SETTING)
+                {
+                    match serde_json::from_str::<crate::slow_mm::SlowMmPersistedConfig>(raw) {
+                        Ok(persisted) => {
+                            let clean = persisted.sanitized();
+                            self.slow_mm = crate::slow_mm::SlowMmShadowManager::from_persisted(
+                                clean,
+                                now_ms(),
+                            );
+                        }
+                        Err(e) => tracing::warn!(
+                            error = %e,
+                            "account_settings slow_mm config JSON is invalid — keeping boot fallback"
+                        ),
+                    }
+                }
+                if let Some(raw) = keys.get(crate::service::hedge_config::HEDGE_CONFIG_SETTING) {
+                    match serde_json::from_str::<crate::service::HedgeConfig>(raw) {
+                        Ok(cfg) => {
+                            self.hedge_regime_guard
+                                .set_config(cfg.regime_gate_enabled, cfg.regime_cooldown_sec);
+                            self.hedge_config = cfg;
+                        }
+                        Err(e) => tracing::warn!(
+                            error = %e,
+                            "account_settings hedge config JSON is invalid — keeping boot fallback"
+                        ),
+                    }
+                }
+                if let Some(raw) = keys.get(crate::service::extensions::ENABLED_EXTENSIONS_SETTING)
+                {
+                    match serde_json::from_str::<Vec<String>>(raw) {
+                        Ok(list) => {
+                            self.persisted_enabled_extensions = list;
+                        }
+                        Err(e) => tracing::warn!(
+                            error = %e,
+                            "account_settings enabled extensions JSON is invalid — starting empty"
                         ),
                     }
                 }
@@ -391,6 +446,22 @@ impl Core {
                 }
             }
         }
+        // Align SpotPanicGuard's process-level auto-route flag with persisted
+        // per-account `strategy.auto_route` rows so disabling auto-route
+        // survives process restarts without stale `true` defaults.
+        let any_auto_route_on = self.accounts.account_list().into_iter().any(|acc| {
+            settings
+                .get(acc.id.as_str())
+                .and_then(|m| m.get(crate::risk::account_store::AUTO_ROUTE_SETTING))
+                .map(|v| {
+                    matches!(
+                        v.trim().to_ascii_lowercase().as_str(),
+                        "1" | "true" | "on" | "yes"
+                    )
+                })
+                .unwrap_or(true)
+        });
+        self.spot_panic_guard.set_auto_route(any_auto_route_on);
         Ok(())
     }
 

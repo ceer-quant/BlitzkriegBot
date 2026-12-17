@@ -288,7 +288,7 @@ WebUI 画布产出蓝图 JSON，一切碰盘的动作都请内核做——UI 永
 | `system.update.stage` | `{}` | `StageState`：`{phase, detail?, version?, asset?, sha256?, stagedAtMs?}` —— #379：下载+校验新版到 `data/update/staging/`；`autoUpdate=false` 时拒绝（调度器与手动调用同一开关）；**替换是 launcher 的活**（§7.5）——本臂只推进状态机到 restart-ready，永不触碰在跑的二进制 |
 | `system.env.reload` | `{}` | `{ ok, accounts, policy, shadow, runtime: "restart required" }` —— 显式重读 `.env` 中可安全热生效的账户元数据、执行策略和影子进化开关；余额/预留金等账户账本原地保留，账户 ID 集变化拒绝并要求重启，轮次等启动期设置不热切。写方法：ReadOnly 模式拒绝 |
 | `system.heartbeat.get` | `{}` | `{enabled, source, intervalSec, cancelAfterSec}`；`source` = `store`→`env`(`POLYMARKET_HEARTBEAT_ENABLED`)→`default`(true)；intervalSec=5, cancelAfterSec=10；只读 |
-| `system.heartbeat.set` | `{enabled: bool}` | `{ok, enabled, source:"store", intervalSec, cancelAfterSec}`；**写方法**（ReadOnly 拒绝），先落风控库再同步 `.env`；参数错 → `-32602`，持久化失败 → `heartbeat setting not persisted: <e>` |
+| `system.heartbeat.set` | `{enabled: bool}` | `{ok, enabled, source:"store"\|"memory", persisted, intervalSec, cancelAfterSec}`；**写方法**（ReadOnly 拒绝），经 `StoreApi::put_setting` 落风控库（`defaults` 作用域）；参数错 → `-32602`，持久化失败 → `heartbeat setting not persisted: <e>` |
 | `system.reset_trading` | `{ confirm: "RESET", reason?, accountId? }` —— `confirm` 必须逐字 `"RESET"`（自由文本确认门，不是勾选框）；`accountId` 缺省 = 本连接缺省账户（§9.5 链，与 `orders.place` 同一解析），显式 id 照字面 | `ResetTradingResult`：`{ disabledStrategies[], cancelledOrders, clearedOpenPositions, clearedClosedTrades, accountId, balances: [[id, seed]…], preSummary: {orderLogLines, tradeLogLines, positionLogLines, openPositions, liveOrders, balance}, atMs, actor, reason? }` —— 停用策略、撤挂单、清该账户的订单/成交/持仓记录与内存盘口、现金重置为 seed；**Live 模式拒绝**（真金白银记录是 append-only 证据）；每次调用追加 manual-ops 审计行 |
 
 ### 2.15 零散补册（费用报价 / 盘口深度 / 影子进化工作流，2026-10-26 补册）
@@ -299,7 +299,7 @@ WebUI 画布产出蓝图 JSON，一切碰盘的动作都请内核做——UI 永
 | `engine.books` | `{}` | `[&lt;AssetBooksView&gt;…]`：`[{venue, asset, upTokenId, downTokenId, up: &lt;BookSideView&gt;, down: &lt;BookSideView&gt;}]`，`BookSideView = {bids[], asks[], bestBid?, bestAsk?, midPrice?, obi?, spread?, spreadPct?}` —— 引擎实盘同款 L2 深度读数（纯观察、零副作用，盘口深度卡数据源）；全部指标无盘口时 `null`（从不假装 0）；行带 venue 标签（含镜像盘合成行） |
 | `shadow_evolution.proposals` | `{ limit? }` —— 缺省 100 | `{ version, proposals: [&lt;EvolutionProposal&gt;…] }` —— E13：全部已知提案的最新态（UI 对比表数据源） |
 | `shadow_evolution.decide` | `{ id, decision }` —— `decision` ∈ `accept`/`reject`/`defer` | `{ decision: "accepted"\|"rejected"\|"deferred", proposal }` —— 操作员对单个被 HOLD 提案的裁决；热路径零改动 |
-| `shadow_evolution.set_auto` | `{ enabled: &lt;bool&gt; }` | `{ autoEvolve: &lt;bool&gt; }` —— 自动进化开关（**持久化**，重启保持所择模式） |
+| `shadow_evolution.set_auto` | `{ enabled: &lt;bool&gt; }` | `{ autoEvolve: &lt;bool&gt;, persisted }` —— 自动进化开关（先落盘再生效，失败报错不改内存） |
 
 ### 2.17 智能交易与聪明钱雷达（只读，无跟单）
 
@@ -321,8 +321,8 @@ PR 直接红。接入 `.github/workflows/ci.yml` 的 `core-gates`（§A.4 反向
 | method | params | result |
 |:---|:---|:---|
 | `extension.list` | `{}` | `{ "version": "1.1", "extensions": [{ "name", "type", "state" }] }` |
-| `extension.enable` | `{ name }` | `{ "name", "enabled": true }`（失败返回 `error`） |
-| `extension.disable` | `{ name }` | `{ "name", "enabled": false }` |
+| `extension.enable` | `{ name }` | `{ "name", "enabled": true, "persisted" }`（经 `StoreApi::put_setting` 落盘，失败回滚并返回 `error`） |
+| `extension.disable` | `{ name }` | `{ "name", "enabled": false, "persisted" }`（经 `StoreApi::put_setting` 落盘，失败回滚并返回 `error`） |
 | `market.list` | `{}` | `{ "version": "1.1", "active": "polymarket", "plugins": [{ "name", "type", "hasDataFeed", "hasDiscovery", "hasExecutor", "enabled", "active" }] }` |
 
 `extension.*` = 通用审计/生命周期扩展（`Extension`，无交易能力）；
@@ -336,16 +336,16 @@ PR 直接红。接入 `.github/workflows/ci.yml` 的 `core-gates`（§A.4 反向
 
 | method | params | result |
 |:---|:---|:---|
-| `shadow_evolution.enable` | `{}` | `{ "enabled": true }` |
-| `shadow_evolution.disable` | `{}` | `{ "enabled": false }`（摘除覆盖层；已应用的值本身不变） |
+| `shadow_evolution.enable` | `{}` | `{ "enabled": true, "persisted" }`（先落盘再生效，失败报错不改内存） |
+| `shadow_evolution.disable` | `{}` | `{ "enabled": false, "persisted" }`（摘除覆盖层；已应用的值本身不变；先落盘再生效） |
 | `shadow_evolution.status` | `{}` | `{ version, status, currentParams, variantCount, variants[], evolutionsApplied, evolutionsRejected, secondsSinceLastEvolution, strategies[] }` |
 | `shadow_evolution.history` | `{ limit?, strategy? }` | `{ version, history: [AuditRecord...] }` |
 | `shadow_evolution.apply` | `{ strategy, params }` | `{ "applied": true, "strategy": "…" }` |
 | `shadow_evolution.rollback` | `{ strategy }` | `{ "rolledBack": true, "strategy": "…" }`（无历史则返回 error） |
 | `strategy.auto_route.status` | `{}` | `{ version, enabled, regime, panicActive, panicReason?, activeStrategies[], recommendedStrategies[], shadowActive, updatedAtMs }` —— 只读：返回当前市场状态感知器（Spot Panic & Liquidity Drain）与策略自动路由状态及影子引擎推荐组合 |
 | `strategy.auto_route.set` | `{ enabled: <bool> }` | 同 `strategy.auto_route.status` 返回形状 —— 写方法：开启或关闭基于影子引擎与行情结构的策略自动路由 |
-| `strategy.graveyard.status` | `{}` | `{ enabled: bool, entries: [{ strategy, retiredAtMs, previousState, reason, manual, verifiedTrades, verifiedNetPnlUsd }], degraded: [{ strategy, degradedSinceMs, elapsedHours }], installedStrategies: [string] }`（`verifiedNetPnlUsd` 走 decimal-STRING）—— 只读：返回策略墓地黑名单开关、已归档/退役条目、降级观察计时器与已安装策略列表 |
-| `strategy.graveyard.set` | `{ enabled?: bool, action?: "add"\|"remove"\|"clear", strategy?: string, reason?: string }`（`enabled` 与 `action` 至少给一个，否则 `INVALID_PARAMS`；`action` 为 `"add"` 或 `"remove"` 须带非空 `strategy`，未知 `action` 报 `INVALID_PARAMS`；`reason` 为 `"add"` 可选原因） | 同 `strategy.graveyard.status` 返回形状（持久化生命周期状态并在开启自动路由时触发一次重算后回读）—— 写方法：切换策略墓地开关或对黑名单执行加入/移除/清空 |
+| `strategy.graveyard.status` | `{}` | `{ enabled: bool, persisted: bool, entries: [{ strategy, retiredAtMs, previousState, reason, manual, verifiedTrades, verifiedNetPnlUsd }], degraded: [{ strategy, degradedSinceMs, elapsedHours }], installedStrategies: [string] }`（`verifiedNetPnlUsd` 走 decimal-STRING；`persisted` 指示内核已挂载持久化 `StoreApi`）—— 只读：返回策略墓地黑名单开关、已归档/退役条目、降级观察计时器与已安装策略列表 |
+| `strategy.graveyard.set` | `{ enabled?: bool, action?: "add"\|"remove"\|"clear", strategy?: string, reason?: string }`（`enabled` 与 `action` 至少给一个，否则 `INVALID_PARAMS`；`action` 为 `"add"` 或 `"remove"` 须带非空 `strategy`，未知 `action` 报 `INVALID_PARAMS`；`reason` 为 `"add"` 可选原因） | 同 `strategy.graveyard.status` 返回形状（先通过 `StoreApi::put_setting` 落盘再提交内存，写盘失败原样报错且不改内存；开启自动路由时触发一次重算后回读）—— 写方法：切换策略墓地开关或对黑名单执行加入/移除/清空 |
 | `quant.telemetry` | `{}` | `QuantTelemetrySnapshot`（`{ fairValueBrierScore, fairValueSamples, fairValueTailOverconfidenceBias, fairValueEffectiveTailScale, fairValueSizeScale, evOverpricedTpExits, evFvSalvageExits, executionFriction[], dynamicBulkheadWeights[], lifecycleActive[], lifecycleProbation[], lifecycleRetired[], marketRegime, marketPattern }`，其中 `fairValueSizeScale` 走 decimal-STRING）—— 只读：返回实时量化闭环遥测（Fair-Value 校准、EV 平仓归因、执行摩擦、动态风险舱壁权重、策略生命周期与市场状态快照） |
 
 `status` 的聚合键（`currentParams`/`variantCount`/…）**语义与形状保持不变**，另加

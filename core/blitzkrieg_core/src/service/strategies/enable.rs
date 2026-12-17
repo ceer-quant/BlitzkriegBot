@@ -453,24 +453,38 @@ impl Core {
             .to_string();
         let acct_id = crate::account::AccountId::from(target.as_str());
         self.accounts.require(&acct_id)?;
-        if let Some(db) = self.account_risk_db.clone() {
-            db.save_setting(
-                acct_id.as_str(),
+        if let Some(store) = self.store.as_deref() {
+            let scope = crate::store::AccountScope::new(&acct_id);
+            match store.put_setting(
+                scope,
                 AUTO_ROUTE_SETTING,
                 Some(if enabled { "true" } else { "false" }),
-            )
-            .map_err(|e| {
-                CoreError::new(
-                    CoreErrorCode::InvalidParams,
-                    format!("strategy.auto_route.set: SQLite 落盘失败（{e}）"),
-                )
-            })?;
+            ) {
+                Ok(crate::store::WriteOutcome::Persisted) => {}
+                Ok(crate::store::WriteOutcome::MemoryOnly { reason }) => {
+                    return Err(CoreError::new(
+                        CoreErrorCode::Internal,
+                        format!("strategy.auto_route.set: 存储拒绝落盘（{reason:?}）"),
+                    ));
+                }
+                Err(e) => {
+                    return Err(CoreError::new(
+                        CoreErrorCode::Internal,
+                        format!("strategy.auto_route.set: SQLite 落盘失败（{}）", e.message),
+                    ));
+                }
+            }
             let any_on = self
                 .accounts
                 .account_list()
                 .into_iter()
                 .any(|a| self.account_auto_route_enabled(Some(a.id.as_str())));
             self.spot_panic_guard.set_auto_route(any_on);
+        } else if self.account_risk_db.is_some() {
+            return Err(CoreError::new(
+                CoreErrorCode::Internal,
+                "strategy.auto_route.set: StoreApi 未挂载，拒绝绕过持久化".to_string(),
+            ));
         } else {
             self.spot_panic_guard.set_auto_route(enabled);
         }

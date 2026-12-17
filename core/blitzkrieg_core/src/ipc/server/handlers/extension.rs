@@ -35,8 +35,14 @@ pub(crate) async fn handle_extension(
             if name.is_empty() {
                 Err((Failure::INVALID_PARAMS, "name required".into(), None))
             } else {
-                match core.lock().await.enable_extension(&name).await {
-                    Ok(()) => Ok(serde_json::json!({ "name": name, "enabled": true })),
+                let mut c = core.lock().await;
+                let persisted = c.store.is_some();
+                match c.enable_extension(&name).await {
+                    Ok(()) => Ok(serde_json::json!({
+                        "name": name,
+                        "enabled": true,
+                        "persisted": persisted,
+                    })),
                     Err(e) => Err((
                         Failure::APPLICATION,
                         e,
@@ -57,8 +63,14 @@ pub(crate) async fn handle_extension(
             if name.is_empty() {
                 Err((Failure::INVALID_PARAMS, "name required".into(), None))
             } else {
-                match core.lock().await.disable_extension(&name).await {
-                    Ok(()) => Ok(serde_json::json!({ "name": name, "enabled": false })),
+                let mut c = core.lock().await;
+                let persisted = c.store.is_some();
+                match c.disable_extension(&name).await {
+                    Ok(()) => Ok(serde_json::json!({
+                        "name": name,
+                        "enabled": false,
+                        "persisted": persisted,
+                    })),
                     Err(e) => Err((
                         Failure::APPLICATION,
                         e,

@@ -199,28 +199,20 @@ fn bare_sql_writers_do_not_grow() {
     //       materialization; `save_account_strategies` writes
     //       `strategy_assignments`, which NOTHING in production reads, so
     //       swapping would silently break the boot read-back.
-    //   trading_round_duration.rs `save_setting` — `save_account_round_duration`
-    //       exists and writes the same row; migrating is a behaviour change
-    //       on the seconds-cut/flatten path, out of scope for a seam commit.
     //   strategies/enable.rs `save_setting`      — same `strategies` row as
     //       the boot read-back; see the `strategy_assignments` note above.
     //   accounts/persist.rs `save_setting`       — same, the
     //       `account.strategies.set` face.
     //   trading_reset.rs `save_setting`          — same `strategies` row as
-    //       the boot read-back (Gitea #285 Option B: reset_trading revokes
-    //       persisted strategy authorization so restart stays disarmed).
+    //       the boot read-back (reset_trading revokes persisted strategy
+    //       authorization so restart stays disarmed).
     //   shadow_evolution/promotion.rs `save_kernel_meta` — process-scoped switch,
     //       no StoreApi face (T0: kernel-meta domain).
-    //   ipc/server/handlers/system.rs `save_kernel_meta` — process-scoped CLOB
-    //       heartbeat switch (`POLYMARKET_HEARTBEAT_META`), no StoreApi face
-    //       (T0: kernel-meta domain).
     let expected: BTreeSet<(&str, &str)> = [
-        ("ipc/server/handlers/system.rs", "save_kernel_meta"),
         ("service/assembly_boot.rs", "save_account_row"),
         ("service/assembly_boot.rs", "save_credential_names"),
         ("service/assembly_boot.rs", "save_setting"),
         ("service/trading_reset.rs", "save_setting"),
-        ("service/trading_round_duration.rs", "save_setting"),
         ("service/strategies/enable.rs", "save_setting"),
         ("service/accounts/persist.rs", "save_setting"),
         ("shadow_evolution/promotion.rs", "save_kernel_meta"),
@@ -308,17 +300,11 @@ fn bare_sql_writers_do_not_grow() {
     );
 }
 
-/// The #1253 self-heal's write-back, end to end: a poisoned `defaults` cap is
-/// clamped in memory AND persisted through the store seam onto the reserved
-/// `defaults` row (the FK scaffold `ledger_book_from_rows` refuses to
-/// materialize as an account).
-///
-/// RESIDUAL, reported not fixed: the persisted KEY is `max_budget_usd`
-/// (lowercase), while the loader reads `POLICY_MAX_BUDGET_USD`. So the healed
-/// VALUE is durable but the next boot still re-reads the poisoned cell and
-/// clamps again. Renaming the key would make a healed cap actually apply —
-/// that is a risk-threshold semantics change (R6), so it stays out of this
-/// seam commit and is reported for a decision.
+/// The self-heal write-back, end to end: a poisoned `defaults` cap is clamped
+/// in memory AND persisted through the store seam onto the reserved `defaults`
+/// row using the same uppercase `POLICY_MAX_BUDGET_USD` key that the boot
+/// loader reads, so a subsequent boot cleanly reads the healed ceiling without
+/// re-ingesting the poisoned value.
 #[test]
 fn the_defaults_self_heal_lands_on_the_reserved_row_through_the_seam() {
     use blitzkrieg_core::execution_policy::{MAX_BUDGET_CEILING_USD, Policy};
@@ -357,14 +343,25 @@ fn the_defaults_self_heal_lands_on_the_reserved_row_through_the_seam() {
         .get(DEFAULTS_ACCOUNT_ID)
         .expect("the self-heal wrote onto the reserved defaults row");
     assert_eq!(
-        row.get("max_budget_usd").map(String::as_str),
+        row.get("POLICY_MAX_BUDGET_USD").map(String::as_str),
         Some(MAX_BUDGET_CEILING_USD.to_string().as_str()),
-        "the clamp landed durably through put_setting: {row:?}"
+        "the clamp landed durably on POLICY_MAX_BUDGET_USD through put_setting: {row:?}"
     );
     assert_ne!(
-        row.get("max_budget_usd").map(String::as_str),
+        row.get("POLICY_MAX_BUDGET_USD").map(String::as_str),
         Some(poisoned.as_str()),
         "the poisoned value must not survive the heal"
+    );
+
+    // Second boot reading back the persisted rows directly must see the healed
+    // ceiling cleanly with no store writer needed.
+    let mut rebooted = Policy::default();
+    rebooted
+        .overlay_sql_settings(&rows, None)
+        .expect("second boot reads healed row cleanly");
+    assert_eq!(
+        rebooted.defaults.max_budget_usd, MAX_BUDGET_CEILING_USD,
+        "second boot must load the healed POLICY_MAX_BUDGET_USD value"
     );
 
     // The reserved-row marker (`ensure_account` stamps it so no reader

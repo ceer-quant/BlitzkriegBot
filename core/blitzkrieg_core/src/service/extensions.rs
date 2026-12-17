@@ -4,20 +4,99 @@
 use crate::service::Core;
 use crate::service::CoreExtensionContext;
 
+/// StoreApi `account_settings` key storing the sorted JSON list of enabled extensions.
+pub const ENABLED_EXTENSIONS_SETTING: &str = "extensions.enabled.v1";
+
 impl Core {
-    /// Enable an extension (runs `on_load`). The extension receives ONLY a
-    /// narrowed context — no credentials, venue client, socket or internal state.
+    fn enabled_extension_names(&self) -> Vec<String> {
+        let mut names: Vec<String> = self
+            .extensions
+            .list()
+            .into_iter()
+            .filter_map(|(name, _ty, state)| {
+                (state == crate::extension::ExtensionState::Enabled).then(|| name.to_string())
+            })
+            .collect();
+        names.sort();
+        names.dedup();
+        names
+    }
+
+    fn persist_enabled_extensions(&self, names: &[String]) -> Result<bool, String> {
+        if let Some(store) = self.store.as_deref() {
+            let json = serde_json::to_string(names)
+                .map_err(|e| format!("extensions serialize failed: {e}"))?;
+            let default_acct = blitzkrieg_market_api::default_account_id();
+            let scope = crate::store::AccountScope::new(&default_acct);
+            match store.put_setting(scope, ENABLED_EXTENSIONS_SETTING, Some(&json)) {
+                Ok(crate::store::WriteOutcome::Persisted) => Ok(true),
+                Ok(crate::store::WriteOutcome::MemoryOnly { reason }) => Err(format!(
+                    "extensions store refused durable write ({reason:?})"
+                )),
+                Err(e) => Err(format!("extensions SQLite write failed: {}", e.message)),
+            }
+        } else if self.account_risk_db.is_some() {
+            Err("extensions persistence fault: StoreApi is not attached while account_risk_db is open".to_string())
+        } else {
+            Ok(false)
+        }
+    }
+
+    /// Re-enable every extension recorded in SQLite `account_settings` at boot.
+    pub async fn restore_persisted_extensions(&mut self) {
+        let names = self.persisted_enabled_extensions.clone();
+        for name in names {
+            let ctx = CoreExtensionContext {
+                tx: self.tx.clone(),
+                strategies: self.strategy_names(),
+            };
+            if let Err(e) = self.extensions.enable(&name, &ctx).await {
+                tracing::warn!(
+                    extension = %name,
+                    error = %e,
+                    "failed to restore persisted enabled extension at boot"
+                );
+            } else {
+                tracing::info!(
+                    extension = %name,
+                    "restored persisted enabled extension from SQLite store"
+                );
+            }
+        }
+    }
+
+    /// Enable an extension (runs `on_load`) and persist via `StoreApi::put_setting`.
+    /// Rolls back to disabled if the durable write fails.
     pub async fn enable_extension(&mut self, name: &str) -> Result<(), String> {
         let ctx = CoreExtensionContext {
             tx: self.tx.clone(),
             strategies: self.strategy_names(),
         };
-        self.extensions.enable(name, &ctx).await
+        self.extensions.enable(name, &ctx).await?;
+        let enabled_now = self.enabled_extension_names();
+        if let Err(e) = self.persist_enabled_extensions(&enabled_now) {
+            let _ = self.extensions.disable(name).await;
+            return Err(e);
+        }
+        self.persisted_enabled_extensions = enabled_now;
+        Ok(())
     }
 
-    /// Disable an extension (runs `on_unload`).
+    /// Disable an extension (runs `on_unload`) and persist via `StoreApi::put_setting`.
+    /// Rolls back to enabled if the durable write fails.
     pub async fn disable_extension(&mut self, name: &str) -> Result<(), String> {
-        self.extensions.disable(name).await
+        self.extensions.disable(name).await?;
+        let enabled_now = self.enabled_extension_names();
+        if let Err(e) = self.persist_enabled_extensions(&enabled_now) {
+            let ctx = CoreExtensionContext {
+                tx: self.tx.clone(),
+                strategies: self.strategy_names(),
+            };
+            let _ = self.extensions.enable(name, &ctx).await;
+            return Err(e);
+        }
+        self.persisted_enabled_extensions = enabled_now;
+        Ok(())
     }
 
     /// The ONLY write entry for one venue's feed subscription (#183).

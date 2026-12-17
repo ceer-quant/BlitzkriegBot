@@ -318,7 +318,7 @@ impl Core {
             || account_id == crate::account::default_account_id()
             || self.recent_verified_trades.is_empty();
         if wipe_global_strategy_gates {
-            self.lifecycle_registry.reset_all();
+            self.lifecycle_registry.reset_all_at(now_ms);
             self.persist_lifecycle_state();
             self.toxic_paused_until_ms.clear();
             self.pending_toxicity_checks.clear();
@@ -474,7 +474,13 @@ impl Core {
         };
         if let Some(store) = self.store.as_deref() {
             let scope = crate::store::AccountScope::new(&account_id);
-            let _ = store.put_setting(scope, "quant.peak_equity_usd", peak_val.as_deref());
+            if let Err(e) = store.put_setting(scope, "quant.peak_equity_usd", peak_val.as_deref()) {
+                tracing::warn!(
+                    account = %account_id,
+                    error = ?e,
+                    "quant.peak_equity_usd reset persistence failed"
+                );
+            }
         }
         // The reset rewrote this account's journal into a single `Reset` row —
         // a new evidence generation with its own row-seq space. Drop bound
