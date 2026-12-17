@@ -3,11 +3,11 @@
   "version": "0.1.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "cc76165a53774195e1999907b6ab93d5fc0f7ed6dcff5e0cc3ae5f32729e5346",
+  "sha256": "d9884f27b3103ae1eddd4dd63fca7ec73103acd8d53fb1a5a94e4722b9c4ff67",
   "author": "BlitzkriegBot",
-  "description": "L2 Orderbook Imbalance Microstructure 5m: enters 0.30-0.50 during 45-180s left when top-3 bid wall dominates (OBI >= +0.85, opp OBI <= -0.70, bid depth >= 400) with positive 5s spot confirmation (>= +1.5 bps) and tight spread.",
+  "description": "L2 Orderbook Imbalance Microstructure 5m: crosses tight ask in 0.36-0.50 during 45-180s left when top-3 bid wall dominates (OBI >= +0.85, opp OBI <= -0.70, bid depth >= 400) with positive 5s spot confirmation (>= +1.5 bps).",
   "holds_to_settlement": true,
-  "entry_maker": true,
+  "entry_maker": false,
   "gate_exemptions": {
     "timing": true,
     "momentum": true,
@@ -24,7 +24,7 @@
     },
     "min_px": {
       "type": "decimal",
-      "default": "0.30",
+      "default": "0.36",
       "min": "0.15",
       "max": "0.45"
     },

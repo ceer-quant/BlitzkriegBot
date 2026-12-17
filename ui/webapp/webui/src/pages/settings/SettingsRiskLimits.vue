@@ -149,7 +149,7 @@ function currentSizePct(): number | null {
   return finiteNumber((editBufs.value['sizePct'] ?? '').trim())
 }
 
-/** 实时单笔预算预览：按当前展示账户可用余额 × 下注比例，叠加最小/最大金额范围。 */
+/** 实时单笔预算预览：按当前展示账户可用余额 × 下注比例，叠加最小/最大金额范围；开启对冲止损时附带完整对上限估算。 */
 const liveBudgetPreview = computed<string>(() => {
   const pct = currentSizePct()
   if (pct === null || pct <= 0) return '0 = 关闭比例下单（走固定预算）'
@@ -160,6 +160,13 @@ const liveBudgetPreview = computed<string>(() => {
   const maxUsd = finiteNumber(editBufs.value['maxOrderNotionalUsd'])
   if (minUsd !== null && minUsd > 0 && est < minUsd) est = minUsd
   if (maxUsd !== null && maxUsd > 0 && est > maxUsd) est = maxUsd
+  if (riskDoc.value?.exit.hedgeExitEnabled === true) {
+    const eq = finiteNumber(panel.activeAccountRow?.balance) ?? bal
+    const pairCapPct = Math.min(10, Math.max(pct * 2, 4))
+    const pairMaxUsd = (eq * pairCapPct) / 100
+    const pairCapLabel = Number.isInteger(pairCapPct) ? String(pairCapPct) : pairCapPct.toFixed(1)
+    return `≈ $${est.toFixed(2)} / 单（对冲完整对上限 $${pairMaxUsd.toFixed(2)} / ${pairCapLabel}%，余额 $${bal.toFixed(2)}）`
+  }
   return `≈ $${est.toFixed(2)} / 单（余额 $${bal.toFixed(2)}）`
 })
 

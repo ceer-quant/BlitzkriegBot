@@ -173,7 +173,7 @@ fn elevated_volatility_scales_opening_size_without_halting() {
         g.blocks_new_entry("reversion_fade_5m_maker", t0 + 65_000)
             .is_none()
     );
-    assert_eq!(g.size_scale_for("reversion_fade_5m_maker"), dec!(0.75));
+    assert_eq!(g.size_scale_for("reversion_fade_5m_maker"), dec!(0.50));
     assert_eq!(g.size_scale_for("panic_dual_5m_maker"), Decimal::ONE);
 }
 

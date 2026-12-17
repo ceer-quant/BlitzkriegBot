@@ -323,7 +323,7 @@ function bk_evaluate()
     if now_ms <= 0 then return out end
 
     local params = bk.params() or {}
-    local min_px = num_param(params, "min_px", 0.30)
+    local min_px = num_param(params, "min_px", 0.36)
     local max_px = num_param(params, "max_px", 0.50)
     local min_tl = int_param_num(params, "min_time_left", 45)
     local max_tl = int_param_num(params, "max_time_left", 180)
@@ -371,12 +371,11 @@ function bk_evaluate()
                                 and bb > 0 and ba > bb
                             then
                                 local spread = ba - bb
-                                local maker_px = (spread >= 0.02) and (bb + 0.01) or bb
+                                local entry_px = ba
                                 local dir_sign = is_up and 1.0 or -1.0
                                 if spread <= max_spread
-                                    and maker_px < ba
-                                    and maker_px >= min_px
-                                    and maker_px <= max_px
+                                    and entry_px >= min_px
+                                    and entry_px <= max_px
                                     and obi >= min_obi
                                     and opp_obi <= max_opp_obi
                                     and bid_d >= min_bid_depth
@@ -384,7 +383,7 @@ function bk_evaluate()
                                 then
                                     local score = (obi - opp_obi) * 100.0 + math.min(bid_d, 2000.0) * 0.01
                                     if best == nil or score > best.score then
-                                        best = { token = tok, price = fmt_px(maker_px), score = score }
+                                        best = { token = tok, price = fmt_px(entry_px), score = score }
                                     end
                                 end
                             end
