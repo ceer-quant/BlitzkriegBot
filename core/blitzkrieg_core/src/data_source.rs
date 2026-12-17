@@ -54,7 +54,7 @@
 
 use crate::engine::DataEvent;
 use std::fs::{File, OpenOptions};
-use std::io::{BufWriter, Write};
+use std::io::{BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 
@@ -201,8 +201,24 @@ impl EventArchive {
         {
             std::fs::create_dir_all(dir)?;
         }
-        let file = OpenOptions::new().create(true).append(true).open(path)?;
-        let bytes = file.metadata().map(|m| m.len()).unwrap_or(0);
+        let mut file = OpenOptions::new()
+            .create(true)
+            .read(true)
+            .append(true)
+            .open(path)?;
+        let owned = claim(&file);
+        let mut bytes = file.metadata()?.len();
+        // An interrupted write must not join the next session's first event.
+        // Keep the tail intact so replay can count a truncated record.
+        if owned && bytes > 0 {
+            file.seek(SeekFrom::End(-1))?;
+            let mut last = [0];
+            file.read_exact(&mut last)?;
+            if last[0] != b'\n' {
+                file.write_all(b"\n")?;
+                bytes += 1;
+            }
+        }
         let free_bytes = free_bytes_at(path).unwrap_or(0);
         if min_free_bytes > 0 && free_bytes > 0 && free_bytes <= min_free_bytes {
             tracing::warn!(
@@ -212,7 +228,6 @@ impl EventArchive {
                 "event archive: volume already below the free-space floor — not recording"
             );
         }
-        let owned = claim(&file);
         let mut archive = Self {
             path: path.to_path_buf(),
             file: BufWriter::new(file),
@@ -447,8 +462,11 @@ impl EventArchive {
     /// clock the engine decided on); `now_ms` is only a fallback for a source
     /// that left the event timestamp unset.
     pub fn record_at(&mut self, at: i64, ev: &DataEvent) {
-        let stamped = stamped_event(at, ev);
-        self.record(&stamped);
+        if at == event_at_ms(ev) {
+            self.record(ev);
+        } else {
+            self.record(&stamped_event(at, ev));
+        }
     }
 
     /// Flush at most once per `interval_ms` of the caller's clock, so a reader of
@@ -625,7 +643,7 @@ impl DataSink for EventArchive {
             self.dropped += 1;
             return;
         }
-        let line = match serde_json::to_string(&event_to_json(ev)) {
+        let mut line = match serde_json::to_string(&event_to_json(ev)) {
             Ok(l) => l,
             Err(e) => {
                 tracing::warn!(error = %e, "event archive: encode failed; event dropped");
@@ -633,12 +651,10 @@ impl DataSink for EventArchive {
                 return;
             }
         };
-        let n = line.len() as u64 + 1;
-        if let Err(e) = self
-            .file
-            .write_all(line.as_bytes())
-            .and_then(|_| self.file.write_all(b"\n"))
-        {
+        // Large books bypass BufWriter. Never buffer the newline separately.
+        line.push('\n');
+        let n = line.len() as u64;
+        if let Err(e) = self.file.write_all(line.as_bytes()) {
             let msg = format!("write failed: {e}");
             self.dropped += 1;
             self.stop("io", &msg);
