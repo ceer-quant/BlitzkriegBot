@@ -1959,19 +1959,15 @@ impl Core {
                     l2_buy_px,
                     fee_per_share + slip_per_share,
                 );
-                // When edge is non-positive, throttle to 0.40x here and let
-                // `admission::place` emit the explicit `fair_value_negative_ev`
-                // rejection when outside tick tolerance.
-                // Comfort-zone exemption: contrarian mean-reversion
-                // (`reversion_fade_5m_maker`) structurally buys oversold dips
-                // against lagged BS spot fair-value, so do not crush its size
-                // to 0.40x when BS fair_prob lags the rebound.
-                kelly_scale = if raw_kelly <= Decimal::ZERO {
-                    if strategy_name == "reversion_fade_5m_maker" {
-                        rust_decimal_macros::dec!(0.65)
-                    } else {
-                        rust_decimal_macros::dec!(0.40)
-                    }
+                // Contrarian mean-reversion (`reversion_fade_5m_maker`) buys
+                // oversold dips whose stabilized rebounds sit near or above the
+                // lagged BS spot fair-value while falling knives look like a
+                // huge positive edge; keep `kelly_scale` neutral (`1.0x`) so
+                // stabilized winners are never throttled smaller than falling knives.
+                kelly_scale = if strategy_name == "reversion_fade_5m_maker" {
+                    Decimal::ONE
+                } else if raw_kelly <= Decimal::ZERO {
+                    rust_decimal_macros::dec!(0.40)
                 } else {
                     raw_kelly
                 };

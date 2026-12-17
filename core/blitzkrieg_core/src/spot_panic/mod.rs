@@ -477,6 +477,8 @@ pub struct SpotPanicGuard {
     panic_until_ms: i64,
     elevated_until_ms: i64,
     micro_vol_elevated_until_ms: i64,
+    last_micro_vol_tier: MicroVolTier,
+    micro_vol_tier_changed: bool,
     drain_pending: bool,
     pending_transitions: VecDeque<SpotPanicTransition>,
     liquidity_cliff: LiquidityCliffGuard,
@@ -511,6 +513,8 @@ impl SpotPanicGuard {
             panic_until_ms: 0,
             elevated_until_ms: 0,
             micro_vol_elevated_until_ms: 0,
+            last_micro_vol_tier: MicroVolTier::Calm,
+            micro_vol_tier_changed: false,
             drain_pending: false,
             pending_transitions: VecDeque::new(),
             liquidity_cliff: LiquidityCliffGuard::default(),
@@ -712,7 +716,7 @@ impl SpotPanicGuard {
     /// Canonical asset-agnostic strategy pool routed by macro regime:
     /// - `Normal` (Calm): verified range core (`obi_pressure`, `reversion_fade`)
     ///   + `pair_*` merge collectors.
-    /// - `Elevated` (High-Vol): all-weather `obi_pressure` + tight-risk high-vol
+    /// - `Elevated` (High-Vol): all-weather `obi_pressure` + verified high-vol
     ///   specialists (`elevated_dual`, `elevated_snr`) + `pair_*` (drops
     ///   `reversion_fade` to cut volatile bleed while keeping `panic_*` strictly
     ///   gated to macro `Panic`).
@@ -723,7 +727,6 @@ impl SpotPanicGuard {
             SpotPanicLevel::Normal => vec![
                 "obi_pressure_5m_maker",
                 "reversion_fade_5m_maker",
-                "late_drift_5m_maker",
                 // 3 canonical Pair-Discount merge collectors
                 "pair_tight_5m_maker",
                 "pair_mid_5m_maker",
@@ -848,6 +851,31 @@ impl SpotPanicGuard {
         } else {
             MicroVolTier::Calm
         }
+    }
+
+    /// Edge-triggered flag raised whenever `effective_micro_vol_tier` crosses
+    /// between `Calm` and `Elevated`/`Panic`, letting `Core::tick` rebalance
+    /// Smart Routing immediately without waiting for the 30s periodic timer.
+    pub fn take_micro_vol_tier_changed(&mut self) -> bool {
+        let changed = self.micro_vol_tier_changed;
+        self.micro_vol_tier_changed = false;
+        changed
+    }
+
+    fn refresh_micro_vol_tier_state(&mut self, now_ms: i64) {
+        if !self.cfg.enabled || now_ms <= 0 {
+            return;
+        }
+        let cur = self.effective_micro_vol_tier(now_ms);
+        let prev_high = matches!(
+            self.last_micro_vol_tier,
+            MicroVolTier::Elevated | MicroVolTier::Panic
+        );
+        let cur_high = matches!(cur, MicroVolTier::Elevated | MicroVolTier::Panic);
+        if prev_high != cur_high {
+            self.micro_vol_tier_changed = true;
+        }
+        self.last_micro_vol_tier = cur;
     }
 
     /// Hysteresis-stabilized 3-minute micro-volatility tier: escalates
@@ -979,11 +1007,11 @@ impl SpotPanicGuard {
     /// `effective_micro_vol_tier(now_ms)` (with 60s cooldown hysteresis), and
     /// microstructure `MarketPattern`:
     /// - `Unsure` / `Panic`: strict macro fail-closed pools (`panic_*` only in macro `Panic`).
-    /// - `Normal` + Calm micro-vol + non-Trending: calm range pool (`obi_pressure`,
-    ///   `reversion_fade`, `pair_*`), pattern-filtered.
-    /// - `Elevated` OR high micro-vol (`>= 18 bps`) OR `Trending`: drops mean-reversion
-    ///   (`reversion_fade`) and activates `obi_pressure` + `elevated_dual` + `elevated_snr`
-    ///   + `pair_*`, pattern-filtered.
+    /// - `Normal` + Calm micro-vol + non-Trending: calm range pool
+    ///   (`obi_pressure`, `reversion_fade`, `pair_*`), pattern-filtered.
+    /// - `Elevated` OR high micro-vol (`>= 18 bps`) OR `Trending`: drops
+    ///   mean-reversion (`reversion_fade`) and activates `obi_pressure` +
+    ///   `elevated_dual` + `elevated_snr` + `pair_*`, pattern-filtered.
     pub fn smart_route_target_pool(&self, now_ms: i64) -> Vec<&'static str> {
         match self.level() {
             SpotPanicLevel::Unsure | SpotPanicLevel::Panic => self.eligible_pool_for_regime(),
@@ -1350,6 +1378,7 @@ impl SpotPanicGuard {
                     .micro_vol_elevated_until_ms
                     .max(now_ms.saturating_add(60_000));
             }
+            self.refresh_micro_vol_tier_state(now_ms);
         }
         let move_1m = drop.max(rise);
         if move_1m >= DEFAULT_ASSET_SPIKE_1M_PCT {
@@ -1725,6 +1754,7 @@ impl SpotPanicGuard {
             }
             _ => {}
         }
+        self.refresh_micro_vol_tier_state(now_ms);
         self.refresh_market_pattern(now_ms);
     }
 
@@ -1778,7 +1808,6 @@ impl SpotPanicGuard {
         }
         if strategy.starts_with("pair_")
             || Self::is_high_vol_specialist(strategy)
-            || strategy == "late_drift_5m_maker"
             || strategy == "atomic_batch"
             || strategy == "passive_market_maker"
             || strategy.contains("market_maker")

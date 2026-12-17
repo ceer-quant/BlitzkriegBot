@@ -188,11 +188,18 @@ impl SpotPanicGuard {
             }
             MarketPattern::Trending => pool
                 .into_iter()
-                .filter(|&s| s != "reversion_fade_5m_maker")
+                .filter(|&s| !matches!(s, "reversion_fade_5m_maker" | "vol_squeeze_5m_maker"))
                 .collect(),
             MarketPattern::Divergence => pool
                 .into_iter()
-                .filter(|&s| s != "elevated_agree_5m_maker")
+                .filter(|&s| {
+                    !matches!(
+                        s,
+                        "elevated_agree_5m_maker"
+                            | "elevated_dual_5m_maker"
+                            | "panic_lockin_5m_maker"
+                    )
+                })
                 .collect(),
             MarketPattern::ThinBookStress => pool
                 .into_iter()
