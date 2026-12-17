@@ -1039,11 +1039,11 @@ impl Policy {
             let ceiling = MAX_BUDGET_CEILING_USD;
             let mut healed: Vec<(&str, Decimal)> = Vec::new();
             if self.defaults.max_budget_usd > ceiling {
-                healed.push(("max_budget_usd", self.defaults.max_budget_usd));
+                healed.push(("POLICY_MAX_BUDGET_USD", self.defaults.max_budget_usd));
                 self.defaults.max_budget_usd = ceiling;
             }
             if self.defaults.min_equity_usd > ceiling {
-                healed.push(("min_equity_usd", self.defaults.min_equity_usd));
+                healed.push(("POLICY_MIN_EQUITY_USD", self.defaults.min_equity_usd));
                 self.defaults.min_equity_usd = ceiling;
             }
             if !healed.is_empty() {

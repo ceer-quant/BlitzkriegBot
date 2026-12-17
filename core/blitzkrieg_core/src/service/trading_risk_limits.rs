@@ -368,11 +368,101 @@ impl Core {
             })
             .cloned()
             .collect();
-        let row = if !risk_changes.is_empty() {
+
+        // Store-first (plan-before-write): persist every changed bound and
+        // sizing setting through StoreApi BEFORE mutating in-memory risk,
+        // positions, or engine state, so a store failure never leaves memory
+        // holding values the database rejected.
+        let mut persisted: bool = if !risk_changes.is_empty() {
+            self.persist_risk_bounds(&target, &matrix, &risk_changes)?
+        } else {
+            false
+        };
+        if let Some(store) = self.store.as_deref() {
+            let scope_id = crate::account::AccountId::from(target.as_str());
+            let scope = crate::store::AccountScope::new(&scope_id);
+            if let Some(to) = patch.size_pct {
+                let outcome = store
+                    .put_setting(
+                        scope,
+                        crate::risk::account_store::SIZE_PCT_SETTING,
+                        Some(&to.to_string()),
+                    )
+                    .map_err(|e| {
+                        CoreError::new(
+                            CoreErrorCode::Internal,
+                            format!(
+                                "sizePct NOT applied: the account_settings store write failed ({e})"
+                            ),
+                        )
+                    })?;
+                if matches!(outcome, crate::store::WriteOutcome::Persisted) {
+                    persisted = true;
+                }
+            }
+            if let Some(to) = patch.max_positions {
+                let outcome = store
+                    .put_setting(
+                        scope,
+                        crate::risk::account_store::MAX_POSITIONS_SETTING,
+                        Some(&to.to_string()),
+                    )
+                    .map_err(|e| {
+                        CoreError::new(
+                            CoreErrorCode::Internal,
+                            format!(
+                                "maxPositions NOT applied: the account_settings store write failed ({e})"
+                            ),
+                        )
+                    })?;
+                if matches!(outcome, crate::store::WriteOutcome::Persisted) {
+                    persisted = true;
+                }
+            }
+            if let Some(to) = patch.min_shares {
+                let outcome = store
+                    .put_setting(
+                        scope,
+                        crate::risk::account_store::MIN_SHARES_SETTING,
+                        Some(&to.to_string()),
+                    )
+                    .map_err(|e| {
+                        CoreError::new(
+                            CoreErrorCode::Internal,
+                            format!(
+                                "minShares NOT applied: the account_settings store write failed ({e})"
+                            ),
+                        )
+                    })?;
+                if matches!(outcome, crate::store::WriteOutcome::Persisted) {
+                    persisted = true;
+                }
+            }
+            if let Some(to) = patch.max_shares {
+                let outcome = store
+                    .put_setting(
+                        scope,
+                        crate::risk::account_store::MAX_SHARES_SETTING,
+                        Some(&to.to_string()),
+                    )
+                    .map_err(|e| {
+                        CoreError::new(
+                            CoreErrorCode::Internal,
+                            format!(
+                                "maxShares NOT applied: the account_settings store write failed ({e})"
+                            ),
+                        )
+                    })?;
+                if matches!(outcome, crate::store::WriteOutcome::Persisted) {
+                    persisted = true;
+                }
+            }
+        }
+
+        // Memory install phase: only reached once every durable write succeeded
+        // (or when this core intentionally runs without a backing store).
+        if !risk_changes.is_empty() {
             let row = self.install_account_risk_row(&target, &matrix, patch);
-            // issue #1199 P1-6: max_daily_drawdown_usd 是日亏熔断预算，与
-            // PositionConfig.max_daily_loss_usd 为同一预算；setSystemic 写入后
-            // 同步进内存，使本会话立即按新值裁决（live，与 maxSingleLossUsd 一致）。
             if risk_changes
                 .iter()
                 .any(|c| c.field == "maxDailyDrawdownUsd")
@@ -381,16 +471,13 @@ impl Core {
                 let positions = self.config.positions.clone();
                 self.positions.set_config(positions);
             }
-            Some(row)
-        } else {
-            None
-        };
+        }
 
         let default_id = crate::model::default_account_id().to_string();
         let is_default_target = target.as_str() == default_id.as_str();
-        // #272 / #297: update per-account maps AND live execution mirrors
-        // (Engine + PositionManager) for every target account; only mirror
-        // into process-wide globals when target is `default`.
+        // Update per-account maps AND live execution mirrors (Engine +
+        // PositionManager) for every target account; only mirror into
+        // process-wide globals when target is `default`.
         if let Some(to) = patch.size_pct {
             self.config.account_size_pct.insert(target.clone(), to);
             if let Some(engine) = self.engine.as_mut() {
@@ -433,95 +520,6 @@ impl Core {
                 if let Some(engine) = self.engine.as_mut() {
                     engine.set_share_band(new_min_shares, new_max_shares);
                 }
-            }
-        }
-
-        // The ONE durable-write exit (issue #1199 T-03, zeroed): the carrier
-        // decision is `persist_risk_bounds` alone — the StoreApi seam when a
-        // store is open (production: the SqliteStore wired at assembly, which
-        // writes the same whole merged row through the shared AccountRiskDb
-        // connection, value for value), memory-only when the core has no
-        // carrier at all (backtester, in-process tests — honestly
-        // `persisted: false`). A persist failure refuses the whole apply in
-        // every carrier (file-first ruling — memory may never hold a value the
-        // carrier does not have).
-        let mut persisted: bool = match row.as_ref() {
-            Some(r) => self.persist_risk_bounds(&target, r, &risk_changes)?,
-            None => false,
-        };
-        if let Some(to) = patch.size_pct
-            && let Some(store) = self.store.as_deref()
-        {
-            let scope_id = crate::account::AccountId::from(target.as_str());
-            store
-                .put_setting(
-                    crate::store::AccountScope::new(&scope_id),
-                    crate::risk::account_store::SIZE_PCT_SETTING,
-                    Some(&to.to_string()),
-                )
-                .map_err(|e| {
-                    CoreError::new(
-                        CoreErrorCode::Internal,
-                        format!(
-                            "sizePct NOT applied: the account_settings store write failed ({e})"
-                        ),
-                    )
-                })?;
-            persisted = true;
-        }
-        if let Some(store) = self.store.as_deref() {
-            let scope_id = crate::account::AccountId::from(target.as_str());
-            let scope = crate::store::AccountScope::new(&scope_id);
-            if let Some(to) = patch.max_positions {
-                store
-                    .put_setting(
-                        scope,
-                        crate::risk::account_store::MAX_POSITIONS_SETTING,
-                        Some(&to.to_string()),
-                    )
-                    .map_err(|e| {
-                        CoreError::new(
-                            CoreErrorCode::Internal,
-                            format!(
-                                "maxPositions NOT applied: the account_settings store write failed ({e})"
-                            ),
-                        )
-                    })?;
-                persisted = true;
-            }
-            if let Some(to) = patch.min_shares {
-                store
-                    .put_setting(
-                        scope,
-                        crate::risk::account_store::MIN_SHARES_SETTING,
-                        Some(&to.to_string()),
-                    )
-                    .map_err(|e| {
-                        CoreError::new(
-                            CoreErrorCode::Internal,
-                            format!(
-                                "minShares NOT applied: the account_settings store write failed ({e})"
-                            ),
-                        )
-                    })?;
-                persisted = true;
-            }
-            if let Some(to) = patch.max_shares {
-                store
-                    .put_setting(
-                        scope,
-                        crate::risk::account_store::MAX_SHARES_SETTING,
-                        Some(&to.to_string()),
-                    )
-                    .map_err(|e| {
-                        CoreError::new(
-                            CoreErrorCode::Internal,
-                            format!(
-                                "maxShares NOT applied: the account_settings store write failed ({e})"
-                            ),
-                        )
-                    })?;
-                persisted = true;
             }
         }
         for c in &changes {

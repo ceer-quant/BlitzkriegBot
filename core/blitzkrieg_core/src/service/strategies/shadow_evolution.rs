@@ -32,10 +32,22 @@ impl Core {
         true
     }
 
+    pub fn shadow_evolution_enable_persisting(&mut self, now_ms: i64) -> Result<bool, String> {
+        let persisted = self.shadow_evolution.enable_persisting(now_ms)?;
+        self.rewire_hot_params(now_ms);
+        Ok(persisted)
+    }
+
     pub fn shadow_evolution_disable(&mut self) -> bool {
         self.shadow_evolution.disable();
         self.rewire_hot_params(now_ms());
         true
+    }
+
+    pub fn shadow_evolution_disable_persisting(&mut self) -> Result<bool, String> {
+        let persisted = self.shadow_evolution.disable_persisting()?;
+        self.rewire_hot_params(now_ms());
+        Ok(persisted)
     }
 
     /// Aggregate status across every evolvable strategy (kept for callers that
@@ -117,6 +129,15 @@ impl Core {
     pub fn shadow_evolution_set_auto(&mut self, on: bool) -> bool {
         self.shadow_evolution.set_auto_evolve(on);
         self.shadow_evolution.auto_evolve()
+    }
+
+    /// Store-first persisting variant returning `(auto_evolve, persisted)`.
+    pub fn shadow_evolution_set_auto_persisting(
+        &mut self,
+        on: bool,
+    ) -> Result<(bool, bool), String> {
+        let persisted = self.shadow_evolution.set_auto_evolve_persisting(on)?;
+        Ok((self.shadow_evolution.auto_evolve(), persisted))
     }
 
     /// E13: the 72h deep-evolution clock. Fires a compound-mutation round when

@@ -1034,6 +1034,7 @@ impl Core {
                 reg.install(Box::new(ext), cfg.path);
                 reg
             },
+            persisted_enabled_extensions: Vec::new(),
             shadow_evolution: ShadowEvolution::new_with_env_path(shadow_cfg, &[], shadow_env_path),
             trade_log: trade_log.clone(),
             order_db,

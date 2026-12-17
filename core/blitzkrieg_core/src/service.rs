@@ -258,6 +258,9 @@ pub struct Core {
     >,
     /// Extension registry (plugin lifecycle).
     extensions: crate::extension::ExtensionRegistry,
+    /// Extension names restored from SQLite `account_settings` to be re-enabled
+    /// asynchronously during IPC session startup.
+    persisted_enabled_extensions: Vec<String>,
     /// Shadow Evolution (opt-in; disabled by default).
     shadow_evolution: ShadowEvolution,
     /// Closed-trade log — the durable SQL carrier (schema v4), when a store is

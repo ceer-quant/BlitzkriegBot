@@ -16,13 +16,21 @@ pub(crate) async fn handle_se(
     match method {
         method::SE_ENABLE => {
             let now = now_ms();
-            core.lock().await.shadow_evolution_enable(now);
-            Ok(serde_json::json!({ "enabled": true }))
+            match core.lock().await.shadow_evolution_enable_persisting(now) {
+                Ok(persisted) => Ok(serde_json::json!({
+                    "enabled": true,
+                    "persisted": persisted,
+                })),
+                Err(e) => Err((Failure::APPLICATION, e, None)),
+            }
         }
-        method::SE_DISABLE => {
-            core.lock().await.shadow_evolution_disable();
-            Ok(serde_json::json!({ "enabled": false }))
-        }
+        method::SE_DISABLE => match core.lock().await.shadow_evolution_disable_persisting() {
+            Ok(persisted) => Ok(serde_json::json!({
+                "enabled": false,
+                "persisted": persisted,
+            })),
+            Err(e) => Err((Failure::APPLICATION, e, None)),
+        },
         method::SE_STATUS => {
             let now = now_ms();
             let mut c = core.lock().await;
@@ -219,10 +227,13 @@ pub(crate) async fn handle_se(
                 "enabled (bool) required".into(),
                 None,
             )),
-            Some(on) => {
-                let auto = core.lock().await.shadow_evolution_set_auto(on);
-                Ok(serde_json::json!({ "autoEvolve": auto }))
-            }
+            Some(on) => match core.lock().await.shadow_evolution_set_auto_persisting(on) {
+                Ok((auto, persisted)) => Ok(serde_json::json!({
+                    "autoEvolve": auto,
+                    "persisted": persisted,
+                })),
+                Err(e) => Err((Failure::APPLICATION, e, None)),
+            },
         },
         method::STRATEGY_AUTO_ROUTE_STATUS => {
             let now = now_ms();

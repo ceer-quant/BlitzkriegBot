@@ -179,17 +179,30 @@ impl ShadowEvolution {
     }
 
     /// The unattended switch (the UIs' auto-evolve checkbox). Persisted into
-    /// the `.env` single source as `SHADOW_AUTO_EVOLVE`, same as the engine
-    /// switch — `state.json` keeps only the bookkeeping.
-    pub fn set_auto_evolve(&mut self, on: bool) {
-        if self.auto_evolve == on {
-            return;
+    /// SQLite `kernel_meta` before mutating in-memory state so a store failure
+    /// refuses the switch loudly instead of lying.
+    pub fn set_auto_evolve_persisting(&mut self, on: bool) -> Result<bool, String> {
+        let persisted =
+            self.persist_switch(crate::risk::account_store::SHADOW_AUTO_EVOLVE_META, on)?;
+        if self.auto_evolve != on {
+            self.auto_evolve = on;
+            self.cfg.auto_evolve = on;
+            tracing::info!(auto_evolve = on, "shadow evolution auto-evolve switched");
+            self.persist_state();
         }
-        self.auto_evolve = on;
-        self.cfg.auto_evolve = on;
-        tracing::info!(auto_evolve = on, "shadow evolution auto-evolve switched");
-        self.persist_switch(crate::risk::account_store::SHADOW_AUTO_EVOLVE_META, on);
-        self.persist_state();
+        Ok(persisted)
+    }
+
+    /// Runtime convenience wrapper for in-process callers/tests that do not
+    /// surface a persistence receipt.
+    pub fn set_auto_evolve(&mut self, on: bool) {
+        if let Err(e) = self.set_auto_evolve_persisting(on) {
+            tracing::error!(
+                auto_evolve = on,
+                error = %e,
+                "shadow evolution auto-evolve switch persistence failed"
+            );
+        }
     }
 
     pub fn auto_evolve(&self) -> bool {
@@ -220,26 +233,31 @@ impl ShadowEvolution {
         Some(self.last_cycle_ms + self.cfg.evolution_cycle_secs * 1000).filter(|t| *t > now_ms)
     }
 
-    /// Write ONE switch flip into the `.env` single source (the durable half
-    /// of the switch verbs). Best-effort like every config write face: a core
-    /// without `env_path` (backtester, most in-process tests) and a write
-    /// failure are logged and otherwise silent — the in-memory switch has
-    /// already moved, and the operator's next flip retries the persist.
-    pub(super) fn persist_switch(&self, meta_key: &'static str, value: bool) {
+    /// Write ONE switch flip into SQLite `kernel_meta`. Returns `Ok(true)` when
+    /// durably persisted, `Ok(false)` when no SQLite store is attached
+    /// (backtester / memory-only tests), and `Err` when the store write fails.
+    pub(super) fn persist_switch(
+        &self,
+        meta_key: &'static str,
+        value: bool,
+    ) -> Result<bool, String> {
         let Some(db) = self.settings_db.as_ref() else {
             tracing::debug!(
                 switch = meta_key,
                 "no SQLite store on this core — the switch is runtime-only"
             );
-            return;
+            return Ok(false);
         };
-        if let Err(e) = db.save_kernel_meta(meta_key, if value { "true" } else { "false" }) {
-            tracing::error!(
-                switch = meta_key,
-                value,
-                "{e} — the switch is in force for this session but NOT persisted"
-            );
-        }
+        db.save_kernel_meta(meta_key, if value { "true" } else { "false" })
+            .map(|()| true)
+            .map_err(|e| {
+                tracing::error!(
+                    switch = meta_key,
+                    value,
+                    "{e} — refusing switch flip because persistence failed"
+                );
+                format!("shadow evolution switch `{meta_key}` not persisted: {e}")
+            })
     }
 
     /// Attach the SQLite store the switch verbs persist into (the boot's

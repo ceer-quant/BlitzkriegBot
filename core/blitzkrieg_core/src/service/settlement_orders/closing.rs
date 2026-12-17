@@ -657,11 +657,17 @@ impl Core {
                 self.account_peak_equity.insert(acct, total_equity);
                 if let Some(store) = self.store.as_deref() {
                     let scope = crate::store::AccountScope::new(&closed.account_id);
-                    let _ = store.put_setting(
+                    if let Err(e) = store.put_setting(
                         scope,
                         "quant.peak_equity_usd",
                         Some(&total_equity.to_string()),
-                    );
+                    ) {
+                        tracing::warn!(
+                            account = %closed.account_id,
+                            error = ?e,
+                            "quant.peak_equity_usd persistence failed"
+                        );
+                    }
                 }
             }
         }
