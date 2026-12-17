@@ -368,11 +368,15 @@ impl Core {
             "BK_RISK_BULKHEAD_DIRECTIONAL_PCT",
             "BK_RISK_BULKHEAD_MARKET_MAKING_PCT",
             "BK_RISK_BULKHEAD_ARBITRAGE_PCT",
+            "BK_RISK_BULKHEAD_HEDGE_RESERVE_PCT",
             "BK_RISK_BULKHEAD_CATEGORY_MAX_DD_PCT",
         ]
         .iter()
         .any(|k| env_lookup(k).is_some());
-        if !config.risk.bulkhead.enabled && bulkhead_env_present {
+        // #784: arm 4-compartment capital bulkhead by default on durable/daemon
+        // boots (and whenever any BK_RISK_BULKHEAD_* env key is set); operators
+        // can still explicitly opt out via BK_RISK_BULKHEAD_ENABLED=false.
+        if !config.risk.bulkhead.enabled && (config.db_path.is_some() || bulkhead_env_present) {
             config.risk.bulkhead =
                 crate::risk::bulkhead::BulkheadConfig::from_env_lookup(&env_lookup);
         }
@@ -382,6 +386,7 @@ impl Core {
                 directional_pct = %bh.directional_pct,
                 market_making_pct = %bh.market_making_pct,
                 arbitrage_pct = %bh.arbitrage_pct,
+                hedge_reserve_pct = %bh.hedge_reserve_pct,
                 category_max_dd_pct = %bh.category_max_drawdown_pct,
                 "multi-modal physical risk bulkhead armed"
             );

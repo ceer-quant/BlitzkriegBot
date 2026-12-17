@@ -941,7 +941,7 @@ fn p3_observability_dynamic_bulkhead_and_shadow_friction_end_to_end() {
     assert!(
         snap.dynamic_bulkhead_weights
             .iter()
-            .any(|w| w.category == StrategyCategory::Directional && w.effective_pct == dec!(0.3000))
+            .any(|w| w.category == StrategyCategory::Directional && w.effective_pct == dec!(0.2500))
     );
 
     let report = core.run_daily_evolution_report(now + 20_000);
