@@ -1898,6 +1898,7 @@ impl Core {
         let mut corr_scale = Decimal::ONE;
         let mut calib_scale = Decimal::ONE;
         let mut obi_scale = Decimal::ONE;
+        let mut depth_scale = Decimal::ONE;
         let mut cap_kelly_upside = false;
         if live_quant {
             let cur_eq = self.account_total_equity(&req.account_id);
@@ -1917,6 +1918,20 @@ impl Core {
             let is_up = matches!(req_dir, crate::model::SignalDirection::Up);
             let round_dur_sec = self.round_family_of_token(req.account_id.as_str(), &req.token_id);
             let book_ref = self.books.get(&req.token_id);
+            if req.mode == crate::model::FillPolicy::Taker
+                && req.size > Decimal::ZERO
+                && let Some(b) = book_ref
+                && !b.asks.is_empty()
+            {
+                // Cap single Taker BUY participation at 35% of visible top-5 ask depth
+                // so one order cannot sweep through a thin book and amplify slippage.
+                const MAX_TAKER_DEPTH_PARTICIPATION: Decimal = rust_decimal_macros::dec!(0.35);
+                let visible_ask_shares: Decimal = b.asks.iter().take(5).map(|(_, s)| *s).sum();
+                let max_safe_shares = visible_ask_shares * MAX_TAKER_DEPTH_PARTICIPATION;
+                if max_safe_shares > Decimal::ZERO && req.size > max_safe_shares {
+                    depth_scale = (max_safe_shares / req.size).min(Decimal::ONE);
+                }
+            }
             if let Some(obi) =
                 book_ref.and_then(|b| b.top_n_imbalance(crate::spot_panic::L2_OBI_TOP_LEVELS))
             {
@@ -2110,7 +2125,8 @@ impl Core {
             * probation_scale
             * corr_scale
             * calib_scale
-            * obi_scale;
+            * obi_scale
+            * depth_scale;
         let combined_scale = (downside_scale * kelly_scale)
             .clamp(rust_decimal_macros::dec!(0.15), Decimal::ONE)
             .round_dp(4);
@@ -2135,7 +2151,8 @@ impl Core {
             let severe_risk_throttle = dd_scale < Decimal::ONE
                 || probation_scale < Decimal::ONE
                 || calib_scale < Decimal::ONE
-                || corr_scale < Decimal::ONE;
+                || corr_scale < Decimal::ONE
+                || depth_scale < Decimal::ONE;
             if is_live_poly
                 && combined_scale < Decimal::ONE
                 && scaled < venue_floor
@@ -2170,6 +2187,7 @@ impl Core {
                     probation_scale = %probation_scale,
                     corr_scale = %corr_scale,
                     calib_scale = %calib_scale,
+                    depth_scale = %depth_scale,
                     kelly_scale = %kelly_scale,
                     scale = %combined_scale,
                     "tiered quant entry sizing: {} -> {} shares",
@@ -3042,5 +3060,107 @@ mod startup_warmup_tests {
         req.size = dec!(100);
         core.clamp_hedge_pair_share_cap(&mut req, "reversion_fade_5m_maker");
         assert_eq!(req.size, dec!(100));
+    }
+
+    #[test]
+    fn l2_depth_participation_cap_throttles_thin_ask_book_and_preserves_thick_book() {
+        use crate::model::{FillPolicy, Mode, OrderRequest, Side, default_account_id};
+        use rust_decimal_macros::dec;
+
+        let mut core = Core::new(CoreConfig {
+            mode: Mode::Dry,
+            dry_seed_balance: dec!(500),
+            trade_log_path: None,
+            order_log_path: None,
+            position_log_path: None,
+            ..Default::default()
+        });
+        core.set_balance(dec!(500));
+        let now_ms = 1_700_000_200_000_i64;
+        let slot = (now_ms / 300_000) * 300;
+
+        // 1. Thin ask book (20 visible ask shares): 35% cap -> 7.00 shares.
+        core.book_snapshot(
+            "tok-thin",
+            vec![(dec!(0.50), dec!(100))],
+            vec![(dec!(0.52), dec!(20))],
+            now_ms,
+        );
+        let mut thin = OrderRequest {
+            strategy: "late_drift_5m_maker".into(),
+            asset: "BTC".into(),
+            direction: "up".into(),
+            token_id: "tok-thin".into(),
+            condition_id: "cond-thin".into(),
+            side: Side::Buy,
+            price: dec!(0.52),
+            size: dec!(20),
+            mode: FillPolicy::Taker,
+            internal_key: "thin-depth-test".into(),
+            round_slot: slot,
+            account_id: default_account_id(),
+        };
+        assert!(core.apply_tiered_quant_sizing(
+            &mut thin,
+            "late_drift_5m_maker",
+            100,
+            true,
+            now_ms
+        ));
+        assert_eq!(thin.size, dec!(7));
+
+        // 2. Thick ask book (200 visible ask shares): 35% cap = 70 >= 20 -> untouched.
+        core.book_snapshot(
+            "tok-thick",
+            vec![(dec!(0.50), dec!(100))],
+            vec![(dec!(0.52), dec!(200))],
+            now_ms,
+        );
+        let mut thick = OrderRequest {
+            strategy: "late_drift_5m_maker".into(),
+            asset: "BTC".into(),
+            direction: "up".into(),
+            token_id: "tok-thick".into(),
+            condition_id: "cond-thick".into(),
+            side: Side::Buy,
+            price: dec!(0.52),
+            size: dec!(20),
+            mode: FillPolicy::Taker,
+            internal_key: "thick-depth-test".into(),
+            round_slot: slot,
+            account_id: default_account_id(),
+        };
+        assert!(core.apply_tiered_quant_sizing(
+            &mut thick,
+            "late_drift_5m_maker",
+            100,
+            true,
+            now_ms
+        ));
+        assert_eq!(thick.size, dec!(20));
+
+        // 3. No staged book: fail-safe untouched.
+        let mut nobook = OrderRequest {
+            strategy: "late_drift_5m_maker".into(),
+            asset: "BTC".into(),
+            direction: "up".into(),
+            token_id: "tok-none".into(),
+            condition_id: "cond-none".into(),
+            side: Side::Buy,
+            price: dec!(0.52),
+            size: dec!(20),
+            mode: FillPolicy::Taker,
+            internal_key: "nobook-depth-test".into(),
+            round_slot: slot,
+            account_id: default_account_id(),
+        };
+        assert!(core.apply_tiered_quant_sizing(
+            &mut nobook,
+            "late_drift_5m_maker",
+            100,
+            true,
+            now_ms
+        ));
+        assert_eq!(nobook.size, dec!(20));
     }
 }
