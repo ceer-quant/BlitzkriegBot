@@ -116,9 +116,19 @@ pub const SMART_ROUTE_EARLY_HIGH_PRICE_CAP: Decimal = dec!(0.93);
 pub const SMART_ROUTE_LATE_LOCKIN_SEC: i64 = 45;
 /// Maximum live bid-ask spread allowed for Smart-Routed high-probability directional entries.
 pub const SMART_ROUTE_MAX_SPREAD: Decimal = dec!(0.02);
+/// Maximum live bid-ask spread allowed for Smart-Routed core-band (`<= 0.65`)
+/// directional opening BUYs (`4c`); wider spreads indicate a vacuum book where
+/// 200ms RTT execution bleeds expectancy.
+pub const SMART_ROUTE_DIRECTIONAL_MAX_SPREAD: Decimal = dec!(0.04);
+/// Minimum resting L2 bid notional (USD) required on the target token book for
+/// Smart-Routed directional openings so protective exits have real depth.
+pub const SMART_ROUTE_MIN_L2_BID_DEPTH_USD: Decimal = dec!(15);
 /// Maximum L2 depth-walk VWAP impact (`walk_vwap - best_ask`) allowed when
 /// upgrading a Smart-Routed Maker BUY to immediate Taker execution.
 pub const SMART_ROUTE_MAX_IMPACT: Decimal = dec!(0.01);
+/// Maximum L2 ask-side VWAP impact (`walk_vwap - best_ask`) allowed for
+/// Smart-Routed Taker directional entries (`2c`).
+pub const SMART_ROUTE_DIRECTIONAL_MAX_IMPACT: Decimal = dec!(0.02);
 /// Top-N L2 Order-Book Imbalance threshold (`<= -0.60`, i.e., >=4:1 ask/bid
 /// wall) below which Smart-Route refuses to pay spread to cross as Taker and
 /// Fractional Kelly caps upward sizing tilt at `<= 1.0x`.
@@ -126,6 +136,9 @@ pub const SMART_ROUTE_ADVERSE_OBI_FLOOR: Decimal = dec!(-0.60);
 /// Extreme top-N L2 Order-Book Imbalance threshold (`<= -0.75`, i.e., >=7:1
 /// ask wall) that applies a `0.75x` microstructure caution multiplier to buys.
 pub const SMART_ROUTE_SEVERE_OBI_FLOOR: Decimal = dec!(-0.75);
+/// Hard-block L2 Order-Book Imbalance threshold (`<= -0.80`, i.e., >=9:1 ask
+/// wall) refusing non-contrarian directional opening BUYs into a liquidation wall.
+pub const SMART_ROUTE_HARD_ADVERSE_OBI_FLOOR: Decimal = dec!(-0.80);
 /// Number of top L2 levels per side used to compute Order-Book Imbalance.
 pub const L2_OBI_TOP_LEVELS: usize = 3;
 /// Minimum signed 5s spot return (bps) required so we never enter into an active reversal.
@@ -1085,6 +1098,86 @@ impl SpotPanicGuard {
                     "smart_route_weak_momentum: {asset} 60s spot return {signed_60:+.2} bps < {SMART_ROUTE_MIN_60S_RETURN_BPS:.1} bps (strategy `{strategy}`)"
                 ));
             }
+        }
+
+        None
+    }
+
+    /// L2 book-depth, spread, VWAP impact, and extreme adverse-selection (OBI)
+    /// admission gate for ALL Smart-Routed directional opening BUYs (including
+    /// the core `<= 0.65` band that `blocks_smart_route_ev_quality` skips).
+    /// Exempts delta-neutral `pair_*`, passive market makers, and `atomic_batch`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn blocks_smart_route_l2_quality(
+        &self,
+        strategy: &str,
+        is_taker: bool,
+        live_bid: Option<Decimal>,
+        live_ask: Option<Decimal>,
+        l2_bid_depth_usd: Option<Decimal>,
+        taker_vwap_impact: Option<Decimal>,
+        top3_obi: Option<Decimal>,
+    ) -> Option<String> {
+        if !self.cfg.enabled || !self.auto_route || self.cfg.high_conviction.enabled {
+            return None;
+        }
+        if strategy.starts_with("pair_")
+            || strategy == "atomic_batch"
+            || strategy == "passive_market_maker"
+            || strategy.contains("market_maker")
+            || strategy.contains("slow_mm")
+        {
+            return None;
+        }
+        let is_smart_routed = strategy.ends_with("_maker")
+            || strategy.ends_with("_taker")
+            || strategy.starts_with("mined_");
+        if !is_smart_routed {
+            return None;
+        }
+
+        // 1. Wide / vacuum bid-ask spread check (> 4c).
+        if let (Some(bid), Some(ask)) = (live_bid, live_ask)
+            && bid > Decimal::ZERO
+            && ask > Decimal::ZERO
+        {
+            let spread = ask - bid;
+            if spread > SMART_ROUTE_DIRECTIONAL_MAX_SPREAD {
+                return Some(format!(
+                    "smart_route_l2_wide_spread: book spread {spread} (> {SMART_ROUTE_DIRECTIONAL_MAX_SPREAD}) too wide for directional entry (strategy `{strategy}`)"
+                ));
+            }
+        }
+
+        // 2. Minimum resting L2 bid notional depth ($15 USD) so exits have real counterparty.
+        if let Some(depth_usd) = l2_bid_depth_usd
+            && depth_usd < SMART_ROUTE_MIN_L2_BID_DEPTH_USD
+        {
+            return Some(format!(
+                "smart_route_l2_thin_bid_depth: L2 bid depth ${depth_usd:.2} < min ${SMART_ROUTE_MIN_L2_BID_DEPTH_USD:.2} (strategy `{strategy}`)"
+            ));
+        }
+
+        // 3. Taker ask-side VWAP market impact ceiling (<= 2c).
+        if is_taker
+            && let Some(impact) = taker_vwap_impact
+            && impact > SMART_ROUTE_DIRECTIONAL_MAX_IMPACT
+        {
+            return Some(format!(
+                "smart_route_l2_excessive_impact: taker VWAP impact {impact:.4} > max {SMART_ROUTE_DIRECTIONAL_MAX_IMPACT} (strategy `{strategy}`)"
+            ));
+        }
+
+        // 4. Extreme top-3 L2 sell-wall adverse OBI veto (<= -0.80, >= 9:1 ask wall);
+        //    contrarian mean-reversion (`reversion_fade_*`) is exempt because it
+        //    deliberately fades oversold sell-wall extremes.
+        if !strategy.starts_with("reversion_fade")
+            && let Some(obi) = top3_obi
+            && obi <= SMART_ROUTE_HARD_ADVERSE_OBI_FLOOR
+        {
+            return Some(format!(
+                "smart_route_l2_adverse_obi: top-3 L2 OBI {obi:.3} <= {SMART_ROUTE_HARD_ADVERSE_OBI_FLOOR} heavy sell wall (strategy `{strategy}`)"
+            ));
         }
 
         None

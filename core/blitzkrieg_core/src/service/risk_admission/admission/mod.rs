@@ -1235,6 +1235,32 @@ impl Core {
                     {
                         return Err(CoreError::new(CoreErrorCode::RiskRejected, reason));
                     }
+                    if !self.spot_panic_guard.high_conviction_config().enabled
+                        && let Some(b) = book
+                    {
+                        let l2_bid_depth_usd = (!b.bids.is_empty())
+                            .then(|| b.bids.iter().map(|(p, s)| *p * *s).sum::<Decimal>());
+                        let top3_obi = b.top_n_imbalance(crate::spot_panic::L2_OBI_TOP_LEVELS);
+                        let taker_vwap_impact = if req.mode == FillPolicy::Taker {
+                            live_ask
+                                .filter(|a| *a > Decimal::ZERO)
+                                .zip(b.buy_sweep_vwap(req.size))
+                                .map(|(ask, (vwap, _))| (vwap - ask).max(Decimal::ZERO))
+                        } else {
+                            None
+                        };
+                        if let Some(reason) = self.spot_panic_guard.blocks_smart_route_l2_quality(
+                            &req.strategy,
+                            req.mode == FillPolicy::Taker,
+                            live_bid,
+                            live_ask,
+                            l2_bid_depth_usd,
+                            taker_vwap_impact,
+                            top3_obi,
+                        ) {
+                            return Err(CoreError::new(CoreErrorCode::RiskRejected, reason));
+                        }
+                    }
                     // Same-condition directional deduplication under Smart Routing:
                     // prevents correlated directional strategies (maker, taker, or mined)
                     // from stacking duplicate bets onto the same round condition.
