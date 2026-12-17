@@ -1,10 +1,11 @@
 /**
  * Alert sounds — ported from ui/hft.html (Web Audio API, no asset files).
- * One context + master gain + compressor; five cues:
+ * One context + master gain + compressor; six cues:
  *
  *   ding   880→1760Hz sine sweep          风控恢复 / 通用确认
- *   dang   220→110Hz sine sweep           亏损单笔
- *   profit C5-E5-G5-C6 triangle arpeggio  盈利单笔
+ *   dang   220→110Hz sine sweep           亏损单笔 / 对冲净亏
+ *   flat   440Hz neutral sine pulse       保本平仓 / 对冲打平
+ *   profit C5-E5-G5-C6 triangle arpeggio  盈利单笔 / 对冲净盈
  *   order  880→1320Hz square blip         新开仓
  *   wuwu   400/600Hz saw+square siren     风控熔断
  *
@@ -88,6 +89,24 @@ export function playDing(delaySec = 0): void {
 
 export function playDang(delaySec = 0): void {
   osc('sine', 220, 0.4, 0.5, false, delaySec)
+}
+
+/** Neutral short chime for break-even (0 net PnL) closes instead of a loss tone. */
+export function playFlat(delaySec = 0): void {
+  const c = readyCtx()
+  if (!c || !master) return
+  const o = c.createOscillator()
+  const g = c.createGain()
+  o.connect(g)
+  g.connect(master)
+  o.type = 'sine'
+  const t = c.currentTime + Math.max(0, delaySec)
+  o.frequency.setValueAtTime(440, t)
+  g.gain.setValueAtTime(0.0001, t)
+  g.gain.exponentialRampToValueAtTime(0.22, t + 0.015)
+  g.gain.exponentialRampToValueAtTime(0.01, t + 0.18)
+  o.start(t)
+  o.stop(t + 0.2)
 }
 
 export function playProfit(delaySec = 0): void {
