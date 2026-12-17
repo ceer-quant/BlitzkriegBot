@@ -125,10 +125,12 @@ fn assert_reconciled(c: &Core, scenario: &str) {
             )
         })
         .collect();
+    let journal = c.ledger().journal_snapshot();
     assert_eq!(
         c.ledger().balance(),
         SEED + net,
-        "[{scenario}] balance must equal seed + realized net; closed={detail:?}"
+        "[{scenario}] balance must equal seed + realized net; reserved={} closed={detail:?} journal={journal:?}",
+        c.ledger().reserved()
     );
 }
 
