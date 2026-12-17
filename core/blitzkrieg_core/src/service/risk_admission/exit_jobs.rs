@@ -1070,17 +1070,24 @@ impl Core {
             let max_profit_opp =
                 (Decimal::ONE - pos.entry_price - entry_fee_per_share - one_cent).round_dp(2);
             let post_only_cap = opp_best_ask - one_cent;
-            // Calibrated 0%-fee profit-hedge Maker approach:
-            // - Below `+75%` peak gain, keep the passive hedge resting at
-            //   `base_tp_opp` so normal low-profit noise does not cap upside.
-            // - Once unrealized gain reaches `+75%` (while momentum is still
-            //   pushing the opposite leg down into our passive bid), step
-            //   immediately to `opp_best_ask - 0.01` (capped by `max_profit_opp`)
-            //   to capture 0%-fee net profit before a reversal runs away.
-            // - Also hug top-of-book when held mark surges near `$1.00` (`>= 0.85`).
+            // Calibrated two-stage 0%-fee profit-hedge Maker approach:
+            // - Uninterrupted runners below `+75%` keep resting passively at
+            //   `base_tp_opp` so normal low-profit breathing does not cap upside.
+            // - Stage 1 (pullback lock): once peak gain reaches `+35%` and live
+            //   gain pulls back by `>= 10pp` from peak, step immediately to
+            //   `opp_best_ask - 0.01` (capped by `max_profit_opp`) to bank 0%-fee
+            //   net profit before a reversal runs into stop-loss.
+            // - Stage 2 (direct lock): once unrealized gain reaches `+75%` or
+            //   held mark surges near `$1.00` (`>= 0.85`), step immediately while
+            //   momentum is still pushing the opposite leg into our passive bid.
             let peak_pnl_pct = pos.state.high_pnl_pct.max(pnl_pct);
+            let pullback_maker_armed = effective_exit_cfg.trailing_enabled
+                && peak_pnl_pct >= crate::exit_policy::HOLDER_PROFIT_HEDGE_MAKER_PULLBACK_ARM_PCT
+                && (peak_pnl_pct - pnl_pct)
+                    >= crate::exit_policy::HOLDER_PROFIT_HEDGE_MAKER_PULLBACK_DROP_PCT;
             let profit_maker_armed = effective_exit_cfg.trailing_enabled
-                && peak_pnl_pct >= crate::exit_policy::HOLDER_PROFIT_HEDGE_MAKER_ARM_PCT;
+                && (peak_pnl_pct >= crate::exit_policy::HOLDER_PROFIT_HEDGE_MAKER_ARM_PCT
+                    || pullback_maker_armed);
             let near_settlement_lock =
                 pos.entry_price < Decimal::new(80, 2) && held_mark >= Decimal::new(85, 2);
             let dynamic_opp = if profit_maker_armed || near_settlement_lock {
@@ -2176,5 +2183,83 @@ mod hedge_exit_tests {
             2,
             "both paired legs must remain intact for auto-merge"
         );
+    }
+
+    #[test]
+    fn profit_hedge_maker_arms_on_pullback_from_35_pct_peak() {
+        let mut core = make_dry_core_with_balance(dec!(200), true);
+        core.config.positions.exit.take_profit_pct = dec!(100);
+        let pos = core.positions.open(
+            OpenParams {
+                strategy: "reversion_fade_5m_maker".into(),
+                asset: "BTC".into(),
+                direction: SignalDirection::Up,
+                token_id: "tok_up".into(),
+                condition_id: "cond_btc_pb".into(),
+                entry_price: dec!(0.35),
+                was_maker: false,
+                target_exit_price: None,
+                expires_at_ms: 300_000,
+                account_id: crate::model::default_account_id(),
+                venue: String::new(),
+                partner_token_id: "tok_dn".into(),
+                round_duration_sec: 300,
+                round_slot: 100,
+            },
+            1_000,
+        );
+        core.positions.apply_entry_fill(
+            &pos.id,
+            dec!(20),
+            dec!(0.35),
+            Decimal::ZERO,
+            OrderRole::Taker,
+        );
+
+        // 1. Uninterrupted rally to +60% (0.35 -> 0.56): zero pullback, stays at base_tp_opp (0.30).
+        core.book_snapshot(
+            "tok_up",
+            vec![(dec!(0.56), dec!(100))],
+            vec![(dec!(0.57), dec!(100))],
+            5_000,
+        );
+        core.book_snapshot(
+            "tok_dn",
+            vec![(dec!(0.43), dec!(100))],
+            vec![(dec!(0.45), dec!(100))],
+            5_000,
+        );
+        {
+            let books = &core.books;
+            let view = |tok: &str| {
+                books
+                    .get(tok)
+                    .map(|b| crate::exit_policy::BookView::from_book(b, b.received_ms))
+            };
+            core.positions.valuate(&view, 5_000);
+        }
+        core.sync_hedge_exit_makers(5_000);
+        let m1 = core.ome.live_for("tok_dn", Side::Buy);
+        assert_eq!(m1.len(), 1);
+        assert_eq!(m1[0].price, dec!(0.30));
+
+        // 2. Pulls back >= 10pp from +60% peak to +48.6% (0.52, opp_ask = 0.49):
+        //    pullback-stepped 0%-fee profit-hedge Maker immediately steps to opp_ask - 0.01 = 0.48.
+        core.book_snapshot(
+            "tok_up",
+            vec![(dec!(0.52), dec!(100))],
+            vec![(dec!(0.53), dec!(100))],
+            10_000,
+        );
+        core.book_snapshot(
+            "tok_dn",
+            vec![(dec!(0.47), dec!(100))],
+            vec![(dec!(0.49), dec!(100))],
+            10_000,
+        );
+        core.sync_hedge_exit_makers(10_000);
+        let m_pb = core.ome.live_for("tok_dn", Side::Buy);
+        assert_eq!(m_pb.len(), 1);
+        assert_eq!(m_pb[0].price, dec!(0.48));
     }
 }

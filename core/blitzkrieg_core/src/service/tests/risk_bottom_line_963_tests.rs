@@ -1575,16 +1575,18 @@ fn tiered_quant_sizing_uses_total_equity_allows_kelly_upside_and_respects_probat
         "total equity must preserve open position cost basis"
     );
 
-    // 2. Strong positive Kelly edge at 0.55 (fair prob > 0.80) scales UP above 10 shares
-    //    even though cash balance fell to $75 (total equity is still $100 -> dd_scale = 1.0).
+    // 2. Strong positive Kelly edge at 0.55 (fair prob > 0.80) preserves full 1.0x
+    //    configured budget (10 shares) without silently amplifying above the operator's
+    //    size_pct cap, even though cash fell to $75 (total equity stays $100 -> dd_scale = 1.0).
     let mut strong = fault_order_on("tok-up-k", "BTC", "up", dec!(0.55), dec!(10), "kelly-up");
     strong.mode = FillPolicy::Maker;
     strong.strategy = "reversion_fade_5m_maker".into();
     strong.round_slot = slot;
     assert!(c.apply_tiered_quant_sizing(&mut strong, "reversion_fade_5m_maker", 100, true, t_now));
-    assert!(
-        strong.size > dec!(10) && strong.size <= dec!(13.5),
-        "positive Kelly edge must scale above default 10 shares, got {}",
+    assert_eq!(
+        strong.size,
+        dec!(10),
+        "positive Kelly edge must keep full 1.0x configured size without amplifying above 10 shares, got {}",
         strong.size
     );
 

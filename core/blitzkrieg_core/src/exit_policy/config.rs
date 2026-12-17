@@ -184,6 +184,19 @@ pub const HOLDER_BREAKEVEN_MIN_TIME_LEFT_SEC: i64 = 30;
 /// peak-side liquidity at 0% exit fee).
 pub const HOLDER_PROFIT_HEDGE_MAKER_ARM_PCT: Decimal = dec!(75);
 
+/// Minimum peak unrealized profit (%) that arms the pullback-stepped 0%-fee
+/// profit-hedge Maker: once a winner peaks at or above `+35%` and then gives
+/// back at least [`HOLDER_PROFIT_HEDGE_MAKER_PULLBACK_DROP_PCT`] from peak,
+/// step the passive opposite-leg Maker immediately to `opp_best_ask - 0.01` to
+/// bank 0%-fee net profit before a full reversal into stop-loss, while leaving
+/// uninterrupted runners free to ride toward `+75%+` or `$1.00` settlement.
+pub const HOLDER_PROFIT_HEDGE_MAKER_PULLBACK_ARM_PCT: Decimal = dec!(35);
+
+/// Drawdown from peak unrealized profit (percentage points) that triggers the
+/// pullback-stepped 0%-fee profit-hedge Maker once peak reaches
+/// [`HOLDER_PROFIT_HEDGE_MAKER_PULLBACK_ARM_PCT`].
+pub const HOLDER_PROFIT_HEDGE_MAKER_PULLBACK_DROP_PCT: Decimal = dec!(10);
+
 /// Minimum peak unrealized profit (%) before a hold-to-settlement position arms
 /// trailing take-profit (`80%`), preventing mid-round noise on cheap binary
 /// contracts (`0.22-0.52`) from chopping winners out prematurely.
