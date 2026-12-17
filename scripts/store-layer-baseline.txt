@@ -15,10 +15,10 @@
 # the PR-2 retirement face (map §3.2 A2): do not delete it.
 core/blitzkrieg_core/src/backtest_jobs.rs:545 file-direct let _ = std::fs::write(report_path_for(&archive_sidecar), format!("{text}\n"));
 core/blitzkrieg_core/src/data_lock.rs:715 file-direct std::fs::write(&tmp, &bytes)?;
-core/blitzkrieg_core/src/data_source.rs:204 file-direct let file = OpenOptions::new().create(true).append(true).open(path)?;
-core/blitzkrieg_core/src/data_source.rs:323 file-direct match OpenOptions::new()
-core/blitzkrieg_core/src/data_source.rs:494 file-direct OpenOptions::new()
-core/blitzkrieg_core/src/data_source.rs:499 file-direct File::create(std::env::temp_dir().join("bk-archive-sink")).expect("temp sink")
+core/blitzkrieg_core/src/data_source.rs:204 file-direct let mut file = OpenOptions::new()
+core/blitzkrieg_core/src/data_source.rs:338 file-direct match OpenOptions::new()
+core/blitzkrieg_core/src/data_source.rs:512 file-direct OpenOptions::new()
+core/blitzkrieg_core/src/data_source.rs:517 file-direct File::create(std::env::temp_dir().join("bk-archive-sink")).expect("temp sink")
 core/blitzkrieg_core/src/execution_policy/rules.rs:298 file-direct crate::jsonl::append(path, record)
 core/blitzkrieg_core/src/hedge/audit.rs:67 file-direct if !crate::jsonl::append(path, rec) {
 core/blitzkrieg_core/src/ipc/server/handlers/blueprint.rs:270 file-direct std::fs::write(&lua_path, p.lua.as_bytes())

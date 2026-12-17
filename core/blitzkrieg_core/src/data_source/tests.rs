@@ -249,6 +249,40 @@ fn decimals_survive_round_trip_exactly() {
 }
 
 #[test]
+fn archive_restart_isolates_unterminated_tails_and_writes_complete_large_lines() {
+    let dir = std::env::temp_dir().join(format!("bk-archive-tail-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("events.jsonl");
+    for (tail, valid, skipped) in [
+        ("{\"at\":1,\"k\":\"round_end\"}", 2, 0),
+        ("{\"at\":1,\"k\":\"round_end\"}\n", 2, 0),
+        ("{\"at\":", 1, 1),
+    ] {
+        std::fs::write(&path, tail).unwrap();
+        let mut archive = EventArchive::open(&path, 0).unwrap();
+        let ev = DataEvent::Book {
+            token_id: "x".repeat(archive.file.capacity() + 1),
+            bids: vec![],
+            asks: vec![],
+            now_ms: 2,
+        };
+        archive.record_at(2, &ev);
+        let bytes = std::fs::read(&path).unwrap();
+        assert!(bytes.starts_with(tail.as_bytes()));
+        assert_eq!(bytes.last(), Some(&b'\n'));
+        assert_eq!(bytes.iter().filter(|&&c| c == b'\n').count(), 2);
+        assert_eq!(archive.status().segment_bytes, bytes.len() as u64);
+        drop(archive);
+        let mut src = ReplaySource::open(&path).unwrap();
+        let events: Vec<_> = std::iter::from_fn(|| src.next_event()).collect();
+        assert_eq!(events.len(), valid);
+        eq(&events.last().unwrap().event, &ev);
+        assert_eq!(src.skipped_lines(), skipped);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn archive_writes_and_replays_in_order() {
     let dir = std::env::temp_dir().join(format!("bk-archive-test-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
