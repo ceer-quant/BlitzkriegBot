@@ -365,15 +365,17 @@ impl Core {
                 .load_kernel_meta(crate::risk::account_store::SHADOW_AUTO_EVOLVE_META)
                 .map_err(|e| format!("kernel_meta read failed: {e}"))?;
             if enabled.is_some() || auto.is_some() {
-                let parse = |name: &str, v: Option<String>| match v.as_deref() {
+                let parse = |name: &str, v: Option<String>, default: bool| match v.as_deref() {
                     Some("true") => Ok(true),
                     Some("false") => Ok(false),
                     Some(other) => Err(format!("{name} must be true/false, got: {other}")),
-                    None => Ok(true),
+                    None => Ok(default),
                 };
                 (
-                    parse("shadow_enabled", enabled)?,
-                    parse("shadow_auto_evolve", auto)?,
+                    parse("shadow_enabled", enabled, true)?,
+                    // #783: freeze unattended ShadowEvolution auto-promotion by default
+                    // unless explicitly opted in.
+                    parse("shadow_auto_evolve", auto, false)?,
                 )
             } else {
                 Self::shadow_switches_from_env(self.config.env_file_path.as_deref())?
@@ -399,7 +401,8 @@ impl Core {
         let content =
             std::fs::read_to_string(path).map_err(|e| format!("failed to read .env: {e}"))?;
         let mut enabled = true;
-        let mut auto_evolve = true;
+        // #783: freeze unattended ShadowEvolution auto-promotion by default.
+        let mut auto_evolve = false;
         for line in content.lines() {
             if let Some((key, value)) = crate::env_file::parse_line(line) {
                 match key.as_str() {
