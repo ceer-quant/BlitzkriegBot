@@ -341,7 +341,7 @@ pub(crate) async fn handle_se(
         method::STRATEGY_GRAVEYARD_STATUS => {
             let now = now_ms();
             let c = core.lock().await;
-            Ok(graveyard_status_json(&c, now))
+            Ok(graveyard_status_json(&c, now, c.store.is_some()))
         }
         method::STRATEGY_GRAVEYARD_SET => {
             let now = now_ms();
@@ -360,9 +360,11 @@ pub(crate) async fn handle_se(
                 ));
             }
             let mut c = core.lock().await;
+            let mut next_registry = c.lifecycle_registry.clone();
             if let Some(enabled) = enabled_opt {
-                c.lifecycle_registry.set_graveyard_enabled(enabled);
+                next_registry.set_graveyard_enabled(enabled);
             }
+            let mut target_strategy: Option<&str> = None;
             if let Some(action) = action_opt {
                 match action {
                     "add" => {
@@ -384,7 +386,8 @@ pub(crate) async fn handle_se(
                             .and_then(|v| v.as_str())
                             .map(str::trim)
                             .filter(|s| !s.is_empty());
-                        c.lifecycle_registry.blacklist_strategy(strat, reason, now);
+                        target_strategy = Some(strat);
+                        next_registry.blacklist_strategy(strat, reason, now);
                     }
                     "remove" => {
                         let strat = params
@@ -400,10 +403,11 @@ pub(crate) async fn handle_se(
                                     None,
                                 )
                             })?;
-                        c.lifecycle_registry.revive_strategy(strat);
+                        target_strategy = Some(strat);
+                        next_registry.revive_strategy_at(strat, now);
                     }
                     "clear" => {
-                        c.lifecycle_registry.clear_graveyard();
+                        next_registry.clear_graveyard_at(now);
                     }
                     other => {
                         return Err((
@@ -416,11 +420,33 @@ pub(crate) async fn handle_se(
                     }
                 }
             }
-            c.persist_lifecycle_state();
+            // Plan-before-write: persist via StoreApi::put_setting BEFORE
+            // mutating live memory so SQLite failure never leaves memory
+            // silently ahead of disk.
+            let persisted = c
+                .persist_lifecycle_registry_strict(&next_registry)
+                .map_err(|e| {
+                    (
+                        Failure::APPLICATION,
+                        format!("strategy.graveyard.set: {e}"),
+                        None,
+                    )
+                })?;
+            c.lifecycle_registry = next_registry;
+            tracing::info!(
+                target: "risk",
+                enabled = c.lifecycle_registry.is_graveyard_enabled(),
+                action = action_opt.unwrap_or("toggle"),
+                strategy = target_strategy.unwrap_or(""),
+                entries = c.lifecycle_registry.archived_records().len(),
+                degraded = c.lifecycle_registry.degraded_timers().len(),
+                persisted,
+                "strategy.graveyard.set applied"
+            );
             if c.spot_panic_guard.auto_route_enabled() {
                 let _ = c.apply_auto_strategy_routing("graveyard_manage", now);
             }
-            Ok(graveyard_status_json(&c, now))
+            Ok(graveyard_status_json(&c, now, persisted))
         }
         method::QUANT_TELEMETRY => {
             let snap = core.lock().await.quant_telemetry_snapshot();
@@ -438,7 +464,7 @@ pub(crate) async fn handle_se(
     }
 }
 
-fn graveyard_status_json(c: &Core, now: i64) -> serde_json::Value {
+fn graveyard_status_json(c: &Core, now: i64, persisted: bool) -> serde_json::Value {
     let mut entries: Vec<serde_json::Value> = Vec::new();
     let mut seen: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     for rec in c.lifecycle_registry.archived_records() {
@@ -493,6 +519,7 @@ fn graveyard_status_json(c: &Core, now: i64) -> serde_json::Value {
         .collect();
     serde_json::json!({
         "enabled": c.lifecycle_registry.is_graveyard_enabled(),
+        "persisted": persisted,
         "entries": entries,
         "degraded": degraded,
         "installedStrategies": c.strategy_names(),
