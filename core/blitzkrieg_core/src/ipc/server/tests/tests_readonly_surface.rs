@@ -1036,6 +1036,7 @@ async fn strategy_graveyard_set_fails_loudly_without_mutating_memory_when_store_
         ..CoreConfig::default()
     });
     c.open_account_risk_db(&db_path).expect("open risk db");
+    c.detach_store_for_test();
     let core = Arc::new(AsyncMutex::new(c));
     let registry = crate::market::registry::MarketPluginRegistry::new();
     let peer = PeerAuth::SameUid { uid: own_uid() };

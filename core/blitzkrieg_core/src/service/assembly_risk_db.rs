@@ -34,6 +34,11 @@ impl Core {
         self.install_risk_db(db)
     }
 
+    #[cfg(test)]
+    pub(crate) fn detach_store_for_test(&mut self) {
+        self.store = None;
+    }
+
     /// 把一个已打开的 `AccountRiskDb` 安装进核心：风控行、退出纪律、账户
     /// 设置（策略集合 / 轮次锚点）与进化开关句柄，全部来自同一连接。
     /// 生产装配（`with_account_book`）与测试入口（`open_account_risk_db`）
