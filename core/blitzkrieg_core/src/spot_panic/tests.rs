@@ -1436,3 +1436,139 @@ fn smart_route_l2_quality_gates_spread_depth_impact_and_adverse_obi() {
         .is_none()
     );
 }
+
+#[test]
+fn smart_route_regime_signal_vetoes_whipsaw_and_zero_consensus_with_exemptions() {
+    let mut g = SpotPanicGuard::new(SpotPanicConfig::default());
+    let slot_sec = 300_i64;
+    let slot = 5_666_667_i64;
+    let t0 = slot * slot_sec * 1_000;
+
+    // Seed round-open anchors for BTC, ETH, SOL at flat baseline.
+    g.on_spot("BTC", dec!(100000), t0);
+    g.on_spot("ETH", dec!(3000), t0);
+    g.on_spot("SOL", dec!(200), t0);
+
+    // 1. Healthy consensus: BTC +5 bps up -> 1/3 aligned, 0 flips -> allowed.
+    g.on_spot("BTC", dec!(100050), t0 + 2_000);
+    assert_eq!(
+        g.blocks_smart_route_regime_signal(
+            "BTC",
+            "late_drift_5m_maker",
+            true,
+            slot,
+            slot_sec,
+            t0 + 2_000
+        ),
+        None
+    );
+
+    // 2. Zero consensus: BTC +5 bps up, asking for DOWN -> 0/3 aligned -> vetoed.
+    assert!(
+        g.blocks_smart_route_regime_signal(
+            "BTC",
+            "late_drift_5m_maker",
+            false,
+            slot,
+            slot_sec,
+            t0 + 2_000
+        )
+        .is_some_and(|r| r.contains("smart_route_zero_consensus"))
+    );
+    // Contrarian reversion_fade, passive_market_maker, and pair_passive stay exempt.
+    assert_eq!(
+        g.blocks_smart_route_regime_signal(
+            "BTC",
+            "reversion_fade_5m_maker",
+            false,
+            slot,
+            slot_sec,
+            t0 + 2_000
+        ),
+        None
+    );
+    assert_eq!(
+        g.blocks_smart_route_regime_signal(
+            "BTC",
+            "passive_market_maker",
+            false,
+            slot,
+            slot_sec,
+            t0 + 2_000
+        ),
+        None
+    );
+    assert_eq!(
+        g.blocks_smart_route_regime_signal(
+            "BTC",
+            "pair_passive_5m_maker",
+            false,
+            slot,
+            slot_sec,
+            t0 + 2_000
+        ),
+        None
+    );
+
+    // 3. Whipsaw chop: flip BTC across round open >= 3 times (>= 2 bps each).
+    g.on_spot("BTC", dec!(99950), t0 + 4_000); // flip 1 (+ -> -)
+    g.on_spot("BTC", dec!(100050), t0 + 6_000); // flip 2 (- -> +)
+    g.on_spot("BTC", dec!(99950), t0 + 8_000); // flip 3 (+ -> -)
+    assert!(
+        g.blocks_smart_route_regime_signal(
+            "BTC",
+            "late_drift_5m_maker",
+            true,
+            slot,
+            slot_sec,
+            t0 + 8_000
+        )
+        .is_some_and(|r| r.contains("smart_route_whipsaw_chop"))
+    );
+    assert_eq!(
+        g.blocks_smart_route_regime_signal(
+            "BTC",
+            "reversion_fade_5m_maker",
+            true,
+            slot,
+            slot_sec,
+            t0 + 8_000
+        ),
+        None
+    );
+
+    // 4. High-Conviction strict mode skips this gate.
+    let mut g_hc = SpotPanicGuard::new(SpotPanicConfig::strict_high_conviction());
+    g_hc.on_spot("BTC", dec!(100000), t0);
+    g_hc.on_spot("ETH", dec!(3000), t0);
+    g_hc.on_spot("SOL", dec!(200), t0);
+    g_hc.on_spot("BTC", dec!(100050), t0 + 2_000);
+    assert_eq!(
+        g_hc.blocks_smart_route_regime_signal(
+            "BTC",
+            "late_drift_5m_maker",
+            false,
+            slot,
+            slot_sec,
+            t0 + 2_000
+        ),
+        None
+    );
+
+    // 5. Partial feed warmup (< 3 tracked assets) does not fire zero-consensus veto.
+    let mut g_warm = SpotPanicGuard::new(SpotPanicConfig::default());
+    g_warm.on_spot("BTC", dec!(100000), t0);
+    g_warm.on_spot("ETH", dec!(3000), t0);
+    g_warm.on_spot("BTC", dec!(100050), t0 + 2_000);
+    assert_eq!(
+        g_warm.blocks_smart_route_regime_signal(
+            "BTC",
+            "late_drift_5m_maker",
+            false,
+            slot,
+            slot_sec,
+            t0 + 2_000
+        ),
+        None
+    );
+}
