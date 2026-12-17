@@ -209,8 +209,6 @@ function formatFilteredReason(reason: string): string {
       return '生命周期已退役'
     case 'toxic_paused':
       return '逆向毒流暂避'
-    case 'negative_ev_demoted':
-      return '24h 负 EV 降权'
     case 'liquidity_cliff':
       return '流动性悬崖保护'
     default:
@@ -254,7 +252,7 @@ const emptyAllocationNotice = computed(() => {
         ? '存在处于墓地黑名单中的策略，可在下方「策略墓地 / 黑名单」卡片中移出恢复或关闭墓地机制，也可在设置页执行「重置交易环境」。'
         : hasCliff
           ? '盘口深度短时骤降，流动性恢复后将自动重新分配策略。'
-          : '策略暂因 24h 负 EV 降权或逆向毒流保护被过滤，待滚动窗口恢复或重置交易环境后将自动重新分配。',
+          : '策略暂因逆向毒流保护被过滤，待冷却窗口结束后将自动重新分配。',
       boxClass: warnBoxClass,
     }
   }

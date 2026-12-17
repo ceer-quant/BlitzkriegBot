@@ -560,20 +560,20 @@ impl Core {
             base_pool
         };
 
-        // Statistical EV refinement (24h window):
+        // Statistical +EV promotion (24h window):
         // - Prefers `is_baseline` shadow evolution variants when Shadow Evolution
         //   is enabled and has active samples; automatically falls back to live
         //   verified closed trades (SQLite `trade_log` / in-memory closed book)
-        //   so low-spec VPS hosts with `shadow_engine=false` retain EV routing.
+        //   so low-spec VPS hosts with `shadow_engine=false` retain +EV promotion.
         // - Uses payoff-aware expectancy confidence (`pf >= 1.25`, `pnl > 0`, and
         //   either 90% one-sided mean-PnL LCB > 0 from trade variance or `pf >= 1.35`
         //   from shadow aggregates) instead of a payoff-blind win-rate floor that
         //   would block profitable <55% WR long-gamma strategies.
-        // - Demotes proven `-EV` strategies (`samples >= 12 && pf < 0.85` or
-        //   `samples >= 20 && pf < 0.95`, with `pnl < 0`), and allows an empty
-        //   target (sit flat) rather than forcing a known `-EV` strategy to bet.
+        // - Negative-EV strategy retirement/blocking is owned exclusively by the
+        //   Strategy Graveyard (`lifecycle_registry`), so Auto-Route never applies
+        //   a duplicate 24h `-EV` demotion filter.
         let is_unsure = self.spot_panic_guard.is_unsure();
-        let mut all_demoted_negative_ev = false;
+        let mut all_filtered_out = false;
         if !is_unsure && !cliff_sleeping {
             const ROUTING_EV_WINDOW_SECS: i64 = 86_400;
             let variants = self.shadow_evolution_variants_window(ROUTING_EV_WINDOW_SECS, now_ms);
@@ -718,33 +718,10 @@ impl Core {
                         });
                         continue;
                     }
-                    if let Some(&(samples, pf, pnl, _)) = baseline_by_strategy.get(strat.as_str()) {
-                        let severe_bleed_demote = samples >= 6
-                            && pnl <= rust_decimal_macros::dec!(-20)
-                            && pf < rust_decimal_macros::dec!(0.50);
-                        let hard_demote = samples >= 12
-                            && pnl < rust_decimal::Decimal::ZERO
-                            && pf < rust_decimal_macros::dec!(0.85);
-                        let soft_demote = samples >= 20
-                            && pnl < rust_decimal::Decimal::ZERO
-                            && pf < rust_decimal_macros::dec!(0.95);
-                        if severe_bleed_demote || hard_demote || soft_demote {
-                            filtered_strategies.push(AutoRouteFilteredStrategy {
-                                strategy: strat.clone(),
-                                reason: "negative_ev_demoted".to_string(),
-                                detail: format!(
-                                    "n={samples} pf={} pnl={}",
-                                    pf.round_dp(2),
-                                    pnl.round_dp(2)
-                                ),
-                            });
-                            continue;
-                        }
-                    }
                     filtered.push(strat.clone());
                 }
                 if filtered.is_empty() && pre_count > 0 {
-                    all_demoted_negative_ev = true;
+                    all_filtered_out = true;
                 }
                 target = filtered;
             }
@@ -752,7 +729,7 @@ impl Core {
         AutoRoutePreview {
             target_strategies: target,
             filtered_strategies,
-            all_demoted_negative_ev,
+            all_filtered_out,
             all_installed,
         }
     }
@@ -796,10 +773,10 @@ impl Core {
         let is_unsure = self.spot_panic_guard.is_unsure();
         let preview = self.compute_auto_route_preview(now_ms);
         let target = preview.target_strategies;
-        let all_demoted_negative_ev = preview.all_demoted_negative_ev;
+        let all_filtered_out = preview.all_filtered_out;
         let all_installed = preview.all_installed;
 
-        if target.is_empty() && !is_unsure && !all_demoted_negative_ev {
+        if target.is_empty() && !is_unsure && !all_filtered_out {
             return AutoRouteSyncReport {
                 regime,
                 applied: false,
@@ -962,7 +939,7 @@ pub struct AutoRouteFilteredStrategy {
 pub struct AutoRoutePreview {
     pub target_strategies: Vec<String>,
     pub filtered_strategies: Vec<AutoRouteFilteredStrategy>,
-    pub all_demoted_negative_ev: bool,
+    pub all_filtered_out: bool,
     pub all_installed: Vec<String>,
 }
 
@@ -1284,7 +1261,7 @@ mod auto_route_tests {
     }
 
     #[test]
-    fn auto_route_demotes_severe_bleeding_strategy_before_twelve_samples() {
+    fn auto_route_does_not_demote_for_24h_negative_ev_delegating_to_graveyard() {
         use rust_decimal::Decimal;
         let cfg = CoreConfig {
             dry_seed_balance: dec!(1000),
@@ -1345,9 +1322,18 @@ mod auto_route_tests {
                     price_source: String::new(),
                 });
         }
-        let targets = core.preview_auto_route_targets(t0);
-        assert!(targets.contains(&"reversion_fade_5m_maker".to_string()));
-        assert!(!targets.contains(&"obi_pressure_5m_maker".to_string()));
+        let preview = core.preview_auto_route(t0);
+        assert!(
+            preview
+                .target_strategies
+                .contains(&"reversion_fade_5m_maker".to_string())
+        );
+        assert!(
+            preview
+                .target_strategies
+                .contains(&"obi_pressure_5m_maker".to_string())
+        );
+        assert!(preview.filtered_strategies.is_empty());
     }
 
     #[test]
@@ -1410,7 +1396,8 @@ mod auto_route_tests {
     }
 
     #[test]
-    fn preview_auto_route_reports_filtered_reasons_for_retired_toxic_and_negative_ev() {
+    fn preview_auto_route_reports_filtered_reasons_for_retired_and_toxic_without_24h_neg_ev_demotion()
+     {
         let cfg = CoreConfig {
             dry_seed_balance: dec!(1000),
             engine_enabled: true,
@@ -1442,7 +1429,7 @@ mod auto_route_tests {
 
         let preview = core.preview_auto_route(t0);
         assert!(preview.target_strategies.is_empty());
-        assert!(preview.all_demoted_negative_ev);
+        assert!(preview.all_filtered_out);
         assert!(preview.filtered_strategies.iter().any(|f| {
             f.strategy == "reversion_fade_5m_maker" && f.reason == "lifecycle_retired"
         }));
@@ -1453,7 +1440,8 @@ mod auto_route_tests {
                 .any(|f| { f.strategy == "obi_pressure_5m_maker" && f.reason == "toxic_paused" })
         );
 
-        // Clear retired + toxic states and verify negative-EV demotion diagnostic.
+        // Clear retired + toxic states: 24h losing trades alone must NOT trigger
+        // negative_ev_demoted in Auto-Route (lifecycle/graveyard owns strategy retirement).
         use rust_decimal::Decimal;
         core.lifecycle_registry.reset_all();
         core.toxic_paused_until_ms.clear();
@@ -1502,10 +1490,11 @@ mod auto_route_tests {
                 .target_strategies
                 .contains(&"reversion_fade_5m_maker".to_string())
         );
-        assert!(preview2.filtered_strategies.iter().any(|f| {
-            f.strategy == "obi_pressure_5m_maker"
-                && f.reason == "negative_ev_demoted"
-                && f.detail.contains("n=8")
-        }));
+        assert!(
+            preview2
+                .target_strategies
+                .contains(&"obi_pressure_5m_maker".to_string())
+        );
+        assert!(preview2.filtered_strategies.is_empty());
     }
 }
