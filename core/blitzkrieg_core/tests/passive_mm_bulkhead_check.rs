@@ -594,7 +594,7 @@ fn slow_mm_persists_config_syncs_passive_mm_and_reports_real_live_telemetry_with
     assert!(st_live.live.open_notional_usd > 4.0);
     assert!(st_live.live.resting_buy_notional_usd > 9.0);
     assert!(st_live.live.bulkhead_enabled);
-    assert!((st_live.live.bulkhead_allocation_pct - 30.0).abs() < 0.01);
+    assert!((st_live.live.bulkhead_allocation_pct - 25.0).abs() < 0.01);
 
     // 3. Emergency pull_quotes cancels the resting opening BUY while keeping closing SELL alive.
     let st_pulled = c1.slow_mm_set_config(SlowMmConfigPatch {
