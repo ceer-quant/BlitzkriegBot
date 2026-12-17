@@ -368,11 +368,15 @@ function bk_evaluate()
                             local obi, bid_d = top3_obi(b)
                             local opp_obi, _ = top3_obi(ob)
                             if bb ~= nil and ba ~= nil and obi ~= nil and opp_obi ~= nil
-                                and bb > 0 and ba > bb and ba >= min_px and ba <= max_px
+                                and bb > 0 and ba > bb
                             then
                                 local spread = ba - bb
+                                local maker_px = (spread >= 0.02) and (bb + 0.01) or bb
                                 local dir_sign = is_up and 1.0 or -1.0
                                 if spread <= max_spread
+                                    and maker_px < ba
+                                    and maker_px >= min_px
+                                    and maker_px <= max_px
                                     and obi >= min_obi
                                     and opp_obi <= max_opp_obi
                                     and bid_d >= min_bid_depth
@@ -380,7 +384,7 @@ function bk_evaluate()
                                 then
                                     local score = (obi - opp_obi) * 100.0 + math.min(bid_d, 2000.0) * 0.01
                                     if best == nil or score > best.score then
-                                        best = { token = tok, price = fmt_px(ba), score = score }
+                                        best = { token = tok, price = fmt_px(maker_px), score = score }
                                     end
                                 end
                             end
@@ -392,7 +396,7 @@ function bk_evaluate()
                     out.entries[#out.entries + 1] = {
                         token = best.token,
                         price = best.price,
-                        reason = "obi-pressure-5m-taker",
+                        reason = "obi-pressure-5m-maker",
                     }
                 end
             end

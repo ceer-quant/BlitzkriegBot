@@ -830,6 +830,13 @@ impl Core {
                 self.stats.note_place_rejected(req.account_id.as_str());
                 continue;
             }
+            if !is_hedge_taker_rescue
+                && !req_is_hedge
+                && req.side == crate::model::Side::Buy
+                && !crate::risk::is_close_intent(&req.internal_key)
+            {
+                self.clamp_hedge_pair_share_cap(&mut req, &name);
+            }
             // #1199: silent clamp to the account's per-order notional cap —
             // an over-cap ticket is SIZED DOWN to the cap instead of refused.
             // Rationale: a strategy that wants 8.60 on a 6.00 cap still
@@ -1472,6 +1479,13 @@ impl Core {
             {
                 self.stats.note_place_rejected(req.account_id.as_str());
                 continue;
+            }
+            if !is_hedge_taker_rescue
+                && !req_is_hedge
+                && req.side == crate::model::Side::Buy
+                && !crate::risk::is_close_intent(&req.internal_key)
+            {
+                self.clamp_hedge_pair_share_cap(&mut req, &name);
             }
             // #1199: silent clamp to the per-order notional cap — the SAME
             // seam as the real cycle above, for the same reason: it must run
@@ -2172,6 +2186,52 @@ impl Core {
             }
         }
         true
+    }
+
+    /// When `hedge_exit_enabled` is active on an account, a cheap binary entry
+    /// (e.g. `$0.22`) can later require buying the opposite leg at `$0.75-$0.85`
+    /// to lock a `$1.00` complete set. Cap opening share size so the worst-case
+    /// complete-set notional (`shares * $1.00`) stays within 15% of total
+    /// account equity, preventing cash exhaustion on hedge-exit fallback.
+    pub(crate) fn clamp_hedge_pair_share_cap(
+        &self,
+        req: &mut crate::model::OrderRequest,
+        strategy_name: &str,
+    ) {
+        if !self.config.auto_exits_enabled
+            || !self.exit_config_for(&req.account_id).hedge_exit_enabled
+        {
+            return;
+        }
+        let total_equity = self.account_total_equity(&req.account_id);
+        if total_equity <= Decimal::ZERO {
+            return;
+        }
+        let max_shares_raw = total_equity * rust_decimal_macros::dec!(0.15);
+        let max_shares = (max_shares_raw * Decimal::from(100)).trunc() / Decimal::from(100);
+        let is_live_poly = self.config.mode == crate::model::Mode::Live
+            && self
+                .accounts
+                .account(&req.account_id)
+                .is_some_and(|a| a.venue.eq_ignore_ascii_case("polymarket"));
+        let venue_floor = if is_live_poly {
+            Decimal::from(5).min(req.size)
+        } else {
+            Decimal::ONE.min(req.size)
+        };
+        let capped = max_shares.max(venue_floor);
+        if capped > Decimal::ZERO && capped < req.size {
+            tracing::info!(
+                target: "strategy",
+                strategy = %strategy_name,
+                account = %req.account_id,
+                total_equity = %total_equity.round_dp(2),
+                old_size = %req.size,
+                capped_size = %capped,
+                "hedge-pair worst-case notional cap clamped share size (<= 15% equity at $1/pair)"
+            );
+            req.size = capped;
+        }
     }
 
     /// Enable or configure the multi-modal risk bulkhead (default 30% Directional /
@@ -2897,5 +2957,54 @@ mod startup_warmup_tests {
             dec!(20),
             "expired prior-round correlated peer must not discount the next round"
         );
+    }
+
+    #[test]
+    fn hedge_pair_share_cap_clamps_worst_case_complete_set_notional() {
+        use crate::model::{FillPolicy, Mode, OrderRequest, Side, default_account_id};
+        use rust_decimal_macros::dec;
+
+        let mut core = Core::new(CoreConfig {
+            mode: Mode::Dry,
+            dry_seed_balance: dec!(500),
+            trade_log_path: None,
+            order_log_path: None,
+            position_log_path: None,
+            ..Default::default()
+        });
+        core.set_balance(dec!(500));
+        core.config.positions.exit.hedge_exit_enabled = true;
+
+        // Cheap $0.25 entry requesting 100 shares ($25 entry notional, but $100 worst-case
+        // complete-set notional = 20% of $500 equity) must clamp to 75 shares (15% of $500).
+        let mut req = OrderRequest {
+            strategy: "reversion_fade_5m_maker".into(),
+            asset: "BTC".into(),
+            direction: "up".into(),
+            token_id: "tok-btc-up".into(),
+            condition_id: "cond-btc".into(),
+            side: Side::Buy,
+            price: dec!(0.25),
+            size: dec!(100),
+            mode: FillPolicy::Maker,
+            internal_key: "test-hedge-cap".into(),
+            round_slot: 100,
+            account_id: default_account_id(),
+        };
+        core.clamp_hedge_pair_share_cap(&mut req, "reversion_fade_5m_maker");
+        assert_eq!(req.size, dec!(75));
+
+        // When auto_exits_enabled is false, hedge-exit cannot fire so share size is untouched.
+        core.config.auto_exits_enabled = false;
+        req.size = dec!(100);
+        core.clamp_hedge_pair_share_cap(&mut req, "reversion_fade_5m_maker");
+        assert_eq!(req.size, dec!(100));
+
+        // When hedge_exit_enabled is false, share size is untouched.
+        core.config.auto_exits_enabled = true;
+        core.config.positions.exit.hedge_exit_enabled = false;
+        req.size = dec!(100);
+        core.clamp_hedge_pair_share_cap(&mut req, "reversion_fade_5m_maker");
+        assert_eq!(req.size, dec!(100));
     }
 }

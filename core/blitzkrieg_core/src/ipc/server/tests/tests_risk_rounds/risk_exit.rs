@@ -216,7 +216,7 @@ async fn risk_set_exit_writes_the_triple_and_names_each_change() {
     );
     assert_eq!(
         read_reset["result"]["exit"]["holderStopPct"],
-        serde_json::json!(60.0),
+        serde_json::json!(35.0),
         "resetDefaults restores holderStopPct: {read_reset}"
     );
     assert_eq!(

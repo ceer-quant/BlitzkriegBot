@@ -383,9 +383,10 @@ function bk_evaluate()
                             if b ~= nil and b.fresh == true then
                                 local bb = tonumber(b.best_bid)
                                 local ba = tonumber(b.best_ask)
-                                if bb ~= nil and ba ~= nil and bb > 0 and ba > bb and ba >= min_px and ba <= max_px then
+                                if bb ~= nil and ba ~= nil and bb > 0 and ba > bb then
                                     local spread = ba - bb
-                                    if spread <= max_spread then
+                                    local maker_px = (spread >= 0.02) and (bb + 0.01) or bb
+                                    if spread <= max_spread and maker_px < ba and maker_px >= min_px and maker_px <= max_px then
                                         local drop30 = get_book_drop(tok, 30000, now_ms)
                                         local dir_sign = is_up and 1.0 or -1.0
                                         if drop30 >= min_drop
@@ -394,7 +395,7 @@ function bk_evaluate()
                                         then
                                             local score = drop30 * 100.0 + (r5 * dir_sign)
                                             if best == nil or score > best.score then
-                                                best = { token = tok, price = fmt_px(ba), score = score }
+                                                best = { token = tok, price = fmt_px(maker_px), score = score }
                                             end
                                         end
                                     end
@@ -407,7 +408,7 @@ function bk_evaluate()
                         out.entries[#out.entries + 1] = {
                             token = best.token,
                             price = best.price,
-                            reason = "reversion-fade-5m-taker",
+                            reason = "reversion-fade-5m-maker",
                         }
                     end
                 end
