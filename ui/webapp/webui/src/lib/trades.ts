@@ -177,12 +177,20 @@ function isPairOrHedgeStrategyName(strategy?: string): boolean {
   )
 }
 
-function pairMergeKey(r: PairCollapsibleRow): string {
+export function pairConditionKey(r: {
+  accountId?: string
+  strategy?: string
+  conditionId?: string
+}): string | null {
+  if (!r.conditionId) return null
+  return `c:${r.accountId ?? ''}|${r.strategy ?? ''}|${r.conditionId}`
+}
+
+export function pairMergeKey(r: PairCollapsibleRow): string {
+  const byCond = pairConditionKey(r)
+  if (byCond) return byCond
   const acct = r.accountId ?? ''
   const strat = r.strategy ?? ''
-  if (r.conditionId) {
-    return `c:${acct}|${strat}|${r.conditionId}`
-  }
   const bucket = Math.floor(closeStamp(r) / 300_000)
   return `b:${acct}|${strat}|${r.asset}|${bucket}`
 }
