@@ -155,18 +155,18 @@ pub(super) const QUOTE_TRUST_SEC: i64 = 30;
 /// while a remembered price has no one standing behind it.
 pub(super) const BOOK_TRUST_SEC: i64 = QUOTE_TRUST_SEC * 2;
 
-/// Default percentage stop width for hold-to-settlement strategies (`60%`).
+/// Default percentage stop width for hold-to-settlement strategies (`35%`).
 /// Conditional stop-loss filters (`stop_min_time_left_sec`, `stop_max_spread`,
 /// `stop_require_spot_flip`) default to disabled so an active stop-loss is
 /// never silently vetoed during late-round crashes; operators can still tune
 /// `holder_stop_pct` or opt into any conditional guard hot via `risk.setExit`.
-pub const HOLDS_STOP_PCT: Decimal = dec!(60);
+pub const HOLDS_STOP_PCT: Decimal = dec!(35);
 
 /// Default unrealized profit (%) that arms hold-to-settlement Taker
 /// breakeven-lock protection (`0` = disabled by default: on cheap 5m binary
 /// options, a fixed `+5%` taker breakeven trigger pays ~9-10% round-trip taker
 /// fees and chops normal noise into net losses; profit protection is handled by
-/// the 0%-fee profit-hedge Maker at `+40%` plus `65%/25%` trailing backstop).
+/// the 0%-fee profit-hedge Maker at `+75%` plus `80%/25%` trailing backstop).
 /// Operators can still opt in hot via `risk.setExit`.
 pub const DEFAULT_HOLDER_BREAKEVEN_TRIGGER_PCT: Decimal = Decimal::ZERO;
 
@@ -180,14 +180,14 @@ pub const HOLDER_BREAKEVEN_MIN_TIME_LEFT_SEC: i64 = 30;
 
 /// Unrealized profit (%) at which the passive 0%-fee opposite-leg profit-hedge
 /// Maker (`exit-hedge-maker:`) steps immediately to `opp_best_ask - 0.01`
-/// (calibrated on 17h real `l2-delay` replay: captures peak-side liquidity at
-/// 0% exit fee while guaranteeing net profit after entry fee).
-pub const HOLDER_PROFIT_HEDGE_MAKER_ARM_PCT: Decimal = dec!(40);
+/// (preserves >= 2:1 reward-to-risk against the 35% holder stop while capturing
+/// peak-side liquidity at 0% exit fee).
+pub const HOLDER_PROFIT_HEDGE_MAKER_ARM_PCT: Decimal = dec!(75);
 
 /// Minimum peak unrealized profit (%) before a hold-to-settlement position arms
-/// trailing take-profit (`65%`), preventing 2-3c spread noise on cheap binary
+/// trailing take-profit (`80%`), preventing mid-round noise on cheap binary
 /// contracts (`0.22-0.52`) from chopping winners out prematurely.
-pub const HOLDER_TRAILING_MIN_HIGH_PCT: Decimal = dec!(65);
+pub const HOLDER_TRAILING_MIN_HIGH_PCT: Decimal = dec!(80);
 
 /// Minimum drawdown (%) from peak before a hold-to-settlement trailing stop
 /// fires (`25%`), preserving right-tail convexity while still locking gains on

@@ -44,7 +44,7 @@ export const EXIT_FIELD_DEFS: readonly ExitFieldDef[] = [
   // 1. 时间与基础模式
   { key: 'forceExitSec', label: '到期前强平', hint: '0 = 关闭', unit: '秒', kind: 'nonneg-int', group: 'time-mode' },
   { key: 'minTimeLeftSec', label: '最小剩余时间退出', hint: '0 = 仅到期结算', unit: '秒', kind: 'nonneg-int', group: 'time-mode' },
-  { key: 'holderStopPct', label: '持有到期策略止损', hint: '默认 60，0 = 关闭，holds_to_settlement 比例止损', unit: '%', kind: 'nonneg-decimal', group: 'time-mode' },
+  { key: 'holderStopPct', label: '持有到期策略止损', hint: '默认 35，0 = 关闭，holds_to_settlement 比例止损', unit: '%', kind: 'nonneg-decimal', group: 'time-mode' },
   { key: 'simpleExitEnabled', label: '简单退出模式', hint: '关 = 启用完整退出梯（棘轮/滞涨/深度）', kind: 'bool', group: 'time-mode' },
   { key: 'exitGraceSec', label: '开仓宽限期', hint: '完整模式生效', unit: '秒', kind: 'nonneg-int', group: 'time-mode' },
 
@@ -54,10 +54,10 @@ export const EXIT_FIELD_DEFS: readonly ExitFieldDef[] = [
   { key: 'stopMinPct', label: '动态止损下限', hint: '收紧后的最窄止损', unit: '%', kind: 'pos-decimal', group: 'dynamic-stop' },
   { key: 'tightStopEnabled', label: '紧止损开关', hint: '完整模式生效', kind: 'bool', group: 'dynamic-stop' },
   { key: 'tightStopPct', label: '紧止损阈值', hint: '完整模式基础止损', unit: '%', kind: 'pos-decimal', group: 'dynamic-stop' },
-  { key: 'stopMinTimeLeftSec', label: '尾盘禁停时间', hint: '默认 60，0 = 关闭，最后 N 秒不触发止损', unit: '秒', kind: 'nonneg-int', group: 'dynamic-stop' },
-  { key: 'stopMaxSpread', label: '止损点差上限', hint: '默认 0.05，0 = 关闭，盘口点差超限不砸空盘', unit: 'USD', kind: 'price', group: 'dynamic-stop' },
-  { key: 'stopRequireSpotFlip', label: '止损需现货翻转', hint: '默认开启，仅在现货动量反向击穿时才放行止损', kind: 'bool', group: 'dynamic-stop' },
-  { key: 'hedgeExitEnabled', label: '用对冲来止损', hint: '退出时对比直接卖单与买对手腿锁 $1 结算，择优路由', kind: 'bool', group: 'dynamic-stop' },
+  { key: 'stopMinTimeLeftSec', label: '尾盘禁停时间', hint: '默认 0，0 = 关闭，最后 N 秒不触发止损', unit: '秒', kind: 'nonneg-int', group: 'dynamic-stop' },
+  { key: 'stopMaxSpread', label: '止损点差上限', hint: '默认 0，0 = 关闭，盘口点差超限不砸空盘', unit: 'USD', kind: 'price', group: 'dynamic-stop' },
+  { key: 'stopRequireSpotFlip', label: '止损需现货翻转', hint: '默认关闭，开启后仅在现货动量反向击穿时才放行止损', kind: 'bool', group: 'dynamic-stop' },
+  { key: 'hedgeExitEnabled', label: '用对冲来止损', hint: '默认开启，退出时对比直接卖单与买对手腿锁 $1 结算，择优路由', kind: 'bool', group: 'dynamic-stop' },
 
   // 3. 移动止盈与比例回撤
   { key: 'trailingEnabled', label: '移动止盈', hint: '浮盈回吐即锁利离场', kind: 'bool', group: 'trailing' },
