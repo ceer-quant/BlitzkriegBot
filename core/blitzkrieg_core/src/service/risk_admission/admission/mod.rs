@@ -1261,6 +1261,19 @@ impl Core {
                             return Err(CoreError::new(CoreErrorCode::RiskRejected, reason));
                         }
                     }
+                    if !self.spot_panic_guard.high_conviction_config().enabled
+                        && let Some(reason) =
+                            self.spot_panic_guard.blocks_smart_route_regime_signal(
+                                &req.asset,
+                                &req.strategy,
+                                is_up,
+                                req.round_slot,
+                                round_dur_sec,
+                                now_ms,
+                            )
+                    {
+                        return Err(CoreError::new(CoreErrorCode::RiskRejected, reason));
+                    }
                     // Same-condition directional deduplication under Smart Routing:
                     // prevents correlated directional strategies (maker, taker, or mined)
                     // from stacking duplicate bets onto the same round condition.

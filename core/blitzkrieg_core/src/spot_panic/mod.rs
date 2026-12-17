@@ -148,6 +148,12 @@ const SMART_ROUTE_MIN_60S_RETURN_BPS: f64 = -15.0;
 /// Minimum bps displacement vs round open to count an asset's directional vote
 /// or a whipsaw sign flip.
 const SMART_ROUTE_SIGN_DEADBAND_BPS: f64 = 2.0;
+/// Maximum same-round sign flips (`>= 2 bps` across round open) permitted
+/// before non-contrarian directional opening BUYs are vetoed as whipsaw chop.
+pub const SMART_ROUTE_MAX_WHIPSAW_FLIPS: u32 = 3;
+/// Minimum tracked crypto spot feeds required before zero-consensus
+/// directional veto fires (`tracked >= 3 && aligned == 0`).
+pub const SMART_ROUTE_MIN_CONSENSUS_TRACKED: usize = 3;
 const MAX_ROUND_ANCHORS_PER_ASSET: usize = 8;
 const BID_DRAIN_WINDOW_MS: i64 = 15_000;
 const BID_DRAIN_OPEN_WARMUP_MS: i64 = 20_000;
@@ -1177,6 +1183,62 @@ impl SpotPanicGuard {
         {
             return Some(format!(
                 "smart_route_l2_adverse_obi: top-3 L2 OBI {obi:.3} <= {SMART_ROUTE_HARD_ADVERSE_OBI_FLOOR} heavy sell wall (strategy `{strategy}`)"
+            ));
+        }
+
+        None
+    }
+
+    /// Causal whipsaw-chop and cross-asset zero-consensus admission gate for
+    /// non-contrarian Smart-Routed directional opening BUYs (#795).
+    ///
+    /// Preserves healthy trend entries, contrarian mean-reversion
+    /// (`reversion_fade_*`), passive market makers, and delta-neutral `pair_*`:
+    /// 1. Whipsaw chop: vetoes when the asset has flipped sign `>= 3` times
+    ///    (`>= 2 bps` across round open) inside the same round.
+    /// 2. Zero consensus: vetoes when `>= 3` crypto spot feeds are tracked in
+    ///    the same round and `0` confirm the trade's direction (`>= 2 bps`).
+    pub fn blocks_smart_route_regime_signal(
+        &self,
+        asset: &str,
+        strategy: &str,
+        is_up: bool,
+        round_slot: i64,
+        round_dur_sec: i64,
+        now_ms: i64,
+    ) -> Option<String> {
+        if !self.cfg.enabled || !self.auto_route || self.cfg.high_conviction.enabled {
+            return None;
+        }
+        if strategy.starts_with("pair_")
+            || strategy.starts_with("reversion_fade")
+            || strategy == "atomic_batch"
+            || strategy == "passive_market_maker"
+            || strategy.contains("market_maker")
+            || strategy.contains("slow_mm")
+        {
+            return None;
+        }
+        let is_smart_routed = strategy.ends_with("_maker")
+            || strategy.ends_with("_taker")
+            || strategy.starts_with("mined_");
+        if !is_smart_routed {
+            return None;
+        }
+
+        let flips = self.round_whipsaw_flips(asset, round_slot, round_dur_sec, now_ms);
+        if flips >= SMART_ROUTE_MAX_WHIPSAW_FLIPS {
+            return Some(format!(
+                "smart_route_whipsaw_chop: {asset} flipped sign {flips}x (>= {SMART_ROUTE_MAX_WHIPSAW_FLIPS}x) in round {round_slot} (strategy `{strategy}`)"
+            ));
+        }
+
+        let (aligned, tracked) =
+            self.cross_asset_consensus(is_up, round_slot, round_dur_sec, now_ms);
+        if tracked >= SMART_ROUTE_MIN_CONSENSUS_TRACKED && aligned == 0 {
+            let dir = if is_up { "up" } else { "down" };
+            return Some(format!(
+                "smart_route_zero_consensus: {aligned}/{tracked} assets confirm `{dir}` in round {round_slot} (strategy `{strategy}`)"
             ));
         }
 
