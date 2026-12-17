@@ -186,3 +186,65 @@ fn merge_refuses_a_pair_below_the_share_grid() {
     assert!(pm.merge_condition("cond", 1_000).is_none());
     assert_eq!(pm.open_positions().len(), 2);
 }
+
+#[test]
+fn merge_condition_for_account_isolates_pairs_and_unpaired_shares() {
+    let mut pm = PositionManager::new(PositionConfig::default());
+    let acct_a = AccountId::from("acct-a");
+    let acct_b = AccountId::from("acct-b");
+
+    // Account A inserts both legs first on "cond", then Account B inserts both legs.
+    let mut up_a = leg_params(SignalDirection::Up, "tok-up", "cond", dec!(0.48));
+    up_a.account_id = acct_a.clone();
+    let mut dn_a = leg_params(SignalDirection::Down, "tok-dn", "cond", dec!(0.45));
+    dn_a.account_id = acct_a.clone();
+    enter(&mut pm, up_a, OrderRole::Maker, 0);
+    enter(&mut pm, dn_a, OrderRole::Maker, 0);
+
+    let mut up_b = leg_params(SignalDirection::Up, "tok-up", "cond", dec!(0.47));
+    up_b.account_id = acct_b.clone();
+    let mut dn_b = leg_params(SignalDirection::Down, "tok-dn", "cond", dec!(0.46));
+    dn_b.account_id = acct_b.clone();
+    enter(&mut pm, up_b, OrderRole::Maker, 10);
+    enter(&mut pm, dn_b, OrderRole::Maker, 10);
+
+    let out = pm
+        .merge_condition_for_account(&acct_b, "cond", 1_000)
+        .expect("acct-b must merge its own pair even when acct-a inserted first");
+    assert_eq!(out.account_id, acct_b);
+    assert_eq!(out.pairs_merged, dec!(10));
+    assert_eq!(
+        out.unpaired_shares,
+        Decimal::ZERO,
+        "unpaired shares must not count sibling account's open positions"
+    );
+    assert_eq!(pm.open_positions().len(), 2);
+    assert!(
+        pm.open_positions().iter().all(|p| p.account_id == acct_a),
+        "acct-a legs must remain untouched"
+    );
+
+    // Account A holds only UP on "cond-2" inserted first; Account B holds UP+DOWN.
+    let mut up_a2 = leg_params(SignalDirection::Up, "tok-up-2", "cond-2", dec!(0.49));
+    up_a2.account_id = acct_a.clone();
+    enter(&mut pm, up_a2, OrderRole::Maker, 20);
+
+    let mut up_b2 = leg_params(SignalDirection::Up, "tok-up-2", "cond-2", dec!(0.49));
+    up_b2.account_id = acct_b.clone();
+    let mut dn_b2 = leg_params(SignalDirection::Down, "tok-dn-2", "cond-2", dec!(0.48));
+    dn_b2.account_id = acct_b.clone();
+    enter(&mut pm, up_b2, OrderRole::Maker, 30);
+    enter(&mut pm, dn_b2, OrderRole::Maker, 30);
+
+    let out2 = pm
+        .merge_condition_for_account(&acct_b, "cond-2", 2_000)
+        .expect("acct-a's earlier single UP leg must not block acct-b's merge");
+    assert_eq!(out2.account_id, acct_b);
+    assert_eq!(out2.pairs_merged, dec!(10));
+    assert_eq!(out2.unpaired_shares, Decimal::ZERO);
+    assert!(
+        pm.open_positions()
+            .iter()
+            .any(|p| p.account_id == acct_a && p.condition_id == "cond-2")
+    );
+}

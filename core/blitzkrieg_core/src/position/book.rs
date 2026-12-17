@@ -232,6 +232,46 @@ impl PositionManager {
             );
             return None;
         }
+        self.merge_pair(up, down, condition_id, now_ms)
+    }
+
+    /// Account-scoped complete-set merge: burns `min(up, down)` pairs held by
+    /// `account_id` on `condition_id` without touching or being blocked by
+    /// another account's positions on the same condition.
+    pub fn merge_condition_for_account(
+        &mut self,
+        account_id: &AccountId,
+        condition_id: &str,
+        now_ms: i64,
+    ) -> Option<MergeOutcome> {
+        let up = self
+            .open
+            .iter()
+            .find(|p| {
+                p.account_id == *account_id
+                    && p.condition_id == condition_id
+                    && p.direction == SignalDirection::Up
+            })
+            .cloned()?;
+        let down = self
+            .open
+            .iter()
+            .find(|p| {
+                p.account_id == *account_id
+                    && p.condition_id == condition_id
+                    && p.direction == SignalDirection::Down
+            })
+            .cloned()?;
+        self.merge_pair(up, down, condition_id, now_ms)
+    }
+
+    fn merge_pair(
+        &mut self,
+        up: OpenPosition,
+        down: OpenPosition,
+        condition_id: &str,
+        now_ms: i64,
+    ) -> Option<MergeOutcome> {
         let pairs = floor_to_grid(up.shares).min(floor_to_grid(down.shares));
         if pairs <= Decimal::ZERO {
             return None;
@@ -241,9 +281,9 @@ impl PositionManager {
         // bookkeeping: a merge is collateral collection, not a market exit).
         let merge_leg_price = Decimal::new(5, 1); // $0.50 per share
         let account_id = up.account_id.clone();
-        // #647: the legs' own venue stamp — both legs are one account's tokens
-        // on one condition, so one venue; empty when opened untagged. Read
-        // before the burn moves the legs.
+        // The legs' own venue stamp — both legs are one account's tokens on
+        // one condition, so one venue; empty when opened untagged. Read before
+        // the burn moves the legs.
         let venue = up.venue.clone();
         let mut closed = Vec::new();
         for leg in [up, down] {
@@ -290,7 +330,7 @@ impl PositionManager {
         let unpaired = {
             let mut unpaired = Decimal::ZERO;
             for leg in self.open.iter() {
-                if leg.condition_id == condition_id {
+                if leg.account_id == account_id && leg.condition_id == condition_id {
                     unpaired += leg.shares;
                 }
             }
