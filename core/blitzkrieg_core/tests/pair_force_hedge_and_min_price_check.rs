@@ -680,6 +680,11 @@ fn end_to_end_low_price_immediately_cancels_resting_maker_and_fills_taker() {
     let mut core = Core::new(cfg.clone());
     enable_hedge_cockpit(&mut core);
     core.set_balance(dec!(75));
+    core.set_risk_bulkhead(blitzkrieg_core::risk::bulkhead::BulkheadConfig {
+        enabled: false,
+        ..Default::default()
+    })
+    .expect("disable bulkhead for $75 ledger-reserve fixture");
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     core.set_event_sink(tx);
 

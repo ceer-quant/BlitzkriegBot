@@ -374,6 +374,7 @@ impl Core {
         // every undeclared batch) finds no governed scope and skips
         // untouched.
         self.arb_precheck_filter(&mut tokens);
+        self.filter_atomic_pair_bulkhead(&mut tokens);
         // ── RFC 568 阶段一（补钉 3 的落点）：声明受理在 arb_precheck 过闸
         // 之后 —— 预检拒整批 ⇒ 不入账（凭证维度由预检管，声明不重复校验）；
         // 过闸 ⇒ 逐腿 declare 进 PairBook。存活判定直接用 precheck 后的
@@ -1275,6 +1276,7 @@ impl Core {
         // kernel-side pipeline cycle for cycle). Ungoverned scopes
         // short-circuit before touching anything.
         self.arb_precheck_filter(&mut tokens);
+        self.filter_atomic_pair_bulkhead(&mut tokens);
         // The physics projection the base cycle judged (E25): refreshed for
         // THIS cycle's round clock by `replay_candidates`.
         let policy_time_left_sec = self
@@ -2480,10 +2482,116 @@ impl Core {
         Ok(())
     }
 
+    /// Atomic fresh-pair bulkhead pre-check: when a hedge/pair strategy emits
+    /// a 2-leg fresh opening batch for the same `(account_id, strategy, condition_id)`
+    /// (with no existing open leg on that condition), evaluate their COMBINED
+    /// notional against the category bulkhead cap BEFORE placing leg 1. If the
+    /// combined notional exceeds the bulkhead cap, reject ALL legs atomically
+    /// so the bulkhead can never admit leg 1 and strand it naked by rejecting leg 2.
+    fn filter_atomic_pair_bulkhead(
+        &mut self,
+        tokens: &mut Vec<(String, crate::model::OrderRequest)>,
+    ) {
+        if !self.risk.config().bulkhead.enabled || tokens.len() < 2 {
+            return;
+        }
+        let mut groups: HashMap<(crate::model::AccountId, String, String), Vec<usize>> =
+            HashMap::new();
+        for (idx, (_, req)) in tokens.iter().enumerate() {
+            if req.side == Side::Buy
+                && !crate::risk::is_close_intent(&req.internal_key)
+                && crate::position::is_hedge_strategy(&req.strategy)
+            {
+                groups
+                    .entry((
+                        req.account_id.clone(),
+                        req.strategy.clone(),
+                        req.condition_id.clone(),
+                    ))
+                    .or_default()
+                    .push(idx);
+            }
+        }
+        let mut drop_indices: HashSet<usize> = HashSet::new();
+        for ((account_id, strategy, condition_id), indices) in groups {
+            if indices.len() < 2 {
+                continue;
+            }
+            let has_open_leg = self.positions.open_positions().iter().any(|p| {
+                p.account_id == account_id
+                    && p.condition_id == condition_id
+                    && p.shares > Decimal::ZERO
+            });
+            if has_open_leg {
+                continue;
+            }
+            let batch_notional: Decimal = indices
+                .iter()
+                .map(|&i| tokens[i].1.price * tokens[i].1.size)
+                .sum();
+            let cat = crate::risk::bulkhead::StrategyCategory::classify(&strategy);
+            let (total_equity, cat_open_notional, cat_realized_pnl) =
+                self.bulkhead_category_metrics(&account_id, cat);
+            let cfg = &self.risk.config().bulkhead;
+            let effective_pct = self
+                .dynamic_bulkhead_weights_for_account(&account_id)
+                .into_iter()
+                .find(|w| w.category == cat)
+                .map_or_else(|| cfg.pct_for(cat), |w| w.effective_pct);
+            if let Err(e) = crate::risk::bulkhead::check_bulkhead_admission_with_pct(
+                cfg,
+                account_id.as_str(),
+                &strategy,
+                effective_pct,
+                batch_notional,
+                cat_open_notional,
+                cat_realized_pnl,
+                total_equity,
+            ) {
+                tracing::warn!(
+                    target: "strategy",
+                    strategy = %strategy,
+                    account = %account_id,
+                    condition_id = %condition_id,
+                    legs = indices.len(),
+                    batch_notional = %batch_notional,
+                    reason = %e.message,
+                    "atomic fresh-pair batch refused by risk bulkhead isolation (zero naked legs)"
+                );
+                for &idx in &indices {
+                    drop_indices.insert(idx);
+                    self.stats.note_place_rejected(account_id.as_str());
+                }
+            }
+        }
+        if !drop_indices.is_empty() {
+            let mut idx = 0usize;
+            tokens.retain(|_| {
+                let keep = !drop_indices.contains(&idx);
+                idx += 1;
+                keep
+            });
+        }
+    }
+
     /// Enforce category bulkhead capital & drawdown isolation for a candidate opening BUY.
     pub fn check_risk_bulkhead(&self, req: &OrderRequest) -> CoreResult<()> {
         let cfg = &self.risk.config().bulkhead;
         if !cfg.enabled || req.side != Side::Buy || crate::risk::is_close_intent(&req.internal_key)
+        {
+            return Ok(());
+        }
+        // Complementary hedge-leg exemption (draws on the dedicated 15% hedge_reserve_pct):
+        // if an opposite-side position is already open on the same `(account_id, condition_id)`,
+        // completing the pair reduces net directional risk and must never be blocked by the
+        // Arbitrage compartment cap into stranding a naked leg.
+        if crate::position::is_hedge_strategy(&req.strategy)
+            && self.positions.open_positions().iter().any(|p| {
+                p.account_id == req.account_id
+                    && p.condition_id == req.condition_id
+                    && p.token_id != req.token_id
+                    && p.shares > Decimal::ZERO
+            })
         {
             return Ok(());
         }
@@ -2538,10 +2646,14 @@ impl Core {
                 halted,
             });
         }
+        let hedge_reserve_pct = cfg.hedge_reserve_pct;
+        let hedge_reserve_usd = (total_equity * hedge_reserve_pct).max(Decimal::ZERO);
         crate::risk::bulkhead::BulkheadSummary {
             account_id: account_id.to_string(),
             enabled: cfg.enabled,
             total_equity_usd: total_equity,
+            hedge_reserve_pct,
+            hedge_reserve_usd,
             buckets,
         }
     }
@@ -3042,5 +3154,137 @@ mod startup_warmup_tests {
         req.size = dec!(100);
         core.clamp_hedge_pair_share_cap(&mut req, "reversion_fade_5m_maker");
         assert_eq!(req.size, dec!(100));
+    }
+
+    #[test]
+    fn atomic_pair_bulkhead_drops_both_legs_when_combined_notional_exceeds_arbitrage_cap() {
+        use crate::model::{FillPolicy, Mode, OrderRequest, Side, default_account_id};
+        use rust_decimal_macros::dec;
+
+        let mut core = Core::new(CoreConfig {
+            mode: Mode::Dry,
+            dry_seed_balance: dec!(100),
+            trade_log_path: None,
+            order_log_path: None,
+            position_log_path: None,
+            ..Default::default()
+        });
+        core.set_balance(dec!(100));
+        core.set_risk_bulkhead(crate::risk::bulkhead::BulkheadConfig {
+            enabled: true,
+            ..Default::default()
+        })
+        .expect("enable default 4-compartment bulkhead (35% arbitrage cap = $35)");
+
+        // Each leg is $23 ($23 <= $35), but combined pair is $46 (> $35).
+        // filter_atomic_pair_bulkhead must reject BOTH legs atomically.
+        let leg_up = OrderRequest {
+            strategy: "pair_passive_5m_maker".into(),
+            asset: "BTC".into(),
+            direction: "up".into(),
+            token_id: "tok-btc-up".into(),
+            condition_id: "cond-btc-atomic".into(),
+            side: Side::Buy,
+            price: dec!(0.46),
+            size: dec!(50),
+            mode: FillPolicy::Maker,
+            internal_key: "pair-up-atomic".into(),
+            round_slot: 100,
+            account_id: default_account_id(),
+        };
+        let leg_dn = OrderRequest {
+            strategy: "pair_passive_5m_maker".into(),
+            asset: "BTC".into(),
+            direction: "down".into(),
+            token_id: "tok-btc-dn".into(),
+            condition_id: "cond-btc-atomic".into(),
+            side: Side::Buy,
+            price: dec!(0.46),
+            size: dec!(50),
+            mode: FillPolicy::Maker,
+            internal_key: "pair-dn-atomic".into(),
+            round_slot: 100,
+            account_id: default_account_id(),
+        };
+        let mut tokens = vec![
+            ("tok-btc-up".to_string(), leg_up),
+            ("tok-btc-dn".to_string(), leg_dn),
+        ];
+        core.filter_atomic_pair_bulkhead(&mut tokens);
+        assert!(
+            tokens.is_empty(),
+            "combined pair notional ($46 > $35 cap) must drop both legs atomically, remaining: {tokens:?}"
+        );
+    }
+
+    #[test]
+    fn bulkhead_exempts_complementary_hedge_leg_from_arbitrage_cap() {
+        use crate::model::{FillPolicy, Mode, OrderRequest, Side, default_account_id};
+        use rust_decimal_macros::dec;
+
+        let mut core = Core::new(CoreConfig {
+            mode: Mode::Dry,
+            dry_seed_balance: dec!(100),
+            trade_log_path: None,
+            order_log_path: None,
+            position_log_path: None,
+            ..Default::default()
+        });
+        core.set_balance(dec!(100));
+        core.hedge_config.enabled = true;
+        core.set_risk_bulkhead(crate::risk::bulkhead::BulkheadConfig {
+            enabled: true,
+            ..Default::default()
+        })
+        .expect("enable default 4-compartment bulkhead (35% arbitrage cap = $35)");
+
+        let now_ms = 1_700_000_200_000_i64;
+        core.book_snapshot(
+            "tok-eth-up",
+            vec![(dec!(0.45), dec!(100))],
+            vec![(dec!(0.46), dec!(100))],
+            now_ms,
+        );
+        // Leg 1 already filled: 50 shares @ $0.46 = $23.00 open in Arbitrage.
+        core.place(
+            OrderRequest {
+                strategy: "pair_passive_5m_maker".into(),
+                asset: "ETH".into(),
+                direction: "up".into(),
+                token_id: "tok-eth-up".into(),
+                condition_id: "cond-eth-hedge".into(),
+                side: Side::Buy,
+                price: dec!(0.46),
+                size: dec!(50),
+                mode: FillPolicy::Taker,
+                internal_key: "pair-eth-up-open".into(),
+                round_slot: 100,
+                account_id: default_account_id(),
+            },
+            0,
+            now_ms,
+        )
+        .expect("fill leg 1");
+
+        // Complementary DOWN leg ($23.00 -> total $46.00 > $35 cap) must be ADMITTED
+        // via the 15% hedge-reserve exemption so leg 1 is never stranded naked.
+        let comp_leg = OrderRequest {
+            strategy: "pair_passive_5m_maker".into(),
+            asset: "ETH".into(),
+            direction: "down".into(),
+            token_id: "tok-eth-dn".into(),
+            condition_id: "cond-eth-hedge".into(),
+            side: Side::Buy,
+            price: dec!(0.46),
+            size: dec!(50),
+            mode: FillPolicy::Maker,
+            internal_key: "pair-eth-dn-comp".into(),
+            round_slot: 100,
+            account_id: default_account_id(),
+        };
+        assert!(
+            core.check_risk_bulkhead(&comp_leg).is_ok(),
+            "complementary hedge leg must draw on hedge reserve instead of stranding naked leg"
+        );
     }
 }
