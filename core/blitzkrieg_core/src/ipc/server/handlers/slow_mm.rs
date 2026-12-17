@@ -30,7 +30,10 @@ pub(crate) async fn handle_slow_mm(
                 }
             };
             let mut c = core.lock().await;
-            serde_json::to_value(c.slow_mm_set_config(patch)).map_err(|e| {
+            let status = c
+                .slow_mm_set_config_persisting(patch)
+                .map_err(|e| (Failure::APPLICATION, e.to_string(), None))?;
+            serde_json::to_value(status).map_err(|e| {
                 (
                     Failure::APPLICATION,
                     format!("serialize slow_mm status: {e}"),
@@ -40,7 +43,10 @@ pub(crate) async fn handle_slow_mm(
         }
         method::SLOW_MM_RESET => {
             let mut c = core.lock().await;
-            serde_json::to_value(c.slow_mm_reset()).map_err(|e| {
+            let status = c
+                .slow_mm_reset_persisting()
+                .map_err(|e| (Failure::APPLICATION, e.to_string(), None))?;
+            serde_json::to_value(status).map_err(|e| {
                 (
                     Failure::APPLICATION,
                     format!("serialize slow_mm status: {e}"),

@@ -107,25 +107,29 @@ impl Core {
                 ));
             }
         }
-        let persisted = self.account_risk_db.is_some();
-        // 操作者裁决 2026-11-14：轮次落 SQLite `account_settings`（key=round.duration_sec），不再写 `.env`；持久优先失败即拒绝，无库仅内存生效。
-        if let Some(db) = self.account_risk_db.clone() {
-            let value = sec.map(|s| s.to_string());
-            db.save_setting(
-                account_id,
-                crate::risk::account_store::ROUND_DURATION_SETTING,
-                value.as_deref(),
-            )
-            .map_err(|e| {
-                CoreError::new(
-                    CoreErrorCode::InvalidParams,
-                    format!("round_duration.set: SQLite 落盘失败，未做任何变更（{e}）"),
-                )
-            })?;
+        let persisted = if let Some(store) = self.store.as_deref() {
+            store
+                .save_account_round_duration(account_id, sec)
+                .map_err(|e| {
+                    CoreError::new(
+                        CoreErrorCode::InvalidParams,
+                        format!(
+                            "round_duration.set: SQLite 落盘失败，未做任何变更（{}）",
+                            e.message
+                        ),
+                    )
+                })?;
+            true
+        } else if self.account_risk_db.is_some() {
+            return Err(CoreError::new(
+                CoreErrorCode::Internal,
+                "round_duration.set: StoreApi 未挂载，未做任何变更".to_string(),
+            ));
         } else {
             tracing::warn!(target: "risk", account = %account_id,
                 "round_duration.set: no SQLite store — grid moves for this session only, nothing persisted");
-        }
+            false
+        };
 
         // 撤单 → 市价强平 → 切网格的前两步，fail-closed（一律执行，秒切秒换）。
         // reset 与写入同样先强平：真实被平仓位数带回执（flattened_positions）。

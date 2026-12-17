@@ -612,14 +612,13 @@ impl ShadowEvolution {
         self.units.iter().map(|u| u.strategy.clone()).collect()
     }
 
-    /// Enable evolution: scaffold every unit around the parameters in force.
-    /// The flip is persisted into the SQLite `kernel_meta` `shadow_enabled`
-    /// cell through [`Self::persist_switch`] (issue 751's store seam; the
-    /// legacy `shadow_evolution.toml` write-back is retired, and since
-    /// 操作者裁决 2026-11-14 the `.env` is read-only for the kernel), so a
-    /// deploy that edits the env spelling and an operator's flip can no longer
-    /// disagree once the cell exists. `state.json` keeps only the bookkeeping.
-    pub fn enable(&mut self, now_ms: i64) {
+    /// Enable evolution with store-first persistence: persist the switch flip
+    /// into SQLite `kernel_meta` BEFORE mutating in-memory state or scaffolding
+    /// twins. Returns `Ok(true)` when durably persisted, `Ok(false)` when no
+    /// SQLite store is attached, and `Err` on write failure.
+    pub fn enable_persisting(&mut self, now_ms: i64) -> Result<bool, String> {
+        let persisted =
+            self.persist_switch(crate::risk::account_store::SHADOW_ENABLED_META, true)?;
         self.enabled = true;
         self.cfg.enabled = true;
         self.audit.set_enabled(true);
@@ -628,11 +627,14 @@ impl ShadowEvolution {
         for i in 0..self.units.len() {
             self.units[i].scaffold(&self.cfg, delay_ms, now_ms);
         }
-        self.persist_switch(crate::risk::account_store::SHADOW_ENABLED_META, true);
         self.persist_state();
+        Ok(persisted)
     }
 
-    pub fn disable(&mut self) {
+    /// Disable evolution with store-first persistence.
+    pub fn disable_persisting(&mut self) -> Result<bool, String> {
+        let persisted =
+            self.persist_switch(crate::risk::account_store::SHADOW_ENABLED_META, false)?;
         self.enabled = false;
         self.cfg.enabled = false;
         self.audit.set_enabled(false);
@@ -640,8 +642,21 @@ impl ShadowEvolution {
         for u in self.units.iter_mut() {
             u.set = VariantSet::empty(&u.strategy);
         }
-        self.persist_switch(crate::risk::account_store::SHADOW_ENABLED_META, false);
         self.persist_state();
+        Ok(persisted)
+    }
+
+    /// Runtime convenience wrapper for in-process callers/tests.
+    pub fn enable(&mut self, now_ms: i64) {
+        if let Err(e) = self.enable_persisting(now_ms) {
+            tracing::error!(error = %e, "shadow evolution enable persistence failed");
+        }
+    }
+
+    pub fn disable(&mut self) {
+        if let Err(e) = self.disable_persisting() {
+            tracing::error!(error = %e, "shadow evolution disable persistence failed");
+        }
     }
 
     /// Record host WS feed lag (ms) and update twin execution delay.

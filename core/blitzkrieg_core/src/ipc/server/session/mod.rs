@@ -110,14 +110,26 @@ pub async fn run(
             ),
         }
     }
-    if let Ok(Some(raw)) =
-        meta_db.load_kernel_meta(crate::risk::account_store::POLYMARKET_HEARTBEAT_META)
-    {
+    let stored_heartbeat = meta_db
+        .load_settings()
+        .ok()
+        .and_then(|all| {
+            all.get(crate::store::DEFAULTS_ACCOUNT_ID)
+                .and_then(|m| m.get(crate::risk::account_store::POLYMARKET_HEARTBEAT_META))
+                .cloned()
+        })
+        .or_else(|| {
+            meta_db
+                .load_kernel_meta(crate::risk::account_store::POLYMARKET_HEARTBEAT_META)
+                .ok()
+                .flatten()
+        });
+    if let Some(raw) = stored_heartbeat {
         match raw.trim() {
             "true" => crate::db::credentials::sync_heartbeat_env(true),
             "false" => crate::db::credentials::sync_heartbeat_env(false),
             other => eprintln!(
-                "blitzkrieg-core: WARNING: kernel_meta polymarket_heartbeat_enabled=`{other}` is not \
+                "blitzkrieg-core: WARNING: stored polymarket_heartbeat_enabled=`{other}` is not \
                  true/false — the env spelling stands"
             ),
         }
@@ -297,6 +309,7 @@ pub async fn run(
         now_ms().saturating_sub(boot_start)
     );
     core.set_event_sink(evt_tx);
+    core.restore_persisted_extensions().await;
     // Crash recovery FIRST: rebuild tracked orders from the durable log so any
     // order still resting at the venue is known (and thus cancellable) rather
     // than becoming an orphan. Done before the engine/feeds start.

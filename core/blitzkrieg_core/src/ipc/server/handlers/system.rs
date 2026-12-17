@@ -48,9 +48,22 @@ pub(crate) async fn handle_system(
             let stored = db
                 .as_ref()
                 .and_then(|d| {
-                    d.load_kernel_meta(crate::risk::account_store::POLYMARKET_HEARTBEAT_META)
+                    d.load_settings()
                         .ok()
-                        .flatten()
+                        .and_then(|all| {
+                            all.get(crate::store::DEFAULTS_ACCOUNT_ID)
+                                .and_then(|m| {
+                                    m.get(crate::risk::account_store::POLYMARKET_HEARTBEAT_META)
+                                })
+                                .cloned()
+                        })
+                        .or_else(|| {
+                            d.load_kernel_meta(
+                                crate::risk::account_store::POLYMARKET_HEARTBEAT_META,
+                            )
+                            .ok()
+                            .flatten()
+                        })
                 })
                 .and_then(|raw| match raw.trim() {
                     "true" => Some(true),
@@ -82,21 +95,44 @@ pub(crate) async fn handle_system(
             }
             let req: HeartbeatSetParams = serde_json::from_value(params)
                 .map_err(|e| (Failure::INVALID_PARAMS, format!("{e}"), None))?;
-            let db = {
-                let c = core.lock().await;
-                c.account_risk_db_handle()
-            };
             let val = if req.enabled { "true" } else { "false" };
-            if let Some(d) = db.as_ref() {
-                d.save_kernel_meta(crate::risk::account_store::POLYMARKET_HEARTBEAT_META, val)
-                    .map_err(|e| {
-                        (
-                            Failure::APPLICATION,
-                            format!("heartbeat setting not persisted: {e}"),
-                            None,
-                        )
-                    })?;
-            }
+            let persisted = {
+                let c = core.lock().await;
+                if let Some(store) = c.store.as_deref() {
+                    let defaults_id =
+                        blitzkrieg_market_api::AccountId::from(crate::store::DEFAULTS_ACCOUNT_ID);
+                    let scope = crate::store::AccountScope::new(&defaults_id);
+                    match store.put_setting(
+                        scope,
+                        crate::risk::account_store::POLYMARKET_HEARTBEAT_META,
+                        Some(val),
+                    ) {
+                        Ok(crate::store::WriteOutcome::Persisted) => true,
+                        Ok(crate::store::WriteOutcome::MemoryOnly { reason }) => {
+                            return Err((
+                                Failure::APPLICATION,
+                                format!("heartbeat setting not persisted ({reason:?})"),
+                                None,
+                            ));
+                        }
+                        Err(e) => {
+                            return Err((
+                                Failure::APPLICATION,
+                                format!("heartbeat setting not persisted: {}", e.message),
+                                None,
+                            ));
+                        }
+                    }
+                } else if c.account_risk_db_open() {
+                    return Err((
+                        Failure::APPLICATION,
+                        "heartbeat setting not persisted: StoreApi is not attached".to_string(),
+                        None,
+                    ));
+                } else {
+                    false
+                }
+            };
             crate::db::credentials::sync_heartbeat_env(req.enabled);
             let actor = match peer {
                 PeerAuth::SameUid { uid } => format!("uid:{uid}"),
@@ -106,12 +142,14 @@ pub(crate) async fn handle_system(
                 target: "risk",
                 actor = %actor,
                 enabled = req.enabled,
+                persisted,
                 "polymarket CLOB heartbeat toggled"
             );
             Ok(serde_json::json!({
                 "ok": true,
                 "enabled": req.enabled,
-                "source": "store",
+                "persisted": persisted,
+                "source": if persisted { "store" } else { "memory" },
                 "intervalSec": 5,
                 "cancelAfterSec": 10,
             }))
