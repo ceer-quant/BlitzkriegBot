@@ -313,11 +313,12 @@ impl Core {
         self.strategy_corr_pairs = crate::attribution::compute_strategy_live_correlation_pairs(
             &self.recent_verified_trades,
         );
+        // Lifecycle/graveyard blacklists and toxicity pauses are core-wide shared
+        // gates across all accounts. Only clear them when resetting a sole account;
+        // in multi-account cores, resetting one account must preserve global
+        // operator blacklists and strategy gates for sibling accounts.
         let single_account = self.accounts.account_list().len() <= 1;
-        let wipe_global_strategy_gates = single_account
-            || account_id == crate::account::default_account_id()
-            || self.recent_verified_trades.is_empty();
-        if wipe_global_strategy_gates {
+        if single_account {
             self.lifecycle_registry.reset_all_at(now_ms);
             self.persist_lifecycle_state();
             self.toxic_paused_until_ms.clear();

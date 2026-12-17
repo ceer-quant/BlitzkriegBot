@@ -1221,7 +1221,7 @@ impl Core {
             return;
         }
         let mut seen: HashSet<(AccountId, String)> = HashSet::new();
-        let mut candidates: Vec<(String, String)> = Vec::new();
+        let mut candidates: Vec<(AccountId, String, String)> = Vec::new();
         for pos in open_snapshot {
             if pos.shares <= Decimal::ZERO
                 || pos.condition_id.is_empty()
@@ -1246,12 +1246,19 @@ impl Core {
             });
             if has_opposite {
                 seen.insert(key);
-                candidates.push((pos.condition_id.clone(), pos.token_id.clone()));
+                candidates.push((
+                    pos.account_id.clone(),
+                    pos.condition_id.clone(),
+                    pos.token_id.clone(),
+                ));
             }
         }
 
-        for (condition_id, sample_token_id) in candidates {
-            let Some(outcome) = self.positions.merge_condition(&condition_id, now_ms) else {
+        for (account_id, condition_id, sample_token_id) in candidates {
+            let Some(outcome) =
+                self.positions
+                    .merge_condition_for_account(&account_id, &condition_id, now_ms)
+            else {
                 continue;
             };
             if outcome.pairs_merged > Decimal::ZERO {
@@ -1303,6 +1310,9 @@ mod hedge_exit_tests {
     fn make_dry_core_with_balance(balance: Decimal, hedge_exit_enabled: bool) -> Core {
         let mut cfg = CoreConfig {
             dry_seed_balance: balance,
+            trade_log_path: None,
+            order_log_path: None,
+            position_log_path: None,
             ..Default::default()
         };
         cfg.positions.exit.hedge_exit_enabled = hedge_exit_enabled;
@@ -1707,6 +1717,9 @@ mod hedge_exit_tests {
     fn locked_hedge_exit_pair_does_not_block_same_asset_entry_cap() {
         let mut cfg = CoreConfig {
             dry_seed_balance: dec!(100),
+            trade_log_path: None,
+            order_log_path: None,
+            position_log_path: None,
             ..Default::default()
         };
         cfg.positions.exit.hedge_exit_enabled = true;
@@ -2261,5 +2274,250 @@ mod hedge_exit_tests {
         let m_pb = core.ome.live_for("tok_dn", Side::Buy);
         assert_eq!(m_pb.len(), 1);
         assert_eq!(m_pb[0].price, dec!(0.48));
+    }
+
+    #[test]
+    fn auto_merge_hedge_exit_pairs_scopes_merge_by_account_and_ignores_disabled_or_partial_siblings()
+     {
+        let acct_a = AccountId::from("default");
+        let acct_b = AccountId::from("acct_b");
+        let make_account = |id: &str| crate::account::Account {
+            id: AccountId::from(id),
+            name: id.into(),
+            market_type: blitzkrieg_market_api::MarketType::Prediction,
+            status: crate::account::AccountStatus::Active,
+            credential_keys: crate::account::CredentialKeys::default(),
+            venue: "polymarket".into(),
+            trading_enabled: true,
+            strategies: Vec::new(),
+            rounds: Vec::new(),
+            opening_equity: None,
+            updated_at_ms: 0,
+        };
+        let book = crate::account::AccountLedgers::new(
+            vec![make_account("default"), make_account("acct_b")],
+            acct_a.clone(),
+        );
+        let mut cfg = CoreConfig {
+            dry_seed_balance: dec!(500),
+            trade_log_path: None,
+            order_log_path: None,
+            position_log_path: None,
+            ..Default::default()
+        };
+        // Account A ("default") disables hedge-exit auto-merge; Account B enables it.
+        cfg.positions.exit.hedge_exit_enabled = false;
+        let mut cfg_b = cfg.positions.exit.clone();
+        cfg_b.hedge_exit_enabled = true;
+        let mut core = Core::with_account_book(cfg, book);
+        core.config
+            .positions
+            .account_exit
+            .insert(acct_b.as_str().to_string(), cfg_b);
+
+        let open_leg = |core: &mut Core,
+                        account_id: &AccountId,
+                        condition_id: &str,
+                        token_id: &str,
+                        partner_id: &str,
+                        direction: SignalDirection,
+                        price: Decimal,
+                        ts: i64| {
+            let pos = core.positions.open(
+                OpenParams {
+                    strategy: "trend_follow".into(),
+                    asset: "BTC".into(),
+                    direction,
+                    token_id: token_id.into(),
+                    condition_id: condition_id.into(),
+                    entry_price: price,
+                    was_maker: true,
+                    target_exit_price: None,
+                    expires_at_ms: 300_000,
+                    account_id: account_id.clone(),
+                    venue: "polymarket".into(),
+                    partner_token_id: partner_id.into(),
+                    round_duration_sec: 300,
+                    round_slot: 100,
+                },
+                ts,
+            );
+            core.positions.apply_entry_fill(
+                &pos.id,
+                dec!(10),
+                price,
+                Decimal::ZERO,
+                OrderRole::Maker,
+            );
+        };
+
+        // Case 1: Account A (disabled) inserts UP+DOWN on cond_shared first,
+        // then Account B (enabled) inserts UP+DOWN on cond_shared.
+        open_leg(
+            &mut core,
+            &acct_a,
+            "cond_shared",
+            "tok_up_1",
+            "tok_dn_1",
+            SignalDirection::Up,
+            dec!(0.48),
+            1_000,
+        );
+        open_leg(
+            &mut core,
+            &acct_a,
+            "cond_shared",
+            "tok_dn_1",
+            "tok_up_1",
+            SignalDirection::Down,
+            dec!(0.48),
+            1_001,
+        );
+        open_leg(
+            &mut core,
+            &acct_b,
+            "cond_shared",
+            "tok_up_1",
+            "tok_dn_1",
+            SignalDirection::Up,
+            dec!(0.47),
+            1_002,
+        );
+        open_leg(
+            &mut core,
+            &acct_b,
+            "cond_shared",
+            "tok_dn_1",
+            "tok_up_1",
+            SignalDirection::Down,
+            dec!(0.47),
+            1_003,
+        );
+
+        // Case 2: Account A inserts ONLY UP on cond_partial first,
+        // then Account B inserts UP+DOWN on cond_partial.
+        open_leg(
+            &mut core,
+            &acct_a,
+            "cond_partial",
+            "tok_up_2",
+            "tok_dn_2",
+            SignalDirection::Up,
+            dec!(0.50),
+            1_004,
+        );
+        open_leg(
+            &mut core,
+            &acct_b,
+            "cond_partial",
+            "tok_up_2",
+            "tok_dn_2",
+            SignalDirection::Up,
+            dec!(0.45),
+            1_005,
+        );
+        open_leg(
+            &mut core,
+            &acct_b,
+            "cond_partial",
+            "tok_dn_2",
+            "tok_up_2",
+            SignalDirection::Down,
+            dec!(0.45),
+            1_006,
+        );
+
+        core.auto_merge_hedge_exit_pairs(10_000);
+
+        // Account B merged all 4 of its legs across both conditions; Account A's 3 legs stay open.
+        assert_eq!(core.positions.open_positions().len(), 3);
+        assert!(
+            core.positions
+                .open_positions()
+                .iter()
+                .all(|p| p.account_id == acct_a),
+            "only disabled account A's legs should remain open"
+        );
+        assert_eq!(core.positions.closed_positions().len(), 4);
+        assert!(
+            core.positions
+                .closed_positions()
+                .iter()
+                .all(|c| c.account_id == acct_b && c.exit_reason == ExitReason::Merge),
+            "only enabled account B's pairs should close via Merge"
+        );
+    }
+
+    #[test]
+    fn auto_exits_disabled_skips_hedge_exit_makers_and_auto_merge_on_tick() {
+        let mut cfg = CoreConfig {
+            dry_seed_balance: dec!(200),
+            auto_exits_enabled: false,
+            trade_log_path: None,
+            order_log_path: None,
+            position_log_path: None,
+            ..Default::default()
+        };
+        cfg.positions.exit.hedge_exit_enabled = true;
+        cfg.positions.exit.take_profit_pct = dec!(50);
+        let mut core = Core::new(cfg);
+
+        // Seed a profitable single UP position that would trigger sync_hedge_exit_makers when auto_exits_enabled=true.
+        let _up_id = seed_open_up_position(&mut core, dec!(20));
+        core.book_snapshot(
+            "tok_up",
+            vec![(dec!(0.65), dec!(50))],
+            vec![(dec!(0.66), dec!(50))],
+            10_000,
+        );
+        core.book_snapshot(
+            "tok_dn",
+            vec![(dec!(0.34), dec!(50))],
+            vec![(dec!(0.36), dec!(50))],
+            10_000,
+        );
+
+        core.tick(10_000).expect("tick succeeds");
+        assert!(
+            core.ome.all().is_empty(),
+            "auto_exits_enabled=false must not place automatic exit-hedge-maker orders on tick"
+        );
+
+        // Now add the paired DOWN leg on the same condition; tick must NOT auto-merge while auto_exits_enabled=false.
+        let dn = core.positions.open(
+            OpenParams {
+                strategy: "trend_follow".into(),
+                asset: "BTC".into(),
+                direction: SignalDirection::Down,
+                token_id: "tok_dn".into(),
+                condition_id: "cond_btc_5m".into(),
+                entry_price: dec!(0.36),
+                was_maker: true,
+                target_exit_price: None,
+                expires_at_ms: 300_000,
+                account_id: crate::model::default_account_id(),
+                venue: String::new(),
+                partner_token_id: "tok_up".into(),
+                round_duration_sec: 300,
+                round_slot: 100,
+            },
+            10_500,
+        );
+        core.positions.apply_entry_fill(
+            &dn.id,
+            dec!(20),
+            dec!(0.36),
+            Decimal::ZERO,
+            OrderRole::Maker,
+        );
+
+        core.tick(11_000).expect("tick succeeds");
+        assert_eq!(
+            core.positions.open_positions().len(),
+            2,
+            "auto_exits_enabled=false must not auto-merge hedge-exit pairs on tick"
+        );
+        assert!(core.positions.closed_positions().is_empty());
+        assert!(core.ome.all().is_empty());
     }
 }

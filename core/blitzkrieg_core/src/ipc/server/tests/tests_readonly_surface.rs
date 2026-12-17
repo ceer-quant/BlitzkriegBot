@@ -1061,3 +1061,87 @@ async fn strategy_graveyard_set_fails_loudly_without_mutating_memory_when_store_
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn strategy_graveyard_set_invalid_params_preserves_memory_and_disk_state() {
+    let dir = std::env::temp_dir().join(format!(
+        "bk-graveyard-invalid-params-{}-{}",
+        std::process::id(),
+        now_ms()
+    ));
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+    let db_path = dir.join("store.sqlite");
+
+    let boot_core = || {
+        let mut c = Core::new(CoreConfig {
+            mode: Mode::Dry,
+            db_path: Some(db_path.clone()),
+            ..CoreConfig::default()
+        });
+        c.open_account_risk_db(&db_path).expect("open risk db");
+        Arc::new(AsyncMutex::new(c))
+    };
+    let registry = crate::market::registry::MarketPluginRegistry::new();
+    let peer = PeerAuth::SameUid { uid: own_uid() };
+
+    let core = boot_core();
+    // Seed a valid blacklisted strategy while graveyard is enabled.
+    let seed = rpc(
+        &core,
+        &registry,
+        &peer,
+        r#"{"jsonrpc":"2.0","id":1,"method":"strategy.graveyard.set","params":{"enabled":true,"action":"add","strategy":"reversion_fade_5m_maker","reason":"operator_hold"}}"#
+            .to_string(),
+    )
+    .await;
+    assert!(seed.get("error").is_none(), "seed failed: {seed}");
+
+    // Mixed payloads that attempt to flip `enabled: false` alongside an invalid action
+    // must fail atomically with INVALID_PARAMS and leave memory & disk unchanged.
+    for (id, payload) in [
+        (
+            2,
+            r#"{"jsonrpc":"2.0","id":2,"method":"strategy.graveyard.set","params":{"enabled":false,"action":"add"}}"#,
+        ),
+        (
+            3,
+            r#"{"jsonrpc":"2.0","id":3,"method":"strategy.graveyard.set","params":{"enabled":false,"action":"bogus"}}"#,
+        ),
+        (
+            4,
+            r#"{"jsonrpc":"2.0","id":4,"method":"strategy.graveyard.set","params":{"enabled":false,"action":"remove","strategy":"   "}}"#,
+        ),
+    ] {
+        let reply = rpc(&core, &registry, &peer, payload.to_string()).await;
+        assert_eq!(
+            reply["error"]["code"],
+            serde_json::json!(Failure::INVALID_PARAMS),
+            "request {id} must fail with INVALID_PARAMS: {reply}"
+        );
+        let locked = core.lock().await;
+        assert!(
+            locked.lifecycle_registry.is_graveyard_enabled(),
+            "request {id} must not mutate enabled flag before parameter validation fails"
+        );
+        assert!(
+            locked
+                .lifecycle_registry
+                .is_blocked_by_graveyard("reversion_fade_5m_maker"),
+            "request {id} must preserve existing graveyard blacklist"
+        );
+        assert_eq!(locked.lifecycle_registry.archived_records().len(), 1);
+    }
+
+    // Reboot from SQLite and verify the persisted state remained untouched as well.
+    let core2 = boot_core();
+    let locked2 = core2.lock().await;
+    assert!(locked2.lifecycle_registry.is_graveyard_enabled());
+    assert!(
+        locked2
+            .lifecycle_registry
+            .is_blocked_by_graveyard("reversion_fade_5m_maker")
+    );
+    assert_eq!(locked2.lifecycle_registry.archived_records().len(), 1);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

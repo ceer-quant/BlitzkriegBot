@@ -1123,10 +1123,14 @@ impl Core {
             else {
                 continue;
             };
-            let Some(outcome) = self.positions.merge_condition(&condition_id, now_ms) else {
+            let Some(outcome) =
+                self.positions
+                    .merge_condition_for_account(&intent_account, &condition_id, now_ms)
+            else {
                 tracing::info!(
+                    account = %intent_account,
                     condition = %condition_id,
-                    "merge intent: no complete pair to burn (one-sided or cross-account) — legs stay open"
+                    "merge intent: no complete pair to burn for account — legs stay open"
                 );
                 continue;
             };
@@ -1672,8 +1676,10 @@ impl Core {
         }
 
         self.submit_exit_jobs(jobs, now_ms);
-        self.auto_merge_hedge_exit_pairs(now_ms);
-        self.sync_hedge_exit_makers(now_ms);
+        if self.config.auto_exits_enabled {
+            self.auto_merge_hedge_exit_pairs(now_ms);
+            self.sync_hedge_exit_makers(now_ms);
+        }
         Ok(())
     }
 

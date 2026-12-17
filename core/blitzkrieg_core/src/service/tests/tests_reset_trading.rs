@@ -606,6 +606,120 @@ fn reset_trading_clears_lifecycle_graveyard_toxic_pauses_and_peak_equity() {
 }
 
 #[test]
+fn multi_account_reset_trading_preserves_global_manual_blacklist_and_toxic_gates() {
+    let dir = reset_audit_dir("multi-acct-reset-preserves-blacklist");
+    let db_path = dir.join("store.sqlite");
+    let audit_path = dir.join("manual-ops.jsonl");
+    let log = |name: &str| Some(dir.join(name).to_string_lossy().into_owned());
+
+    let make_account = |id: &str| crate::account::Account {
+        id: crate::account::AccountId::from(id),
+        name: id.into(),
+        market_type: blitzkrieg_market_api::MarketType::Prediction,
+        status: crate::account::AccountStatus::Active,
+        credential_keys: crate::account::CredentialKeys::default(),
+        venue: "polymarket".into(),
+        trading_enabled: true,
+        strategies: Vec::new(),
+        rounds: Vec::new(),
+        opening_equity: None,
+        updated_at_ms: 0,
+    };
+    let make_core = || {
+        let book = crate::account::AccountLedgers::new(
+            vec![make_account("default"), make_account("paper")],
+            crate::account::AccountId::from("default"),
+        );
+        let mut c = Core::with_account_book(
+            CoreConfig {
+                manual_ops_audit_path: Some(audit_path.to_string_lossy().into_owned()),
+                db_path: Some(db_path.clone()),
+                trade_log_path: log("trades.jsonl"),
+                order_log_path: log("orders.jsonl"),
+                position_log_path: log("positions.jsonl"),
+                dry_seed_balance: dec!(1000),
+                ..CoreConfig::default()
+            },
+            book,
+        );
+        c.open_account_risk_db(&db_path).expect("open risk db");
+        c
+    };
+
+    let mut c = make_core();
+    // Seed a global manual graveyard blacklist entry and a toxicity pause.
+    c.lifecycle_registry.blacklist_strategy(
+        "reversion_fade_5m_maker",
+        Some("operator_manual_block"),
+        1_700_000_000_000,
+    );
+    c.persist_lifecycle_state();
+    c.toxic_paused_until_ms
+        .insert("obi_pressure_5m_maker".to_string(), 1_700_999_000_000);
+    assert!(
+        c.lifecycle_registry
+            .is_blocked_by_graveyard("reversion_fade_5m_maker")
+    );
+
+    // 1. Reset secondary account "paper" while recent_verified_trades is empty.
+    c.reset_trading(
+        &crate::schema::ResetTradingParams {
+            confirm: "RESET".into(),
+            reason: Some("paper reset".into()),
+            account_id: Some("paper".into()),
+        },
+        "uid:t",
+        1_700_000_010_000,
+    )
+    .expect("paper reset succeeds");
+    assert!(
+        c.lifecycle_registry
+            .is_blocked_by_graveyard("reversion_fade_5m_maker"),
+        "resetting paper must not clear global manual blacklist"
+    );
+    assert_eq!(c.lifecycle_registry.archived_records().len(), 1);
+    assert!(
+        c.toxic_paused_until_ms
+            .contains_key("obi_pressure_5m_maker"),
+        "resetting paper must not clear global toxicity pause"
+    );
+
+    // 2. Reset "default" in a multi-account core: sibling account "paper" still
+    // shares the global lifecycle registry, so global manual blacklists stay intact.
+    c.reset_trading(
+        &crate::schema::ResetTradingParams {
+            confirm: "RESET".into(),
+            reason: Some("default reset".into()),
+            account_id: Some("default".into()),
+        },
+        "uid:t",
+        1_700_000_020_000,
+    )
+    .expect("default reset succeeds");
+    assert!(
+        c.lifecycle_registry
+            .is_blocked_by_graveyard("reversion_fade_5m_maker"),
+        "resetting default in a multi-account core must preserve global manual blacklist"
+    );
+    assert_eq!(c.lifecycle_registry.archived_records().len(), 1);
+    assert!(
+        c.toxic_paused_until_ms
+            .contains_key("obi_pressure_5m_maker")
+    );
+
+    // 3. Reopen from SQLite to verify the persisted global blacklist survived both resets.
+    let c2 = make_core();
+    assert!(
+        c2.lifecycle_registry
+            .is_blocked_by_graveyard("reversion_fade_5m_maker")
+    );
+    assert_eq!(c2.lifecycle_registry.archived_records().len(), 1);
+    drop(c);
+    drop(c2);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn boot_db_overlay_heals_legacy_builtin_graveyard_retirements() {
     let dir = reset_audit_dir("boot-heal-graveyard");
     let db_path = dir.join("store.sqlite");
