@@ -36,6 +36,8 @@ const manualReason = shallowRef('')
 const loadError = shallowRef<string | null>(null)
 const actionError = shallowRef<string | null>(null)
 let lastFetchMs = 0
+let requestSeq = 0
+let activeRefreshSeq = 0
 
 function formatTimestamp(ms: number): string {
   if (!Number.isFinite(ms) || ms <= 0) return '—'
@@ -46,11 +48,14 @@ function formatTimestamp(ms: number): string {
 
 async function refresh(force = false): Promise<void> {
   const now = Date.now()
-  if (loading.value || (!force && now - lastFetchMs < 5000)) return
+  if (loading.value || saving.value || (!force && now - lastFetchMs < 5000)) return
+  const seq = ++requestSeq
+  activeRefreshSeq = seq
   loading.value = true
   lastFetchMs = now
   try {
     const res = await api.strategyGraveyard()
+    if (seq !== requestSeq) return
     if (res.error) {
       loadError.value = String(res.error)
       return
@@ -62,15 +67,19 @@ async function refresh(force = false): Promise<void> {
       autoExpandedOnce.value = true
     }
   } catch (e) {
+    if (seq !== requestSeq) return
     loadError.value = e instanceof Error ? e.message : String(e)
   } finally {
-    loading.value = false
+    if (seq === activeRefreshSeq) {
+      loading.value = false
+    }
   }
 }
 
 async function applyMutation(
   params: Parameters<typeof api.setStrategyGraveyard>[0],
 ): Promise<boolean> {
+  const seq = ++requestSeq
   saving.value = true
   actionError.value = null
   try {
@@ -78,8 +87,11 @@ async function applyMutation(
     if (res.error) {
       throw new Error(String(res.error))
     }
-    status.value = res
-    loadError.value = null
+    if (seq === requestSeq) {
+      status.value = res
+      loadError.value = null
+      lastFetchMs = Date.now()
+    }
     await store.refresh()
     emit('updated')
     return true
@@ -135,6 +147,11 @@ const versionMismatchHint = computed(() => {
 const entries = computed(() => status.value?.entries ?? [])
 const degraded = computed(() => status.value?.degraded ?? [])
 const isEnabled = computed(() => status.value?.enabled ?? true)
+const persistenceNotice = computed(() =>
+  status.value && status.value.persisted === false
+    ? '当前内核未挂载 SQLite Store，墓地黑名单变更仅保存在内存，重启后会丢失。'
+    : null,
+)
 
 const entryRows = computed(() =>
   entries.value.map((item) => ({
@@ -260,6 +277,9 @@ watch(
     </div>
     <div v-if="actionError" class="mt-2 text-[11px] text-down">
       操作失败：{{ actionError }}
+    </div>
+    <div v-if="persistenceNotice" class="mt-2 text-[11px] text-gold">
+      {{ persistenceNotice }}
     </div>
 
     <div v-if="expanded && status" class="mt-3 space-y-3 border-t border-line pt-3">

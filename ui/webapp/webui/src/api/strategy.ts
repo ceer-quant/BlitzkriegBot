@@ -292,6 +292,7 @@ export interface StrategyGraveyardDegradedDoc {
 
 export interface StrategyGraveyardStatusDoc {
   enabled: boolean
+  persisted?: boolean
   entries: StrategyGraveyardEntryDoc[]
   degraded: StrategyGraveyardDegradedDoc[]
   installedStrategies: string[]
