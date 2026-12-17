@@ -318,7 +318,7 @@ impl Core {
             || account_id == crate::account::default_account_id()
             || self.recent_verified_trades.is_empty();
         if wipe_global_strategy_gates {
-            self.lifecycle_registry.reset_all();
+            self.lifecycle_registry.reset_all_at(now_ms);
             self.persist_lifecycle_state();
             self.toxic_paused_until_ms.clear();
             self.pending_toxicity_checks.clear();

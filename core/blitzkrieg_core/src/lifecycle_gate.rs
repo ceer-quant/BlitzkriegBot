@@ -484,7 +484,8 @@ fn default_graveyard_enabled() -> bool {
     true
 }
 
-/// Serializable lifecycle graveyard switch, degradation timers, and blacklist archive records.
+/// Serializable lifecycle graveyard switch, degradation timers, revival watermarks,
+/// and blacklist archive records.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LifecyclePersistenceState {
@@ -494,6 +495,14 @@ pub struct LifecyclePersistenceState {
     pub degraded_since_ms: BTreeMap<String, i64>,
     #[serde(default)]
     pub archived: Vec<ArchivedStrategyRecord>,
+    /// Per-strategy operator revival/reset watermarks (ms). Trades older than
+    /// this watermark are ignored by automatic graveyard/degradation checks.
+    #[serde(default)]
+    pub revived_since_ms: BTreeMap<String, i64>,
+    /// Global operator clear/reset watermark (ms). Trades older than this
+    /// watermark never re-bury or re-degrade strategies after a clear/reset.
+    #[serde(default)]
+    pub cleared_before_ms: i64,
 }
 
 impl Default for LifecyclePersistenceState {
@@ -502,6 +511,8 @@ impl Default for LifecyclePersistenceState {
             graveyard_enabled: true,
             degraded_since_ms: BTreeMap::new(),
             archived: Vec::new(),
+            revived_since_ms: BTreeMap::new(),
+            cleared_before_ms: 0,
         }
     }
 }
@@ -518,6 +529,12 @@ pub struct StrategyLifecycleRegistry {
     /// First timestamp (ms) at which each non-retired strategy entered sustained
     /// negative-EV degradation; cleared on recovery, triggers 48h Graveyard burial.
     degraded_since_ms: BTreeMap<String, i64>,
+    /// Per-strategy revival watermarks (ms) set when an operator removes a
+    /// strategy from the graveyard or resets its degradation timer.
+    revived_since_ms: BTreeMap<String, i64>,
+    /// Global clear/reset watermark (ms) set when an operator clears the
+    /// graveyard or resets trading.
+    cleared_before_ms: i64,
 }
 
 impl Default for StrategyLifecycleRegistry {
@@ -535,6 +552,8 @@ impl StrategyLifecycleRegistry {
             overrides: BTreeMap::new(),
             archived: Vec::new(),
             degraded_since_ms: BTreeMap::new(),
+            revived_since_ms: BTreeMap::new(),
+            cleared_before_ms: 0,
         }
     }
 
@@ -553,20 +572,42 @@ impl StrategyLifecycleRegistry {
         self.graveyard_enabled && self.state_of(strategy) == LifecycleState::Retired
     }
 
+    /// Effective timestamp floor (ms) below which historical trades are ignored
+    /// for automatic graveyard/degradation evaluation of `strategy`.
+    pub fn revival_floor_ms(&self, strategy: &str) -> i64 {
+        self.revived_since_ms
+            .get(strategy)
+            .copied()
+            .unwrap_or(0)
+            .max(self.cleared_before_ms)
+    }
+
     pub fn export_persistence_state(&self) -> LifecyclePersistenceState {
         LifecyclePersistenceState {
             graveyard_enabled: self.graveyard_enabled,
             degraded_since_ms: self.degraded_since_ms.clone(),
             archived: self.archived.clone(),
+            revived_since_ms: self.revived_since_ms.clone(),
+            cleared_before_ms: self.cleared_before_ms,
         }
     }
 
-    /// Restore persisted graveyard switch, degradation timers, and archived
-    /// blacklist records across process restarts. Preserves the earliest
-    /// non-zero degradation timestamp per strategy and keeps every archived
-    /// strategy in `Retired` state.
+    /// Authoritatively restore persisted graveyard switch, degradation timers,
+    /// revival watermarks, and archived blacklist records from SQLite across
+    /// process restarts. Replaces any pre-existing retired/archived/degraded
+    /// entries so stale boot trade replays can never resurrect cleared records.
     pub fn import_persistence_state(&mut self, state: LifecyclePersistenceState) {
         self.graveyard_enabled = state.graveyard_enabled;
+        self.states.retain(|_, st| *st != LifecycleState::Retired);
+        self.archived.clear();
+        self.degraded_since_ms.clear();
+        self.revived_since_ms.clear();
+        self.cleared_before_ms = state.cleared_before_ms.max(0);
+        for (strat, ts) in state.revived_since_ms {
+            if ts > self.cleared_before_ms {
+                self.revived_since_ms.insert(strat, ts);
+            }
+        }
         for rec in state.archived {
             self.states
                 .insert(rec.strategy.clone(), LifecycleState::Retired);
@@ -595,10 +636,20 @@ impl StrategyLifecycleRegistry {
     /// timers, and archived graveyard records while preserving the operator's
     /// graveyard enabled/disabled toggle.
     pub fn reset_all(&mut self) {
+        self.reset_all_at(0);
+    }
+
+    /// Same as [`Self::reset_all`], additionally advancing `cleared_before_ms`
+    /// when `now_ms > 0` so stale historical trades never re-bury strategies.
+    pub fn reset_all_at(&mut self, now_ms: i64) {
         self.states.clear();
         self.overrides.clear();
         self.archived.clear();
         self.degraded_since_ms.clear();
+        self.revived_since_ms.clear();
+        if now_ms > 0 {
+            self.cleared_before_ms = self.cleared_before_ms.max(now_ms);
+        }
     }
 
     /// Manually add a strategy into the graveyard blacklist. Uses an operator
@@ -628,6 +679,7 @@ impl StrategyLifecycleRegistry {
         self.states
             .insert(trimmed.to_string(), LifecycleState::Retired);
         self.degraded_since_ms.remove(trimmed);
+        self.revived_since_ms.remove(trimmed);
         self.archived.retain(|a| a.strategy != trimmed);
         self.archived.push(rec.clone());
         rec
@@ -636,6 +688,12 @@ impl StrategyLifecycleRegistry {
     /// Remove a strategy from the graveyard blacklist and clear its degradation
     /// timer / force-retire override so it can resume normal routing and trading.
     pub fn revive_strategy(&mut self, strategy: &str) -> bool {
+        self.revive_strategy_at(strategy, 0)
+    }
+
+    /// Remove a strategy from the graveyard blacklist and record a revival
+    /// watermark (`now_ms`) so pre-revival historical trades never re-bury it.
+    pub fn revive_strategy_at(&mut self, strategy: &str, now_ms: i64) -> bool {
         let trimmed = strategy.trim();
         let before_archived = self.archived.len();
         self.archived.retain(|a| a.strategy != trimmed);
@@ -652,12 +710,27 @@ impl StrategyLifecycleRegistry {
         if removed_force {
             self.overrides.remove(trimmed);
         }
+        if now_ms > 0 && !trimmed.is_empty() {
+            let entry = self
+                .revived_since_ms
+                .entry(trimmed.to_string())
+                .or_insert(now_ms);
+            if now_ms > *entry {
+                *entry = now_ms;
+            }
+        }
         removed_archive || was_retired || removed_timer || removed_force
     }
 
     /// Clear all blacklisted/retired strategies and degradation timers while
     /// keeping the graveyard toggle setting intact.
     pub fn clear_graveyard(&mut self) -> usize {
+        self.clear_graveyard_at(0)
+    }
+
+    /// Clear all blacklisted/retired strategies and degradation timers and
+    /// advance `cleared_before_ms` so pre-clear historical trades never re-bury them.
+    pub fn clear_graveyard_at(&mut self, now_ms: i64) -> usize {
         let mut cleared: std::collections::BTreeSet<String> =
             self.archived.iter().map(|r| r.strategy.clone()).collect();
         for (strat, &st) in &self.states {
@@ -670,6 +743,11 @@ impl StrategyLifecycleRegistry {
         self.degraded_since_ms.clear();
         self.states.retain(|_, st| *st != LifecycleState::Retired);
         self.overrides.retain(|_, ov| !ov.force_retire);
+        if now_ms > 0 {
+            self.cleared_before_ms = self.cleared_before_ms.max(now_ms);
+            self.revived_since_ms
+                .retain(|_, ts| *ts > self.cleared_before_ms);
+        }
         cleared.len().max(timer_count)
     }
 
@@ -851,15 +929,69 @@ impl StrategyLifecycleRegistry {
         newly_buried
     }
 
+    /// Hydrate lifecycle state from historical closed trades at boot.
+    /// When `allow_auto_retire` is `false` (an authoritative persisted graveyard
+    /// row already exists in SQLite) or the graveyard switch is disabled, boot
+    /// hydration only restores `Probation -> Active` promotion state and never
+    /// synthesizes graveyard retirements or 48h degradation timers.
+    pub fn hydrate_boot_trades(
+        &mut self,
+        strategy: &str,
+        trades: &[TradeRecord],
+        now_ms: i64,
+        allow_auto_retire: bool,
+    ) {
+        if allow_auto_retire && self.graveyard_enabled {
+            let _ = self.evaluate_and_apply(strategy, trades, now_ms);
+            return;
+        }
+        if self.state_of(strategy) == LifecycleState::Retired {
+            return;
+        }
+        let floor = self.revival_floor_ms(strategy);
+        let filtered: Vec<TradeRecord>;
+        let effective_trades: &[TradeRecord] = if floor > 0 {
+            filtered = trades
+                .iter()
+                .filter(|t| t.exit_time >= floor)
+                .cloned()
+                .collect();
+            &filtered
+        } else {
+            trades
+        };
+        let cur = self.admit(strategy);
+        let ov = self.overrides.get(strategy);
+        let dec =
+            evaluate_lifecycle_gate(strategy, cur, effective_trades, &self.config, ov, now_ms);
+        if dec.next_state == LifecycleState::Active {
+            self.states
+                .insert(strategy.to_string(), LifecycleState::Active);
+        }
+    }
+
     pub fn evaluate_and_apply(
         &mut self,
         strategy: &str,
         trades: &[TradeRecord],
         now_ms: i64,
     ) -> LifecycleDecision {
+        let floor = self.revival_floor_ms(strategy);
+        let filtered: Vec<TradeRecord>;
+        let effective_trades: &[TradeRecord] = if floor > 0 {
+            filtered = trades
+                .iter()
+                .filter(|t| t.exit_time >= floor)
+                .cloned()
+                .collect();
+            &filtered
+        } else {
+            trades
+        };
         let cur = self.admit(strategy);
         let ov = self.overrides.get(strategy);
-        let mut dec = evaluate_lifecycle_gate(strategy, cur, trades, &self.config, ov, now_ms);
+        let mut dec =
+            evaluate_lifecycle_gate(strategy, cur, effective_trades, &self.config, ov, now_ms);
         if !self.graveyard_enabled {
             if dec.next_state == LifecycleState::Retired && cur != LifecycleState::Retired {
                 dec.next_state = cur;
@@ -1297,6 +1429,7 @@ mod tests {
                     "operator_force_retire",
                 ),
             ],
+            ..Default::default()
         };
         reg.import_persistence_state(state);
         // Duplicate rows for the same strategy are deduplicated on import.
@@ -1384,5 +1517,45 @@ mod tests {
         assert!(restored.is_graveyard_enabled());
         assert!(restored.archived_records().is_empty());
         assert!(!restored.is_blocked_by_graveyard("obi_pressure_5m_maker"));
+    }
+
+    #[test]
+    fn revival_and_clear_watermarks_prevent_stale_trades_from_reburying() {
+        let mut reg = StrategyLifecycleRegistry::new(LifecycleGateConfig::default());
+        let old_losses: Vec<_> = (0..20)
+            .map(|i| make_trade("legacy_bleeder", i, dec!(-7.00), false))
+            .collect();
+        let t_bury = old_losses.last().unwrap().exit_time + 10_000;
+        let d = reg.evaluate_and_apply("legacy_bleeder", &old_losses, t_bury);
+        assert_eq!(d.next_state, LifecycleState::Retired);
+
+        // Operator revives the strategy at t_revive > all old exit_times.
+        let t_revive = t_bury + 60_000;
+        assert!(reg.revive_strategy_at("legacy_bleeder", t_revive));
+        assert_ne!(reg.state_of("legacy_bleeder"), LifecycleState::Retired);
+        assert_eq!(reg.revival_floor_ms("legacy_bleeder"), t_revive);
+
+        // Even if the next live trade closes as a small loss, pre-revival trades are ignored.
+        let mut combined = old_losses.clone();
+        let mut post_trade = make_trade("legacy_bleeder", 100, dec!(-1.00), false);
+        post_trade.exit_time = t_revive + 30_000;
+        post_trade.entry_time = t_revive + 5_000;
+        combined.push(post_trade);
+        let d2 = reg.evaluate_and_apply("legacy_bleeder", &combined, t_revive + 35_000);
+        assert_ne!(d2.next_state, LifecycleState::Retired);
+        assert!(reg.archived_records().is_empty());
+
+        // Persisting and authoritatively importing into a dirty registry wipes phantom boot burials.
+        let persisted = reg.export_persistence_state();
+        let mut dirty_boot = StrategyLifecycleRegistry::new(LifecycleGateConfig::default());
+        dirty_boot.evaluate_and_apply("legacy_bleeder", &old_losses, t_revive + 90_000);
+        assert_eq!(dirty_boot.archived_records().len(), 1);
+        dirty_boot.import_persistence_state(persisted);
+        assert!(dirty_boot.archived_records().is_empty());
+        assert_ne!(
+            dirty_boot.state_of("legacy_bleeder"),
+            LifecycleState::Retired
+        );
+        assert_eq!(dirty_boot.revival_floor_ms("legacy_bleeder"), t_revive);
     }
 }

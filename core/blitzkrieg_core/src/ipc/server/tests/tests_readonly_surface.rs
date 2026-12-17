@@ -771,4 +771,292 @@ async fn strategy_graveyard_ipc_manages_blacklist_and_toggle() {
         Some(0)
     );
     assert_eq!(cleared["result"]["enabled"].as_bool(), Some(true));
+    assert_eq!(cleared["result"]["persisted"].as_bool(), Some(false));
+}
+
+#[tokio::test]
+async fn strategy_graveyard_ipc_persists_across_restarts_with_historical_losing_trades() {
+    let dir = std::env::temp_dir().join(format!(
+        "bk-graveyard-persist-{}-{}",
+        std::process::id(),
+        now_ms()
+    ));
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+    let db_path = dir.join("store.sqlite");
+
+    // Seed historical losing trades in SQLite (mirrors real production history:
+    // one non-canonical strategy over $100 drawdown + one degraded loser).
+    {
+        let store = crate::store::SqliteStore::open(&db_path).expect("open sqlite store");
+        let log = store.trade_log(Mode::Dry);
+        let base_ts = 1_700_000_000_000_i64;
+        for i in 0..20_i64 {
+            let rec = crate::trade::TradeRecord {
+                id: format!("hist-bleeder-{i}"),
+                strategy: "calm_late_lockin_maker".to_string(),
+                asset: "BTC".to_string(),
+                direction: "UP".to_string(),
+                token_id: format!("tok-bleed-{i}"),
+                condition_id: format!("cond-bleed-{i}"),
+                account_id: crate::model::default_account_id(),
+                entry_price: dec!(0.50),
+                exit_price: dec!(0.15),
+                shares: dec!(20),
+                cost_usd: dec!(10),
+                gross_pnl_usd: dec!(-7.00),
+                entry_fee_pct: Decimal::ZERO,
+                exit_fee_pct: Decimal::ZERO,
+                fees_usd: Decimal::ZERO,
+                net_pnl_usd: dec!(-7.00),
+                net_pnl_pct: dec!(-70),
+                hold_time_sec: 45,
+                entry_time: base_ts + i * 300_000,
+                exit_time: base_ts + i * 300_000 + 45_000,
+                exit_reason: "stop_loss".to_string(),
+                was_maker_entry: true,
+                was_maker_exit: true,
+                market_price_at_entry: dec!(0.50),
+                market_price_at_exit: dec!(0.15),
+                high_pnl_pct: Decimal::ZERO,
+                low_pnl_pct: dec!(-70),
+                venue: "polymarket".to_string(),
+                source: "live".to_string(),
+                original_fallback_price: None,
+                price_source: "gamma".to_string(),
+            };
+            log.append(&rec).expect("seed bleeder trade");
+        }
+        for i in 0..5_i64 {
+            let rec = crate::trade::TradeRecord {
+                id: format!("hist-degraded-{i}"),
+                strategy: "open_dip_reclaim_maker".to_string(),
+                asset: "ETH".to_string(),
+                direction: "DOWN".to_string(),
+                token_id: format!("tok-deg-{i}"),
+                condition_id: format!("cond-deg-{i}"),
+                account_id: crate::model::default_account_id(),
+                entry_price: dec!(0.50),
+                exit_price: dec!(0.30),
+                shares: dec!(10),
+                cost_usd: dec!(5),
+                gross_pnl_usd: dec!(-2.00),
+                entry_fee_pct: Decimal::ZERO,
+                exit_fee_pct: Decimal::ZERO,
+                fees_usd: Decimal::ZERO,
+                net_pnl_usd: dec!(-2.00),
+                net_pnl_pct: dec!(-40),
+                hold_time_sec: 30,
+                entry_time: base_ts + i * 300_000,
+                exit_time: base_ts + i * 300_000 + 30_000,
+                exit_reason: "stop_loss".to_string(),
+                was_maker_entry: true,
+                was_maker_exit: true,
+                market_price_at_entry: dec!(0.50),
+                market_price_at_exit: dec!(0.30),
+                high_pnl_pct: Decimal::ZERO,
+                low_pnl_pct: dec!(-40),
+                venue: "polymarket".to_string(),
+                source: "live".to_string(),
+                original_fallback_price: None,
+                price_source: "gamma".to_string(),
+            };
+            log.append(&rec).expect("seed degraded trade");
+        }
+    }
+
+    let boot_core = || {
+        let mut c = Core::new(CoreConfig {
+            mode: Mode::Dry,
+            db_path: Some(db_path.clone()),
+            ..CoreConfig::default()
+        });
+        c.open_account_risk_db(&db_path).expect("open risk db");
+        Arc::new(AsyncMutex::new(c))
+    };
+    let registry = crate::market::registry::MarketPluginRegistry::new();
+    let peer = PeerAuth::SameUid { uid: own_uid() };
+
+    // Boot 1 (no persisted graveyard row yet): historical trades trigger initial burial/timer.
+    {
+        let core = boot_core();
+        let st = rpc(
+            &core,
+            &registry,
+            &peer,
+            r#"{"jsonrpc":"2.0","id":1,"method":"strategy.graveyard.status","params":{}}"#
+                .to_string(),
+        )
+        .await;
+        assert_eq!(st["result"]["persisted"].as_bool(), Some(true));
+        assert_eq!(st["result"]["enabled"].as_bool(), Some(true));
+        assert_eq!(st["result"]["entries"].as_array().map(Vec::len), Some(1));
+        assert_eq!(
+            st["result"]["entries"][0]["strategy"].as_str(),
+            Some("calm_late_lockin_maker")
+        );
+        assert_eq!(st["result"]["degraded"].as_array().map(Vec::len), Some(1));
+
+        // Operator turns graveyard OFF and clears all entries/timers.
+        let cleared = rpc(
+            &core,
+            &registry,
+            &peer,
+            r#"{"jsonrpc":"2.0","id":2,"method":"strategy.graveyard.set","params":{"enabled":false,"action":"clear"}}"#
+                .to_string(),
+        )
+        .await;
+        assert!(cleared.get("error").is_none(), "clear failed: {cleared}");
+        assert_eq!(cleared["result"]["persisted"].as_bool(), Some(true));
+        assert_eq!(cleared["result"]["enabled"].as_bool(), Some(false));
+        assert_eq!(
+            cleared["result"]["entries"].as_array().map(Vec::len),
+            Some(0)
+        );
+        assert_eq!(
+            cleared["result"]["degraded"].as_array().map(Vec::len),
+            Some(0)
+        );
+    }
+
+    // Boot 2: fresh Core on the SAME db_path with the SAME historical trades.
+    // Persisted toggle=false and empty blacklist/degraded MUST survive restart.
+    {
+        let core = boot_core();
+        let st = rpc(
+            &core,
+            &registry,
+            &peer,
+            r#"{"jsonrpc":"2.0","id":3,"method":"strategy.graveyard.status","params":{}}"#
+                .to_string(),
+        )
+        .await;
+        assert_eq!(st["result"]["persisted"].as_bool(), Some(true));
+        assert_eq!(st["result"]["enabled"].as_bool(), Some(false));
+        assert_eq!(
+            st["result"]["entries"].as_array().map(Vec::len),
+            Some(0),
+            "historical trades must not resurrect cleared graveyard entries on reboot: {st}"
+        );
+        assert_eq!(
+            st["result"]["degraded"].as_array().map(Vec::len),
+            Some(0),
+            "historical trades must not recreate cleared degraded timers on reboot: {st}"
+        );
+
+        // Re-enable graveyard and manually blacklist a canonical strategy.
+        let added = rpc(
+            &core,
+            &registry,
+            &peer,
+            r#"{"jsonrpc":"2.0","id":4,"method":"strategy.graveyard.set","params":{"enabled":true,"action":"add","strategy":"reversion_fade_5m_maker","reason":"operator_hold"}}"#
+                .to_string(),
+        )
+        .await;
+        assert!(added.get("error").is_none(), "add failed: {added}");
+        assert_eq!(added["result"]["persisted"].as_bool(), Some(true));
+        assert_eq!(added["result"]["enabled"].as_bool(), Some(true));
+        assert_eq!(added["result"]["entries"].as_array().map(Vec::len), Some(1));
+    }
+
+    // Boot 3: graveyard=true + manual blacklist survives restart, while historical
+    // pre-clear losers STILL do not get resurrected.
+    {
+        let core = boot_core();
+        let st = rpc(
+            &core,
+            &registry,
+            &peer,
+            r#"{"jsonrpc":"2.0","id":5,"method":"strategy.graveyard.status","params":{}}"#
+                .to_string(),
+        )
+        .await;
+        assert_eq!(st["result"]["enabled"].as_bool(), Some(true));
+        assert_eq!(st["result"]["entries"].as_array().map(Vec::len), Some(1));
+        assert_eq!(
+            st["result"]["entries"][0]["strategy"].as_str(),
+            Some("reversion_fade_5m_maker")
+        );
+        assert_eq!(st["result"]["entries"][0]["manual"].as_bool(), Some(true));
+        assert_eq!(
+            st["result"]["entries"][0]["reason"].as_str(),
+            Some("operator_hold")
+        );
+        assert_eq!(st["result"]["degraded"].as_array().map(Vec::len), Some(0));
+
+        // Remove the manually blacklisted strategy.
+        let removed = rpc(
+            &core,
+            &registry,
+            &peer,
+            r#"{"jsonrpc":"2.0","id":6,"method":"strategy.graveyard.set","params":{"action":"remove","strategy":"reversion_fade_5m_maker"}}"#
+                .to_string(),
+        )
+        .await;
+        assert!(removed.get("error").is_none(), "remove failed: {removed}");
+        assert_eq!(removed["result"]["persisted"].as_bool(), Some(true));
+        assert_eq!(
+            removed["result"]["entries"].as_array().map(Vec::len),
+            Some(0)
+        );
+    }
+
+    // Boot 4: removal persisted cleanly.
+    {
+        let core = boot_core();
+        let st = rpc(
+            &core,
+            &registry,
+            &peer,
+            r#"{"jsonrpc":"2.0","id":7,"method":"strategy.graveyard.status","params":{}}"#
+                .to_string(),
+        )
+        .await;
+        assert_eq!(st["result"]["enabled"].as_bool(), Some(true));
+        assert_eq!(st["result"]["entries"].as_array().map(Vec::len), Some(0));
+        assert_eq!(st["result"]["degraded"].as_array().map(Vec::len), Some(0));
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn strategy_graveyard_set_fails_loudly_without_mutating_memory_when_store_detached() {
+    let dir = std::env::temp_dir().join(format!(
+        "bk-graveyard-detached-{}-{}",
+        std::process::id(),
+        now_ms()
+    ));
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+    let db_path = dir.join("store.sqlite");
+
+    // Simulate a misconfigured core where account_risk_db is open but StoreApi is None.
+    let mut c = Core::new(CoreConfig {
+        mode: Mode::Dry,
+        db_path: None,
+        ..CoreConfig::default()
+    });
+    c.open_account_risk_db(&db_path).expect("open risk db");
+    let core = Arc::new(AsyncMutex::new(c));
+    let registry = crate::market::registry::MarketPluginRegistry::new();
+    let peer = PeerAuth::SameUid { uid: own_uid() };
+
+    let reply = rpc(
+        &core,
+        &registry,
+        &peer,
+        r#"{"jsonrpc":"2.0","id":1,"method":"strategy.graveyard.set","params":{"enabled":false,"action":"add","strategy":"mined_fail_closed"}}"#
+            .to_string(),
+    )
+    .await;
+    assert!(
+        reply.get("error").is_some(),
+        "detached StoreApi must refuse durable write loudly: {reply}"
+    );
+
+    // Plan-before-write guarantee: in-memory state stays untouched after write refusal.
+    let locked = core.lock().await;
+    assert!(locked.lifecycle_registry.is_graveyard_enabled());
+    assert!(locked.lifecycle_registry.archived_records().is_empty());
+
+    let _ = std::fs::remove_dir_all(&dir);
 }
