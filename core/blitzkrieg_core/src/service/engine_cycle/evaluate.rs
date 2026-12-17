@@ -1862,8 +1862,8 @@ impl Core {
     /// - Uses total account equity (`cash + open_cost`) for drawdown scaling so
     ///   deploying cash into open positions never triggers false drawdown throttling.
     /// - Multiplies `early_scale * payoff_scale * regime_scale * dd_scale * probation_scale * kelly_scale`
-    ///   (clamped to `[0.15, 1.35]`), allowing strong positive Kelly edge (`> 1.0x`)
-    ///   to tilt size upward within downstream notional caps.
+    ///   (clamped strictly to `[0.15, 1.00]`), acting purely as a defensive risk
+    ///   throttle so configured `size_pct` budgets are never silently amplified.
     /// - Floors downsizing at the venue minimum (`5` shares on Live Polymarket,
     ///   `1` share otherwise) rather than global `config.min_shares` (which
     ///   previously clobbered all light sizing when `min_shares == req.size`).
@@ -2108,10 +2108,7 @@ impl Core {
             * calib_scale
             * obi_scale;
         let combined_scale = (downside_scale * kelly_scale)
-            .clamp(
-                rust_decimal_macros::dec!(0.15),
-                rust_decimal_macros::dec!(1.35),
-            )
+            .clamp(rust_decimal_macros::dec!(0.15), Decimal::ONE)
             .round_dp(4);
         if combined_scale != Decimal::ONE {
             let scaled =
@@ -2155,14 +2152,7 @@ impl Core {
                 );
                 return false;
             }
-            let adjusted = if combined_scale < Decimal::ONE {
-                scaled.max(venue_floor).min(req.size)
-            } else {
-                let upside_cap =
-                    ((req.size * rust_decimal_macros::dec!(1.35)) * Decimal::from(100)).trunc()
-                        / Decimal::from(100);
-                scaled.max(req.size).min(upside_cap)
-            };
+            let adjusted = scaled.max(venue_floor).min(req.size);
             if adjusted > Decimal::ZERO && adjusted != req.size {
                 tracing::info!(
                     target: "strategy",
@@ -2189,15 +2179,22 @@ impl Core {
     }
 
     /// When `hedge_exit_enabled` is active on an account, a cheap binary entry
-    /// (e.g. `$0.22`) can later require buying the opposite leg at `$0.75-$0.85`
+    /// (e.g. `$0.30`) can later require buying the opposite leg at `$0.75-$0.85`
     /// to lock a `$1.00` complete set. Cap opening share size so the worst-case
-    /// complete-set notional (`shares * $1.00`) stays within 15% of total
-    /// account equity, preventing cash exhaustion on hedge-exit fallback.
+    /// complete-set notional (`shares * $1.00`) stays coupled to the configured
+    /// `size_pct` (`min(10%, max(2.0 * size_pct, 4%))`, or `10%` in fixed-USD mode):
+    /// fair `>= $0.50` contracts keep their exact `size_pct` shares up to `5%`, while
+    /// cheap `< $0.50` contracts cannot multiply share count past `2x` the entry budget
+    /// or exceed `10%` equity per complete set.
     pub(crate) fn clamp_hedge_pair_share_cap(
         &self,
         req: &mut crate::model::OrderRequest,
         strategy_name: &str,
     ) {
+        const HEDGE_PAIR_MAX_EQUITY_FRAC: Decimal = rust_decimal_macros::dec!(0.10);
+        const HEDGE_PAIR_MIN_EQUITY_FRAC: Decimal = rust_decimal_macros::dec!(0.04);
+        const HEDGE_PAIR_SIZE_PCT_MULTIPLIER: Decimal = rust_decimal_macros::dec!(2.0);
+
         if !self.config.auto_exits_enabled
             || !self.exit_config_for(&req.account_id).hedge_exit_enabled
         {
@@ -2207,7 +2204,21 @@ impl Core {
         if total_equity <= Decimal::ZERO {
             return;
         }
-        let max_shares_raw = total_equity * rust_decimal_macros::dec!(0.15);
+        let configured_size_pct = self
+            .engine
+            .as_ref()
+            .map(|e| {
+                e.effective_sizing_for_account(strategy_name, req.account_id.as_str())
+                    .size_pct
+            })
+            .unwrap_or(Decimal::ZERO);
+        let pair_cap_frac = if configured_size_pct > Decimal::ZERO {
+            ((configured_size_pct / Decimal::ONE_HUNDRED) * HEDGE_PAIR_SIZE_PCT_MULTIPLIER)
+                .clamp(HEDGE_PAIR_MIN_EQUITY_FRAC, HEDGE_PAIR_MAX_EQUITY_FRAC)
+        } else {
+            HEDGE_PAIR_MAX_EQUITY_FRAC
+        };
+        let max_shares_raw = total_equity * pair_cap_frac;
         let max_shares = (max_shares_raw * Decimal::from(100)).trunc() / Decimal::from(100);
         let is_live_poly = self.config.mode == crate::model::Mode::Live
             && self
@@ -2226,9 +2237,11 @@ impl Core {
                 strategy = %strategy_name,
                 account = %req.account_id,
                 total_equity = %total_equity.round_dp(2),
+                size_pct = %configured_size_pct,
+                pair_cap_pct = %(pair_cap_frac * Decimal::ONE_HUNDRED).round_dp(2),
                 old_size = %req.size,
                 capped_size = %capped,
-                "hedge-pair worst-case notional cap clamped share size (<= 15% equity at $1/pair)"
+                "hedge-pair worst-case notional cap clamped share size"
             );
             req.size = capped;
         }
@@ -2975,8 +2988,9 @@ mod startup_warmup_tests {
         core.set_balance(dec!(500));
         core.config.positions.exit.hedge_exit_enabled = true;
 
-        // Cheap $0.25 entry requesting 100 shares ($25 entry notional, but $100 worst-case
-        // complete-set notional = 20% of $500 equity) must clamp to 75 shares (15% of $500).
+        // Cheap $0.30 entry requesting 100 shares ($30 entry notional, $100 worst-case
+        // complete-set notional = 20% of $500 equity) with fixed-USD mode (no engine
+        // size_pct) clamps to 50 shares (10% hard complete-set cap on $500 equity).
         let mut req = OrderRequest {
             strategy: "reversion_fade_5m_maker".into(),
             asset: "BTC".into(),
@@ -2984,15 +2998,33 @@ mod startup_warmup_tests {
             token_id: "tok-btc-up".into(),
             condition_id: "cond-btc".into(),
             side: Side::Buy,
-            price: dec!(0.25),
+            price: dec!(0.30),
             size: dec!(100),
-            mode: FillPolicy::Maker,
+            mode: FillPolicy::Taker,
             internal_key: "test-hedge-cap".into(),
             round_slot: 100,
             account_id: default_account_id(),
         };
         core.clamp_hedge_pair_share_cap(&mut req, "reversion_fade_5m_maker");
-        assert_eq!(req.size, dec!(75));
+        assert_eq!(req.size, dec!(50));
+
+        // When proportional sizing is attached at size_pct = 3%, complete-set cap
+        // couples to 2.0 * 3% = 6% of $500 = 30 shares.
+        core.engine = Some(crate::engine::Engine::new(crate::engine::EngineConfig {
+            size_pct: dec!(3),
+            ..Default::default()
+        }));
+        req.size = dec!(100);
+        core.clamp_hedge_pair_share_cap(&mut req, "reversion_fade_5m_maker");
+        assert_eq!(req.size, dec!(30));
+
+        // High size_pct (e.g. 10%) still hard-caps complete-set shares at 10% ($50 on $500).
+        if let Some(eng) = core.engine.as_mut() {
+            eng.set_size_pct(dec!(10));
+        }
+        req.size = dec!(100);
+        core.clamp_hedge_pair_share_cap(&mut req, "reversion_fade_5m_maker");
+        assert_eq!(req.size, dec!(50));
 
         // When auto_exits_enabled is false, hedge-exit cannot fire so share size is untouched.
         core.config.auto_exits_enabled = false;
