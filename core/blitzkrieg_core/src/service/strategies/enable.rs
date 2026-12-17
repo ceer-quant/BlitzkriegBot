@@ -1096,6 +1096,8 @@ mod auto_route_tests {
                 "trend_pullback_5m_maker",
                 "late_drift_5m_maker",
                 "elevated_agree_5m_maker",
+                "elevated_dual_5m_maker",
+                "elevated_snr_5m_maker",
                 "elevated_mom_5m_maker",
                 "reversion_fade_5m_maker",
                 "obi_pressure_5m_maker",
@@ -1135,7 +1137,9 @@ mod auto_route_tests {
         let applied_elev = core.apply_auto_strategy_routing("test", t0 + 5_000);
         assert_eq!(preview_elev, applied_elev.target_strategies);
         assert!(!preview_elev.contains(&"passive_market_maker".to_string()));
-        assert!(preview_elev.contains(&"elevated_agree_5m_maker".to_string()));
+        assert!(preview_elev.contains(&"elevated_dual_5m_maker".to_string()));
+        assert!(preview_elev.contains(&"elevated_snr_5m_maker".to_string()));
+        assert!(!preview_elev.contains(&"reversion_fade_5m_maker".to_string()));
         assert!(!preview_elev.contains(&"elevated_mom_5m_maker".to_string()));
     }
 

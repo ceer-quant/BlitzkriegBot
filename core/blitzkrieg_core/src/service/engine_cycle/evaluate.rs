@@ -1962,8 +1962,16 @@ impl Core {
                 // When edge is non-positive, throttle to 0.40x here and let
                 // `admission::place` emit the explicit `fair_value_negative_ev`
                 // rejection when outside tick tolerance.
+                // Comfort-zone exemption: contrarian mean-reversion
+                // (`reversion_fade_5m_maker`) structurally buys oversold dips
+                // against lagged BS spot fair-value, so do not crush its size
+                // to 0.40x when BS fair_prob lags the rebound.
                 kelly_scale = if raw_kelly <= Decimal::ZERO {
-                    rust_decimal_macros::dec!(0.40)
+                    if strategy_name == "reversion_fade_5m_maker" {
+                        rust_decimal_macros::dec!(0.65)
+                    } else {
+                        rust_decimal_macros::dec!(0.40)
+                    }
                 } else {
                     raw_kelly
                 };

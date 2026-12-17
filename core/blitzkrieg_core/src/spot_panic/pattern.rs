@@ -175,26 +175,20 @@ impl SpotPanicGuard {
     }
 
     /// Filters a `Normal` or `Elevated` regime pool according to the active
-    /// microstructure pattern so orthogonal specialists fire strictly in their
-    /// native regimes without cannibalizing `reversion_fade_5m_maker`:
-    /// - `Balanced` / `ChopWhipsaw` / `VolSqueeze`: `reversion_fade_5m_maker` + `obi_pressure_5m_maker` + `pair_*`
-    /// - `Trending`: `obi_pressure_5m_maker` + `elevated_agree_5m_maker` + `pair_*` (suppress `reversion_fade`)
-    /// - `Divergence`: `reversion_fade_5m_maker` + `obi_pressure_5m_maker` + `pair_*` (suppress `elevated_agree`)
+    /// microstructure pattern:
+    /// - `Balanced` / `VolSqueeze` / `ChopWhipsaw`: keep full active pool
+    /// - `Trending`: suppress mean-reversion (`reversion_fade`)
+    /// - `Divergence`: drop `elevated_agree`
     /// - `ThinBookStress`: defensive `obi_pressure_5m_maker` + `pair_*`
     pub(super) fn filter_pool_by_pattern(&self, pool: Vec<&'static str>) -> Vec<&'static str> {
         // ponytail: fixed pattern->strategy allow/suppress table; move to config only if live tuning demands it.
         match self.market_pattern() {
-            MarketPattern::Balanced => pool,
+            MarketPattern::Balanced | MarketPattern::VolSqueeze | MarketPattern::ChopWhipsaw => {
+                pool
+            }
             MarketPattern::Trending => pool
                 .into_iter()
                 .filter(|&s| s != "reversion_fade_5m_maker")
-                .collect(),
-            MarketPattern::ChopWhipsaw | MarketPattern::VolSqueeze => pool
-                .into_iter()
-                .filter(|&s| {
-                    s.starts_with("pair_")
-                        || matches!(s, "reversion_fade_5m_maker" | "obi_pressure_5m_maker")
-                })
                 .collect(),
             MarketPattern::Divergence => pool
                 .into_iter()

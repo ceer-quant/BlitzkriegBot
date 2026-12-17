@@ -226,10 +226,11 @@ impl Default for SpotPanicConfig {
     fn default() -> Self {
         let mut exempt_strategies = HashSet::new();
         for s in [
-            // 4 canonical Panic makers (asset-agnostic; panic_rebound pruned as negative-EV)
+            // 5 canonical Panic makers (asset-agnostic)
             "panic_crush_5m_maker",
             "panic_dual_5m_maker",
             "panic_mom_5m_maker",
+            "panic_rebound_5m_maker",
             "panic_lockin_5m_maker",
             // 3 canonical directionless pair-discount merge collectors
             "pair_tight_5m_maker",
@@ -475,6 +476,7 @@ pub struct SpotPanicGuard {
     last_reason: String,
     panic_until_ms: i64,
     elevated_until_ms: i64,
+    micro_vol_elevated_until_ms: i64,
     drain_pending: bool,
     pending_transitions: VecDeque<SpotPanicTransition>,
     liquidity_cliff: LiquidityCliffGuard,
@@ -508,6 +510,7 @@ impl SpotPanicGuard {
             last_reason: String::new(),
             panic_until_ms: 0,
             elevated_until_ms: 0,
+            micro_vol_elevated_until_ms: 0,
             drain_pending: false,
             pending_transitions: VecDeque::new(),
             liquidity_cliff: LiquidityCliffGuard::default(),
@@ -706,48 +709,41 @@ impl SpotPanicGuard {
         self.eligible_pool_for_regime()
     }
 
-    /// Canonical asset-agnostic strategy pool routed by regime (empirically
-    /// calibrated across multi-dataset l2-delay & identity backtests):
-    /// - 1 verified +EV Elevated specialist (`elevated_agree_5m_maker`; `-EV`
-    ///   `elevated_dual/mom/snr` pruned)
-    /// - 4 verified +EV Panic makers (`panic_crush/dual/mom/lockin`; `panic_rebound` pruned)
-    /// - 2 orthogonal empirically verified +EV core directional strategies
-    ///   (both operating in the 0.22–0.52 cheap-convexity band, aligned with
-    ///   `smart_route_max_entry_px = 0.65`):
-    ///   1. `reversion_fade_5m_maker` (overreaction mean-reversion fade, 0.22–0.52)
-    ///   2. `obi_pressure_5m_maker` (pure L2 top-3 orderbook imbalance, 0.25–0.50)
-    /// - Pruned strategies (`squeeze_fade_5m_maker`, `thin_book_anchor_5m_maker`,
-    ///   `vol_squeeze_5m_maker`, `elevated_dual/mom/snr`, `beta_diverge_5m_maker`)
-    ///   remain in `managed_strategies()` so `auto-route` actively disables them.
-    /// - 3 canonical directionless pair-discount merge collectors (`pair_*_5m_maker`)
+    /// Canonical asset-agnostic strategy pool routed by macro regime:
+    /// - `Normal` (Calm): verified range core (`obi_pressure`, `reversion_fade`)
+    ///   + `pair_*` merge collectors.
+    /// - `Elevated` (High-Vol): all-weather `obi_pressure` + tight-risk high-vol
+    ///   specialists (`elevated_dual`, `elevated_snr`) + `pair_*` (drops
+    ///   `reversion_fade` to cut volatile bleed while keeping `panic_*` strictly
+    ///   gated to macro `Panic`).
+    /// - `Panic`: 5 canonical `panic_*` makers + `pair_*`.
+    /// - `Unsure`: empty pool (fail-closed).
     pub fn eligible_pool_for_regime(&self) -> Vec<&'static str> {
         match self.level() {
             SpotPanicLevel::Normal => vec![
-                // 2 orthogonal empirically verified +EV core directional strategies
-                "reversion_fade_5m_maker",
                 "obi_pressure_5m_maker",
+                "reversion_fade_5m_maker",
                 // 3 canonical Pair-Discount merge collectors
                 "pair_tight_5m_maker",
                 "pair_mid_5m_maker",
                 "pair_passive_5m_maker",
             ],
             SpotPanicLevel::Elevated => vec![
-                // Verified +EV Elevated specialist (elevated_dual/mom/snr pruned as -EV)
-                "elevated_agree_5m_maker",
-                // 2 orthogonal empirically verified +EV core directional strategies
-                "reversion_fade_5m_maker",
                 "obi_pressure_5m_maker",
+                "elevated_dual_5m_maker",
+                "elevated_snr_5m_maker",
                 // 3 canonical Pair-Discount merge collectors
                 "pair_tight_5m_maker",
                 "pair_mid_5m_maker",
                 "pair_passive_5m_maker",
             ],
             SpotPanicLevel::Panic => vec![
-                // 4 canonical Panic makers (panic_rebound pruned as negative-EV)
-                "panic_crush_5m_maker",
-                "panic_dual_5m_maker",
-                "panic_mom_5m_maker",
+                // 5 canonical Panic makers
                 "panic_lockin_5m_maker",
+                "panic_dual_5m_maker",
+                "panic_rebound_5m_maker",
+                "panic_crush_5m_maker",
+                "panic_mom_5m_maker",
                 // 3 canonical Pair-Discount merge collectors
                 "pair_tight_5m_maker",
                 "pair_mid_5m_maker",
@@ -850,6 +846,18 @@ impl SpotPanicGuard {
             MicroVolTier::Elevated
         } else {
             MicroVolTier::Calm
+        }
+    }
+
+    /// Hysteresis-stabilized 3-minute micro-volatility tier: escalates
+    /// immediately when 180s range crosses `18 bps` / `28 bps`, and holds
+    /// at least `Elevated` for 60s before stepping back down to `Calm`.
+    pub fn effective_micro_vol_tier(&self, now_ms: i64) -> MicroVolTier {
+        let raw = self.micro_vol_tier(now_ms);
+        if raw == MicroVolTier::Calm && now_ms > 0 && now_ms < self.micro_vol_elevated_until_ms {
+            MicroVolTier::Elevated
+        } else {
+            raw
         }
     }
 
@@ -966,21 +974,41 @@ impl SpotPanicGuard {
             .unwrap_or(0)
     }
 
-    /// Live Smart Routing pool combining macro `SpotPanicLevel` with calibrated
-    /// microstructure pattern routing: keeps the empirically verified +EV core
-    /// directional strategies and pair collectors active in `Normal`/`Elevated`
-    /// (filtered by `MarketPattern`), while keeping `panic_*` makers strictly
-    /// gated to macro `SpotPanicLevel::Panic` (avoiding negative-EV slot
-    /// cannibalization from routine 28bps micro-vol spikes).
-    pub fn smart_route_target_pool(&self, _now_ms: i64) -> Vec<&'static str> {
-        let pool = self.eligible_pool_for_regime();
-        if matches!(
-            self.level(),
-            SpotPanicLevel::Normal | SpotPanicLevel::Elevated
-        ) {
-            self.filter_pool_by_pattern(pool)
-        } else {
-            pool
+    /// Live Smart Routing pool combining macro `SpotPanicLevel`, 3-minute
+    /// `effective_micro_vol_tier(now_ms)` (with 60s cooldown hysteresis), and
+    /// microstructure `MarketPattern`:
+    /// - `Unsure` / `Panic`: strict macro fail-closed pools (`panic_*` only in macro `Panic`).
+    /// - `Normal` + Calm micro-vol + non-Trending: calm range pool (`obi_pressure`,
+    ///   `reversion_fade`, `pair_*`), pattern-filtered.
+    /// - `Elevated` OR high micro-vol (`>= 18 bps`) OR `Trending`: drops mean-reversion
+    ///   (`reversion_fade`) and activates `obi_pressure` + `elevated_dual` + `elevated_snr`
+    ///   + `pair_*`, pattern-filtered.
+    pub fn smart_route_target_pool(&self, now_ms: i64) -> Vec<&'static str> {
+        match self.level() {
+            SpotPanicLevel::Unsure | SpotPanicLevel::Panic => self.eligible_pool_for_regime(),
+            SpotPanicLevel::Normal | SpotPanicLevel::Elevated => {
+                let micro_tier = if now_ms > 0 {
+                    self.effective_micro_vol_tier(now_ms)
+                } else {
+                    MicroVolTier::Calm
+                };
+                let high_vol_active = self.level() == SpotPanicLevel::Elevated
+                    || matches!(micro_tier, MicroVolTier::Elevated | MicroVolTier::Panic)
+                    || self.market_pattern() == MarketPattern::Trending;
+                let pool = if high_vol_active {
+                    vec![
+                        "obi_pressure_5m_maker",
+                        "elevated_dual_5m_maker",
+                        "elevated_snr_5m_maker",
+                        "pair_tight_5m_maker",
+                        "pair_mid_5m_maker",
+                        "pair_passive_5m_maker",
+                    ]
+                } else {
+                    self.eligible_pool_for_regime()
+                };
+                self.filter_pool_by_pattern(pool)
+            }
         }
     }
 
@@ -1233,6 +1261,19 @@ impl SpotPanicGuard {
             ring.pop_front();
         }
 
+        let peak = ring
+            .iter()
+            .filter(|(t, _, _)| *t >= cutoff)
+            .map(|(_, _, hi)| *hi)
+            .max();
+        let low = ring
+            .iter()
+            .filter(|(t, _, _)| *t >= cutoff)
+            .map(|(_, lo, _)| *lo)
+            .min();
+        let drop = peak.map_or(Decimal::ZERO, |p| pct_drop(p, price));
+        let rise = low.map_or(Decimal::ZERO, |l| pct_rise(l, price));
+
         // Update 1s-bucketed micro-volatility ring (320s) and causal round-open
         // anchors + whipsaw flip counters for 5m/15m rounds.
         if let Some(px_f) = price.to_f64()
@@ -1302,20 +1343,13 @@ impl SpotPanicGuard {
                     }
                 }
             }
-        }
 
-        let peak = ring
-            .iter()
-            .filter(|(t, _, _)| *t >= cutoff)
-            .map(|(_, _, hi)| *hi)
-            .max();
-        let low = ring
-            .iter()
-            .filter(|(t, _, _)| *t >= cutoff)
-            .map(|(_, lo, _)| *lo)
-            .min();
-        let drop = peak.map_or(Decimal::ZERO, |p| pct_drop(p, price));
-        let rise = low.map_or(Decimal::ZERO, |l| pct_rise(l, price));
+            if self.cross_asset_micro_vol_180s_bps(now_ms) >= MICRO_VOL_ELEVATED_BPS {
+                self.micro_vol_elevated_until_ms = self
+                    .micro_vol_elevated_until_ms
+                    .max(now_ms.saturating_add(60_000));
+            }
+        }
         let move_1m = drop.max(rise);
         if move_1m >= DEFAULT_ASSET_SPIKE_1M_PCT {
             let cd_ms = DEFAULT_ASSET_SPIKE_COOLDOWN_SECS.saturating_mul(1_000);
@@ -1693,9 +1727,15 @@ impl SpotPanicGuard {
         self.refresh_market_pattern(now_ms);
     }
 
+    fn is_high_vol_specialist(strategy: &str) -> bool {
+        strategy.starts_with("elevated_") || strategy.starts_with("panic_")
+    }
+
     /// Returns `Some(reason)` when an opening BUY price exceeds the high-vol
-    /// entry cap (`high_vol_max_entry_px`, default `0.85`) during `Elevated` or
-    /// `Panic` regimes. Normal regime and exits are never blocked here.
+    /// entry cap (`high_vol_max_entry_px`, default `0.92`) during `Elevated` or
+    /// `Panic` regimes, or unconditionally for `elevated_*` / `panic_*`
+    /// high-vol specialists (including when activated via 3m micro-vol in macro
+    /// `Normal`). Exits and `pair_*` collectors are never blocked here.
     pub fn blocks_high_vol_entry_price(&self, price: Decimal, strategy: &str) -> Option<String> {
         if !self.cfg.enabled || !self.auto_route || strategy.starts_with("pair_") {
             return None;
@@ -1704,10 +1744,11 @@ impl SpotPanicGuard {
         if cap <= Decimal::ZERO || cap >= Decimal::ONE {
             return None;
         }
-        if !matches!(
+        let applies = matches!(
             self.level(),
             SpotPanicLevel::Elevated | SpotPanicLevel::Panic
-        ) {
+        ) || Self::is_high_vol_specialist(strategy);
+        if !applies {
             return None;
         }
         if price > cap {
@@ -1722,8 +1763,10 @@ impl SpotPanicGuard {
     /// Returns `Some(reason)` when a Smart-Routed directional opening BUY price
     /// exceeds `smart_route_max_entry_px` (default `0.65`, env
     /// `BK_SMART_ROUTE_MAX_ENTRY_PX`; `0` or `>= 1` disables).
-    /// Exempts pair collectors, passive market makers, atomic batches, and
-    /// strict `HighConvictionConfig` mode.
+    /// Exempts pair collectors, passive market makers, atomic batches,
+    /// high-vol specialists (`elevated_*` / `panic_*`, which are capped by
+    /// `high_vol_max_entry_px = 0.92` + `payoff_size_scale`), and strict
+    /// `HighConvictionConfig` mode.
     pub fn blocks_smart_route_entry_price(&self, price: Decimal, strategy: &str) -> Option<String> {
         if !self.cfg.enabled || !self.auto_route || self.cfg.high_conviction.enabled {
             return None;
@@ -1733,6 +1776,7 @@ impl SpotPanicGuard {
             return None;
         }
         if strategy.starts_with("pair_")
+            || Self::is_high_vol_specialist(strategy)
             || strategy == "atomic_batch"
             || strategy == "passive_market_maker"
             || strategy.contains("market_maker")
