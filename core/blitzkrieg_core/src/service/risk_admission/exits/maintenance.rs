@@ -91,8 +91,15 @@ impl Core {
             }
             if had_transition && self.spot_panic_guard.auto_route_enabled() {
                 self.spot_panic_guard.take_pattern_changed();
+                self.spot_panic_guard.take_micro_vol_tier_changed();
                 self.last_auto_route_rebalance_ms = now_ms;
                 let _ = self.apply_auto_strategy_routing("regime_transition", now_ms);
+            } else if self.spot_panic_guard.take_micro_vol_tier_changed()
+                && self.spot_panic_guard.auto_route_enabled()
+            {
+                self.spot_panic_guard.take_pattern_changed();
+                self.last_auto_route_rebalance_ms = now_ms;
+                let _ = self.apply_auto_strategy_routing("micro_vol_transition", now_ms);
             } else if self.spot_panic_guard.take_pattern_changed()
                 && self.spot_panic_guard.auto_route_enabled()
             {
