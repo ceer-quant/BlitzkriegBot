@@ -40,6 +40,7 @@ use polymarket_client_sdk_v2::ws::config::Config as WsConfig;
 use reqwest::header::{ACCEPT, ACCEPT_LANGUAGE};
 use rust_decimal::Decimal;
 use sha2::Sha256;
+use std::collections::HashSet;
 use std::str::FromStr;
 use tokio::sync::{mpsc, oneshot};
 
@@ -50,6 +51,11 @@ const SWEEP_UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWeb
 
 /// Polymarket CLOB terminal pagination cursor (base64 for "-1").
 const TERMINAL_CURSOR: &str = "LTE=";
+
+/// Hard upper bound on cursor pages walked in a single REST reconciliation sweep.
+/// Fails closed if the venue keeps returning non-terminal cursors past this cap
+/// so a broken cursor stream neither loops forever nor returns a partial snapshot.
+const MAX_SWEEP_PAGES: usize = 100;
 
 pub(crate) const DEFAULT_WS_URL: &str = "wss://ws-subscriptions-clob.polymarket.com";
 
@@ -1133,12 +1139,55 @@ async fn sdk_snapshot(
     signer_checksum: &str,
     funder_checksum: &str,
 ) -> CoreResult<(Vec<String>, Vec<VenueTradeInfo>)> {
-    let open = l2_get_json(http, host_url, creds, signer_checksum, "/data/orders").await?;
-    let open_ids = parse_open_orders(&open);
+    let order_pages = l2_get_all_pages(
+        http,
+        host_url,
+        creds,
+        signer_checksum,
+        "/data/orders",
+        MAX_SWEEP_PAGES,
+    )
+    .await?;
+    let mut open_ids = Vec::new();
+    let mut seen_open_ids = HashSet::new();
+    for page in &order_pages {
+        for id in parse_open_orders(page) {
+            if seen_open_ids.insert(id.clone()) {
+                open_ids.push(id);
+            }
+        }
+    }
 
-    let page = l2_get_json(http, host_url, creds, signer_checksum, "/data/trades").await?;
+    let trade_pages = l2_get_all_pages(
+        http,
+        host_url,
+        creds,
+        signer_checksum,
+        "/data/trades",
+        MAX_SWEEP_PAGES,
+    )
+    .await?;
     let our_key = creds.key().to_string();
-    let (trades, unattributed) = parse_trades(&page, &our_key, funder_checksum);
+    let mut trades = Vec::new();
+    let mut seen_trades = HashSet::new();
+    let mut unattributed = 0usize;
+    for page in &trade_pages {
+        let (page_trades, page_unattributed) = parse_trades(page, &our_key, funder_checksum);
+        unattributed += page_unattributed;
+        for trade in page_trades {
+            // Live cursor pagination can shift rows across page boundaries;
+            // deduplicate by stable (venue_order_id, trade_id, maker) when trade_id is present.
+            let is_new = trade.trade_id.is_empty()
+                || seen_trades.insert((
+                    trade.venue_order_id.clone(),
+                    trade.trade_id.clone(),
+                    trade.maker,
+                ));
+            if is_new {
+                trades.push(trade);
+            }
+        }
+    }
     if unattributed > 0 {
         eprintln!(
             "polymarket-extension: sweep: {unattributed} maker leg(s) proved no ownership \
@@ -1151,12 +1200,82 @@ async fn sdk_snapshot(
 /// Whether a Polymarket CLOB `next_cursor` marks end-of-pagination.
 /// Polymarket returns `"LTE="` (base64 for `"-1"`) or empty string at the end;
 /// passing `next_cursor=LTE=` back to `/data/orders` returns HTTP 400.
-#[allow(dead_code)]
 fn is_terminal_cursor(cursor: Option<&str>) -> bool {
     match cursor.map(str::trim) {
         None | Some("") => true,
         Some(c) => c.eq_ignore_ascii_case(TERMINAL_CURSOR),
     }
+}
+
+/// Extract the next non-terminal pagination cursor from a CLOB page response.
+/// Fails closed if `next_cursor` is present with a non-string, non-null JSON type.
+fn next_page_cursor(page: &serde_json::Value, path: &str) -> CoreResult<Option<String>> {
+    match page.get("next_cursor") {
+        None | Some(serde_json::Value::Null) => Ok(None),
+        Some(serde_json::Value::String(raw)) => {
+            let trimmed = raw.trim();
+            if is_terminal_cursor(Some(trimmed)) {
+                Ok(None)
+            } else {
+                Ok(Some(trimmed.to_string()))
+            }
+        }
+        Some(other) => Err(CoreError::new(
+            CoreErrorCode::VenueError,
+            format!("sweep {path}: non-string next_cursor ({other})"),
+        )),
+    }
+}
+
+/// Walk every cursor page of a paginated CLOB L2 GET endpoint until a terminal
+/// cursor (`""`, absent, or `"LTE="`) is returned.
+///
+/// Fails closed on any page fetch/decode error, repeated cursor loop, or
+/// exceeded page cap so reconciliation never treats a partial snapshot as the
+/// complete venue state.
+async fn l2_get_all_pages(
+    http: &reqwest::Client,
+    host_url: &str,
+    creds: &Credentials,
+    signer_checksum: &str,
+    path: &str,
+    max_pages: usize,
+) -> CoreResult<Vec<serde_json::Value>> {
+    let mut pages = Vec::new();
+    let mut cursor: Option<String> = None;
+    let mut seen_cursors: HashSet<String> = HashSet::new();
+    loop {
+        let page = l2_get_json_page(
+            http,
+            host_url,
+            creds,
+            signer_checksum,
+            path,
+            cursor.as_deref(),
+        )
+        .await?;
+        let next = next_page_cursor(&page, path)?;
+        pages.push(page);
+        let Some(next_cursor) = next else {
+            break;
+        };
+        if !seen_cursors.insert(next_cursor.clone()) {
+            return Err(CoreError::new(
+                CoreErrorCode::VenueError,
+                format!("sweep {path}: pagination cursor loop ({next_cursor})"),
+            ));
+        }
+        if pages.len() >= max_pages {
+            return Err(CoreError::new(
+                CoreErrorCode::VenueError,
+                format!(
+                    "sweep {path}: pagination exceeded {max_pages}-page cap (next_cursor={next_cursor})"
+                ),
+            ));
+        }
+        cursor = Some(next_cursor);
+    }
+    Ok(pages)
 }
 
 /// Extract LIVE order ids from a raw `/data/orders` JSON page without failing
@@ -1281,15 +1400,30 @@ fn sweep_url(host_url: &str, path: &str) -> String {
     format!("{}{path}", host_url.trim_end_matches('/'))
 }
 
-/// One L2-signed GET against the CLOB, returning the raw JSON body.
-/// Uses the calibrated local clock via `CLOCK_GUARD` when within skew bounds,
-/// falling back to `GET /time` only when server-time signing is required.
+/// One L2-signed GET against the CLOB (first page, no cursor), returning raw JSON.
 async fn l2_get_json(
     http: &reqwest::Client,
     host_url: &str,
     creds: &Credentials,
     signer_checksum: &str,
     path: &str,
+) -> CoreResult<serde_json::Value> {
+    l2_get_json_page(http, host_url, creds, signer_checksum, path, None).await
+}
+
+/// One L2-signed GET against the CLOB with an optional `next_cursor` query param.
+///
+/// Uses the calibrated local clock via `CLOCK_GUARD` when within skew bounds,
+/// falling back to `GET /time` only when server-time signing is required.
+/// Per Polymarket L2 auth spec, `POLY_SIGNATURE` signs ONLY the bare request
+/// `path` (e.g. `/data/orders`), never the `?next_cursor=...` query string.
+async fn l2_get_json_page(
+    http: &reqwest::Client,
+    host_url: &str,
+    creds: &Credentials,
+    signer_checksum: &str,
+    path: &str,
+    cursor: Option<&str>,
 ) -> CoreResult<serde_json::Value> {
     let ts = if !crate::clock_guard::CLOCK_GUARD.use_server_time()
         && let Some(offset_ms) = crate::clock_guard::CLOCK_GUARD.last_offset_ms()
@@ -1338,9 +1472,11 @@ async fn l2_get_json(
         ts.to_string().parse().expect("POLY_TIMESTAMP"),
     );
 
-    let resp = http
-        .get(sweep_url(host_url, path))
-        .headers(headers)
+    let mut req = http.get(sweep_url(host_url, path)).headers(headers);
+    if let Some(c) = cursor {
+        req = req.query(&[("next_cursor", c)]);
+    }
+    let resp = req
         .send()
         .await
         .map_err(|e| CoreError::new(CoreErrorCode::VenueError, format!("sweep {path}: {e}")))?;
@@ -1976,5 +2112,412 @@ mod tests {
         let fok =
             map_sdk_err("order couldn't be fully filled. FOK orders are fully filled or killed.");
         assert_eq!(fok.code, CoreErrorCode::WouldCross);
+    }
+
+    #[derive(Clone, Debug)]
+    struct RecordedReq {
+        path: String,
+        cursor: Option<String>,
+        signature: Option<String>,
+        timestamp: Option<String>,
+    }
+
+    fn percent_decode(raw: &str) -> String {
+        let bytes = raw.as_bytes();
+        let mut out = Vec::with_capacity(bytes.len());
+        let mut i = 0;
+        while i < bytes.len() {
+            if bytes[i] == b'%'
+                && i + 2 < bytes.len()
+                && let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3])
+                && let Ok(val) = u8::from_str_radix(hex, 16)
+            {
+                out.push(val);
+                i += 3;
+                continue;
+            }
+            out.push(bytes[i]);
+            i += 1;
+        }
+        String::from_utf8_lossy(&out).into_owned()
+    }
+
+    fn parse_next_cursor(query: Option<&str>) -> Option<String> {
+        query?.split('&').find_map(|pair| {
+            let (k, v) = pair.split_once('=')?;
+            (k == "next_cursor").then(|| percent_decode(v))
+        })
+    }
+
+    fn expected_l2_sig(secret_b64: &str, ts: &str, bare_path: &str) -> String {
+        let decoded = URL_SAFE.decode(secret_b64).expect("decode test secret");
+        let mut mac = Hmac::<Sha256>::new_from_slice(&decoded).expect("hmac key");
+        mac.update(format!("{ts}GET{bare_path}").as_bytes());
+        URL_SAFE.encode(mac.finalize().into_bytes())
+    }
+
+    fn test_credentials() -> (Credentials, String) {
+        let secret = URL_SAFE.encode(b"polymarket-test-hmac-secret-32b!");
+        let creds = Credentials::new(
+            ApiKey::from_str(OUR_KEY).expect("uuid"),
+            secret.clone(),
+            "test-passphrase".to_string(),
+        );
+        (creds, secret)
+    }
+
+    async fn spawn_mock_clob<F>(
+        handler: F,
+    ) -> (
+        String,
+        std::sync::Arc<std::sync::Mutex<Vec<RecordedReq>>>,
+        tokio::task::JoinHandle<()>,
+    )
+    where
+        F: Fn(&str, Option<&str>) -> (u16, String) + Send + Sync + 'static,
+    {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind loopback");
+        let addr = listener.local_addr().expect("local addr");
+        let recorded = std::sync::Arc::new(std::sync::Mutex::new(Vec::<RecordedReq>::new()));
+        let recorded_bg = recorded.clone();
+        let handler = std::sync::Arc::new(handler);
+
+        let task = tokio::spawn(async move {
+            loop {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let recorded_req = recorded_bg.clone();
+                let handler_req = handler.clone();
+                tokio::spawn(async move {
+                    let mut buf = Vec::with_capacity(2048);
+                    let mut tmp = [0u8; 1024];
+                    loop {
+                        let Ok(n) = stream.read(&mut tmp).await else {
+                            return;
+                        };
+                        if n == 0 {
+                            break;
+                        }
+                        buf.extend_from_slice(&tmp[..n]);
+                        if buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                            break;
+                        }
+                    }
+                    let req_text = String::from_utf8_lossy(&buf);
+                    let mut lines = req_text.split("\r\n");
+                    let first = lines.next().unwrap_or_default();
+                    let target = first.split_whitespace().nth(1).unwrap_or("/");
+                    let (path, query) = match target.split_once('?') {
+                        Some((p, q)) => (p.to_string(), Some(q)),
+                        None => (target.to_string(), None),
+                    };
+                    let cursor = parse_next_cursor(query);
+                    let mut signature = None;
+                    let mut timestamp = None;
+                    for line in lines {
+                        if line.is_empty() {
+                            break;
+                        }
+                        if let Some((name, val)) = line.split_once(':') {
+                            if name.eq_ignore_ascii_case("poly_signature") {
+                                signature = Some(val.trim().to_string());
+                            } else if name.eq_ignore_ascii_case("poly_timestamp") {
+                                timestamp = Some(val.trim().to_string());
+                            }
+                        }
+                    }
+                    recorded_req.lock().unwrap().push(RecordedReq {
+                        path: path.clone(),
+                        cursor: cursor.clone(),
+                        signature,
+                        timestamp,
+                    });
+                    let (status, body) = if path == "/time" {
+                        (200, "1700000000".to_string())
+                    } else {
+                        handler_req(&path, cursor.as_deref())
+                    };
+                    let reason = if status == 200 { "OK" } else { "ERROR" };
+                    let resp = format!(
+                        "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                    let _ = stream.shutdown().await;
+                });
+            }
+        });
+
+        (format!("http://{addr}/"), recorded, task)
+    }
+
+    #[tokio::test]
+    async fn sdk_snapshot_paginates_orders_and_trades_deduplicates_and_signs_bare_path() {
+        let (creds, secret) = test_credentials();
+        let (host_url, recorded, server) = spawn_mock_clob(|path, cursor| match (path, cursor) {
+            ("/data/orders", None) => (
+                200,
+                serde_json::json!({
+                    "data": [
+                        { "id": "ord-1", "status": "LIVE", "price": "0.51" },
+                        { "id": "ord-cancelled", "status": "CANCELLED" },
+                        { "id": "ord-2", "status": "LIVE", "price": "0.49" }
+                    ],
+                    "next_cursor": "Mg=="
+                })
+                .to_string(),
+            ),
+            // Intermediate empty/short page with a valid non-terminal cursor must keep paging.
+            ("/data/orders", Some("Mg==")) => (
+                200,
+                serde_json::json!({
+                    "data": [],
+                    "next_cursor": "NA=="
+                })
+                .to_string(),
+            ),
+            ("/data/orders", Some("NA==")) => (
+                200,
+                serde_json::json!({
+                    "data": [
+                        { "id": "ord-2", "status": "LIVE", "price": "0.49" },
+                        { "id": "ord-3", "status": "LIVE", "price": "", "original_size": "" },
+                        { "id": "ord-4", "status": "live", "price": "0.42" }
+                    ],
+                    "next_cursor": "LTE="
+                })
+                .to_string(),
+            ),
+            ("/data/trades", None) => (
+                200,
+                serde_json::json!({
+                    "data": [
+                        {
+                            "id": "tr-1",
+                            "status": "MATCHED",
+                            "side": "BUY",
+                            "match_time": "100",
+                            "trader_side": "TAKER",
+                            "taker_order_id": "ord-taker-1",
+                            "size": "10",
+                            "price": "0.55",
+                            "asset_id": "111",
+                            "maker_orders": [
+                                {
+                                    "order_id": "ord-stranger",
+                                    "owner": STRANGER,
+                                    "matched_amount": "10",
+                                    "price": "0.55",
+                                    "asset_id": "111"
+                                }
+                            ]
+                        }
+                    ],
+                    "next_cursor": "dDI="
+                })
+                .to_string(),
+            ),
+            ("/data/trades", Some("dDI=")) => (
+                200,
+                serde_json::json!({
+                    "data": [
+                        // Duplicate of page-1 fill shifted across cursor boundary
+                        {
+                            "id": "tr-1",
+                            "status": "MATCHED",
+                            "side": "BUY",
+                            "match_time": "100",
+                            "trader_side": "TAKER",
+                            "taker_order_id": "ord-taker-1",
+                            "size": "10",
+                            "price": "0.55",
+                            "asset_id": "111"
+                        },
+                        // Empty decimals tolerated and skipped cleanly
+                        {
+                            "id": "tr-empty",
+                            "status": "MATCHED",
+                            "side": "SELL",
+                            "match_time": "101",
+                            "trader_side": "TAKER",
+                            "taker_order_id": "ord-empty",
+                            "size": "",
+                            "price": "",
+                            "asset_id": "111"
+                        }
+                    ],
+                    "next_cursor": "dDM="
+                })
+                .to_string(),
+            ),
+            ("/data/trades", Some("dDM=")) => (
+                200,
+                serde_json::json!({
+                    "data": [
+                        {
+                            "id": "tr-2",
+                            "status": "CONFIRMED",
+                            "side": "SELL",
+                            "match_time": "200",
+                            "trader_side": "MAKER",
+                            "asset_id": "222",
+                            "maker_orders": [
+                                {
+                                    "order_id": "ord-maker-2",
+                                    "owner": OUR_KEY,
+                                    "matched_amount": "8",
+                                    "price": "0.40",
+                                    "asset_id": "222"
+                                }
+                            ]
+                        }
+                    ],
+                    "next_cursor": ""
+                })
+                .to_string(),
+            ),
+            other => (400, format!(r#"{{"error":"unexpected {other:?}"}}"#)),
+        })
+        .await;
+
+        let http = reqwest::Client::builder().no_proxy().build().unwrap();
+        let (open_ids, trades) = sdk_snapshot(&http, &host_url, &creds, FUNDER, FUNDER)
+            .await
+            .expect("multi-page snapshot succeeds");
+        server.abort();
+
+        assert_eq!(open_ids, vec!["ord-1", "ord-2", "ord-3", "ord-4"]);
+        assert_eq!(trades.len(), 2, "cross-page duplicate trade deduplicated");
+        assert_eq!(trades[0].trade_id, "tr-1");
+        assert_eq!(trades[0].venue_order_id, "ord-taker-1");
+        assert_eq!(trades[1].trade_id, "tr-2:ord-maker-2");
+        assert_eq!(trades[1].venue_order_id, "ord-maker-2");
+        assert_eq!(trades[1].side, Side::Buy);
+
+        let reqs = recorded.lock().unwrap();
+        let data_reqs: Vec<&RecordedReq> = reqs
+            .iter()
+            .filter(|r| r.path == "/data/orders" || r.path == "/data/trades")
+            .collect();
+        assert_eq!(data_reqs.len(), 6, "3 order pages + 3 trade pages");
+        for req in &data_reqs {
+            assert_ne!(
+                req.cursor.as_deref(),
+                Some("LTE="),
+                "terminal cursor LTE= must never be sent back to CLOB"
+            );
+            let ts = req.timestamp.as_deref().expect("POLY_TIMESTAMP");
+            let sig = req.signature.as_deref().expect("POLY_SIGNATURE");
+            assert_eq!(
+                sig,
+                expected_l2_sig(&secret, ts, &req.path),
+                "L2 HMAC must sign bare path {} without next_cursor query",
+                req.path
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn sdk_snapshot_fails_closed_on_later_page_http_error() {
+        let (creds, _secret) = test_credentials();
+        let (host_url, _recorded, server) = spawn_mock_clob(|path, cursor| match (path, cursor) {
+            ("/data/orders", None) => (
+                200,
+                serde_json::json!({
+                    "data": [{ "id": "ord-1", "status": "LIVE" }],
+                    "next_cursor": "c2"
+                })
+                .to_string(),
+            ),
+            ("/data/orders", Some("c2")) => (500, r#"{"error":"upstream timeout"}"#.to_string()),
+            _ => (200, r#"{"data":[],"next_cursor":"LTE="}"#.to_string()),
+        })
+        .await;
+
+        let http = reqwest::Client::builder().no_proxy().build().unwrap();
+        let err = sdk_snapshot(&http, &host_url, &creds, FUNDER, FUNDER)
+            .await
+            .expect_err("page-2 failure must fail closed rather than returning partial page 1");
+        server.abort();
+        assert_eq!(err.code, CoreErrorCode::VenueError);
+        assert!(err.message.contains("500"), "unexpected error: {err:?}");
+    }
+
+    #[tokio::test]
+    async fn sdk_snapshot_fails_closed_on_cursor_loop() {
+        let (creds, _secret) = test_credentials();
+        let (host_url, _recorded, server) = spawn_mock_clob(|path, cursor| match (path, cursor) {
+            ("/data/orders", None) => (
+                200,
+                serde_json::json!({
+                    "data": [{ "id": "ord-1", "status": "LIVE" }],
+                    "next_cursor": "loop-cur"
+                })
+                .to_string(),
+            ),
+            ("/data/orders", Some("loop-cur")) => (
+                200,
+                serde_json::json!({
+                    "data": [{ "id": "ord-2", "status": "LIVE" }],
+                    "next_cursor": "loop-cur"
+                })
+                .to_string(),
+            ),
+            _ => (200, r#"{"data":[],"next_cursor":"LTE="}"#.to_string()),
+        })
+        .await;
+
+        let http = reqwest::Client::builder().no_proxy().build().unwrap();
+        let err = sdk_snapshot(&http, &host_url, &creds, FUNDER, FUNDER)
+            .await
+            .expect_err("repeated cursor must fail closed");
+        server.abort();
+        assert_eq!(err.code, CoreErrorCode::VenueError);
+        assert!(
+            err.message.contains("cursor loop"),
+            "unexpected error: {err:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn l2_get_all_pages_enforces_page_cap_and_allows_terminal_on_last_page() {
+        let (creds, _secret) = test_credentials();
+        let (host_url, _recorded, server) = spawn_mock_clob(|path, cursor| match (path, cursor) {
+            ("/data/orders", None) => (
+                200,
+                serde_json::json!({ "data": [], "next_cursor": "p2" }).to_string(),
+            ),
+            ("/data/orders", Some("p2")) => (
+                200,
+                serde_json::json!({ "data": [], "next_cursor": "p3" }).to_string(),
+            ),
+            ("/data/orders", Some("p3")) => (
+                200,
+                serde_json::json!({ "data": [], "next_cursor": "LTE=" }).to_string(),
+            ),
+            _ => (404, "{}".to_string()),
+        })
+        .await;
+
+        let http = reqwest::Client::builder().no_proxy().build().unwrap();
+        let err = l2_get_all_pages(&http, &host_url, &creds, FUNDER, "/data/orders", 2)
+            .await
+            .expect_err("non-terminal cursor on page 2 with max_pages=2 must fail closed");
+        assert_eq!(err.code, CoreErrorCode::VenueError);
+        assert!(
+            err.message.contains("2-page cap"),
+            "unexpected error: {err:?}"
+        );
+
+        let pages = l2_get_all_pages(&http, &host_url, &creds, FUNDER, "/data/orders", 3)
+            .await
+            .expect("terminal cursor on page 3 with max_pages=3 must succeed");
+        server.abort();
+        assert_eq!(pages.len(), 3);
     }
 }
