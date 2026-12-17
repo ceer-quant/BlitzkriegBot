@@ -1121,7 +1121,7 @@ mod auto_route_tests {
         assert!(!preview_normal.contains(&"passive_market_maker".to_string()));
         assert!(!preview_normal.contains(&"unmanaged_custom_lab".to_string()));
         assert!(!preview_normal.contains(&"trend_pullback_5m_maker".to_string()));
-        assert!(!preview_normal.contains(&"late_drift_5m_maker".to_string()));
+        assert!(preview_normal.contains(&"late_drift_5m_maker".to_string()));
         assert!(preview_normal.contains(&"reversion_fade_5m_maker".to_string()));
         assert!(preview_normal.contains(&"obi_pressure_5m_maker".to_string()));
         assert!(!preview_normal.contains(&"btc_lead_lag_5m_taker".to_string()));

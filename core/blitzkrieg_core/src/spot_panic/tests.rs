@@ -253,11 +253,15 @@ fn managed_strategies_pool_reaches_24_without_duplicates() {
     );
     assert!(unique.contains("passive_market_maker"));
 
-    // Normal regime: 2 verified +EV core directional + 3 Pair = 5
+    // Normal regime: 3 verified +EV core directional + 3 Pair = 6
     // (pruned strategies and passive_market_maker stay in managed_strategies
     // so auto-routing actively disables them)
-    assert_eq!(g.recommended_strategies().len(), 5);
-    assert_eq!(g.eligible_pool_for_regime().len(), 5);
+    assert_eq!(g.recommended_strategies().len(), 6);
+    assert_eq!(g.eligible_pool_for_regime().len(), 6);
+    assert!(
+        g.eligible_pool_for_regime()
+            .contains(&"late_drift_5m_maker")
+    );
     for pruned in [
         "passive_market_maker",
         "squeeze_fade_5m_maker",
@@ -265,7 +269,6 @@ fn managed_strategies_pool_reaches_24_without_duplicates() {
         "beta_diverge_5m_maker",
         "mid_snapback_5m_maker",
         "trend_pullback_5m_maker",
-        "late_drift_5m_maker",
         "consensus_fade_5m_maker",
         "btc_lead_lag_5m_taker",
         "vol_squeeze_5m_maker",

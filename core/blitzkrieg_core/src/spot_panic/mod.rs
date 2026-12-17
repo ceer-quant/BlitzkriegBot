@@ -723,6 +723,7 @@ impl SpotPanicGuard {
             SpotPanicLevel::Normal => vec![
                 "obi_pressure_5m_maker",
                 "reversion_fade_5m_maker",
+                "late_drift_5m_maker",
                 // 3 canonical Pair-Discount merge collectors
                 "pair_tight_5m_maker",
                 "pair_mid_5m_maker",
@@ -1777,6 +1778,7 @@ impl SpotPanicGuard {
         }
         if strategy.starts_with("pair_")
             || Self::is_high_vol_specialist(strategy)
+            || strategy == "late_drift_5m_maker"
             || strategy == "atomic_batch"
             || strategy == "passive_market_maker"
             || strategy.contains("market_maker")
