@@ -292,93 +292,6 @@ fn beta_diverge_fires_on_idiosyncratic_move_and_stays_silent_on_correlated_baske
 }
 
 #[test]
-fn btc_anchor_lag_fires_on_lagging_alt_stays_silent_on_btc_and_honors_thesis_death() {
-    let mut a = load_adapter("btc_anchor_lag_5m_maker");
-    let exp = BASE_MS + 300_000;
-    let markets = all_four_markets(exp);
-    a.on_round(SLOT, 200, BASE_MS + 100_000);
-
-    let mut books = HashMap::new();
-    for m in &markets {
-        books.insert(
-            m.up_token_id.clone(),
-            make_book(
-                &m.up_token_id,
-                dec!(0.54),
-                dec!(0.55),
-                dec!(300),
-                dec!(300),
-                BASE_MS + 100_000,
-            ),
-        );
-        books.insert(
-            m.down_token_id.clone(),
-            make_book(
-                &m.down_token_id,
-                dec!(0.44),
-                dec!(0.45),
-                dec!(300),
-                dec!(300),
-                BASE_MS + 100_000,
-            ),
-        );
-    }
-
-    let fresh = |t: &str| books.get(t).cloned();
-
-    // Seed 15s flat baseline across all 4 assets.
-    for sec in [0, 5, 10] {
-        let ts = BASE_MS + 100_000 + sec * 1_000;
-        a.on_spot("BTC:RAW", dec!(60000), ts);
-        a.on_spot("ETH:RAW", dec!(3000), ts);
-        a.on_spot("SOL:RAW", dec!(150), ts);
-        a.on_spot("XRP:RAW", dec!(2.00), ts);
-        feed_books(&mut a, &books, ts);
-        let cands = a.find_candidates(&StrategyCtx::new(&markets, SLOT, 200 - sec, ts, &fresh));
-        assert!(cands.is_empty(), "flat baseline must not fire");
-    }
-
-    // BTC surges +12 bps (60000 -> 60072).
-    // ETH already caught up (+10 bps -> lag_gap = 2 bps < 6 bps -> skip).
-    // SOL lags (+2 bps, r5 >= 0 -> lag_gap = 10 bps >= 6 bps -> FIRE).
-    // XRP drops (-3 bps -> r5 < 0 adverse -> skip).
-    // BTC itself is the anchor and must never be traded.
-    let ts_fire = BASE_MS + 114_000;
-    a.on_spot("BTC:RAW", dec!(60072), ts_fire); // +12 bps
-    a.on_spot("ETH:RAW", dec!(3003.0), ts_fire); // +10 bps (caught up)
-    a.on_spot("SOL:RAW", dec!(150.03), ts_fire); // +2 bps (lagging, non-adverse)
-    a.on_spot("XRP:RAW", dec!(1.9994), ts_fire); // -3 bps (adverse 5s)
-    feed_books(&mut a, &books, ts_fire);
-    let cands = a.find_candidates(&StrategyCtx::new(&markets, SLOT, 186, ts_fire, &fresh));
-    assert_eq!(cands.len(), 1, "only lagging SOL should fire: {cands:?}");
-    assert_eq!(cands[0].token_id, "tok-sol-up");
-
-    // Thesis death: BTC reverses decisively (r15 <= -8 bps and r5 <= -3 bps).
-    let held = vec![HeldPosition {
-        strategy: "btc_anchor_lag_5m_maker".into(),
-        account_id: default_account_id().to_string(),
-        condition_id: "cond-sol".into(),
-        token_id: "tok-sol-up".into(),
-        direction: "up".into(),
-        shares: "10".into(),
-        entry_price: "0.55".into(),
-        round_slot: SLOT,
-    }];
-    let ts_rev = ts_fire + 4_000;
-    a.on_spot("BTC:RAW", dec!(59940), ts_rev); // -10 bps vs 60000 and -22 bps vs 60072
-    let _ = a.find_candidates(
-        &StrategyCtx::new(&markets, SLOT, 182, ts_rev, &fresh).with_positions(&held),
-    );
-    let exits = a.take_exit_intents();
-    assert!(
-        exits
-            .iter()
-            .any(|e| e.reason == "thesis_death_exit" && e.token_id == "tok-sol-up"),
-        "BTC anchor reversal must trigger thesis_death_exit: {exits:?}"
-    );
-}
-
-#[test]
 fn ask_exhaustion_fires_on_thin_ask_absorption_skips_extreme_obi_and_honors_thesis_death() {
     let mut a = load_adapter("ask_exhaustion_5m_maker");
     let exp = BASE_MS + 300_000;
@@ -504,46 +417,50 @@ fn ask_exhaustion_fires_on_thin_ask_absorption_skips_extreme_obi_and_honors_thes
 }
 
 #[test]
-fn ported_v045_top3_makers_load_and_fire_on_synchronized_high_vol_impulse() {
+fn high_vol_and_mined_replacement_makers_load_and_fire_on_impulse_and_panic_drop() {
     let exp = BASE_MS + 300_000;
     let markets = all_four_markets(exp);
-    let mut books = HashMap::new();
-    for m in &markets {
-        books.insert(
-            m.up_token_id.clone(),
-            make_book(
-                &m.up_token_id,
-                dec!(0.58),
-                dec!(0.59),
-                dec!(300),
-                dec!(300),
-                BASE_MS + 100_000,
-            ),
-        );
-        books.insert(
-            m.down_token_id.clone(),
-            make_book(
-                &m.down_token_id,
-                dec!(0.40),
-                dec!(0.41),
-                dec!(300),
-                dec!(300),
-                BASE_MS + 100_000,
-            ),
-        );
-    }
-    let fresh = |t: &str| books.get(t).cloned();
+    let make_books = |ts: i64| {
+        let mut books = HashMap::new();
+        for m in &markets {
+            books.insert(
+                m.up_token_id.clone(),
+                make_book(
+                    &m.up_token_id,
+                    dec!(0.59),
+                    dec!(0.60),
+                    dec!(300),
+                    dec!(300),
+                    ts,
+                ),
+            );
+            books.insert(
+                m.down_token_id.clone(),
+                make_book(
+                    &m.down_token_id,
+                    dec!(0.39),
+                    dec!(0.40),
+                    dec!(300),
+                    dec!(300),
+                    ts,
+                ),
+            );
+        }
+        books
+    };
 
     for name in [
-        "elevated_4asset_vol_sync_maker",
-        "panic_early_btc_eth_shock_maker",
         "elevated_vol_breakout_maker",
+        "mined_mid_spot_accel",
+        "mined_panic_flight_winner_g1_1",
     ] {
         let mut a = load_adapter(name);
         a.on_round(SLOT, 200, BASE_MS + 100_000);
         // Seed round open & flat baseline across 4 assets.
         for sec in [0, 5, 10] {
             let ts = BASE_MS + 100_000 + sec * 1_000;
+            let books = make_books(ts);
+            let fresh = |t: &str| books.get(t).cloned();
             a.on_spot("BTC", dec!(60000), ts);
             a.on_spot("ETH", dec!(3000), ts);
             a.on_spot("SOL", dec!(150), ts);
@@ -553,30 +470,84 @@ fn ported_v045_top3_makers_load_and_fire_on_synchronized_high_vol_impulse() {
             assert!(cands.is_empty(), "{name} must stay silent on flat baseline");
         }
 
-        // Synchronized +22 bps impulse across all 4 assets (satisfies vol60 >= 18,
-        // aligned5 == 4, btc_sr15/eth_sr15 >= 10, sr15 >= 10, sr5 >= 3, s_open >= 10).
+        // Synchronized +30 bps impulse across all 4 assets (satisfies vol60 >= 27,
+        // sr15 >= 10, sr5 >= 3, s_open >= 10). Collect across both impulse ticks
+        // since lower-threshold strategies (e.g. mined_mid_spot_accel at +10 bps)
+        // fire on the first step and consume their 1/round entry quota.
         let ts_mid = BASE_MS + 112_000;
-        a.on_spot("BTC", dec!(60060), ts_mid);
-        a.on_spot("ETH", dec!(3003.0), ts_mid);
-        a.on_spot("SOL", dec!(150.15), ts_mid);
-        a.on_spot("XRP", dec!(2.0020), ts_mid);
-        feed_books(&mut a, &books, ts_mid);
-        let _ = a.find_candidates(&StrategyCtx::new(&markets, SLOT, 188, ts_mid, &fresh));
+        let books_mid = make_books(ts_mid);
+        let fresh_mid = |t: &str| books_mid.get(t).cloned();
+        a.on_spot("BTC", dec!(60090), ts_mid);
+        a.on_spot("ETH", dec!(3004.5), ts_mid);
+        a.on_spot("SOL", dec!(150.225), ts_mid);
+        a.on_spot("XRP", dec!(2.0030), ts_mid);
+        feed_books(&mut a, &books_mid, ts_mid);
+        let mut cands =
+            a.find_candidates(&StrategyCtx::new(&markets, SLOT, 188, ts_mid, &fresh_mid));
 
         let ts_fire = BASE_MS + 115_000;
-        a.on_spot("BTC", dec!(60132), ts_fire); // +22 bps
-        a.on_spot("ETH", dec!(3006.6), ts_fire); // +22 bps
-        a.on_spot("SOL", dec!(150.33), ts_fire); // +22 bps
-        a.on_spot("XRP", dec!(2.0044), ts_fire); // +22 bps
-        feed_books(&mut a, &books, ts_fire);
-        let cands = a.find_candidates(&StrategyCtx::new(&markets, SLOT, 185, ts_fire, &fresh));
+        let books_fire = make_books(ts_fire);
+        let fresh_fire = |t: &str| books_fire.get(t).cloned();
+        a.on_spot("BTC", dec!(60180), ts_fire); // +30 bps
+        a.on_spot("ETH", dec!(3009.0), ts_fire); // +30 bps
+        a.on_spot("SOL", dec!(150.45), ts_fire); // +30 bps
+        a.on_spot("XRP", dec!(2.0060), ts_fire); // +30 bps
+        feed_books(&mut a, &books_fire, ts_fire);
+        cands.extend(a.find_candidates(&StrategyCtx::new(
+            &markets,
+            SLOT,
+            185,
+            ts_fire,
+            &fresh_fire,
+        )));
         assert!(
             !cands.is_empty(),
-            "{name} should fire on synchronized +22 bps high-vol impulse"
+            "{name} should fire on synchronized +30 bps high-vol impulse"
         );
         assert!(
             cands.iter().all(|c| c.token_id.ends_with("-up")),
-            "{name} must only fire on UP leg during +22 bps rally: {cands:?}"
+            "{name} must only fire on UP leg during +30 bps rally: {cands:?}"
         );
     }
+
+    // Verify `mined_passive_panic_vacuum` loads cleanly and fires on high-vol 25s token drop (>= 0.04).
+    let mut vac = load_adapter("mined_passive_panic_vacuum");
+    vac.on_round(SLOT, 200, BASE_MS + 100_000);
+    for sec in [0, 5, 10] {
+        let ts = BASE_MS + 100_000 + sec * 1_000;
+        let books = make_books(ts);
+        let fresh = |t: &str| books.get(t).cloned();
+        vac.on_spot("BTC", dec!(60000), ts);
+        vac.on_spot("ETH", dec!(3000), ts);
+        vac.on_spot("SOL", dec!(150), ts);
+        vac.on_spot("XRP", dec!(2.00), ts);
+        feed_books(&mut vac, &books, ts);
+        let cands = vac.find_candidates(&StrategyCtx::new(&markets, SLOT, 200 - sec, ts, &fresh));
+        assert!(
+            cands.is_empty(),
+            "mined_passive_panic_vacuum must stay silent without drop25/vol60"
+        );
+    }
+    let ts_drop = BASE_MS + 115_000;
+    let mut dropped_books = make_books(ts_drop);
+    dropped_books.insert(
+        "tok-btc-up".to_string(),
+        make_book(
+            "tok-btc-up",
+            dec!(0.53),
+            dec!(0.54),
+            dec!(300),
+            dec!(300),
+            ts_drop,
+        ), // drop25 = 0.06 >= 0.04
+    );
+    vac.on_spot("BTC", dec!(60180), ts_drop); // vol60 = 30 bps >= 22 bps
+    feed_books(&mut vac, &dropped_books, ts_drop);
+    let fresh_drop = |t: &str| dropped_books.get(t).cloned();
+    let vac_cands =
+        vac.find_candidates(&StrategyCtx::new(&markets, SLOT, 185, ts_drop, &fresh_drop));
+    assert!(
+        vac_cands.iter().any(|c| c.token_id == "tok-btc-up"),
+        "mined_passive_panic_vacuum should fire on BTC UP after 0.06 drop under 30 bps vol60: {vac_cands:?}"
+    );
 }

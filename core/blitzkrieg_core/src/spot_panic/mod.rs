@@ -723,8 +723,8 @@ impl SpotPanicGuard {
 
     /// Canonical asset-agnostic strategy pool routed by macro regime (#799 / #803 / #808):
     /// 9 empirically verified +EV, high-WR, low-correlation Maker strategies
-    /// (4 SQLite-audit survivors + 2 Gamma-verified orthogonal alphas + 3 v0.4.5 high-vol trend makers).
-    /// - `Normal` (Calm): all 9 strategies (the 3 high-vol trend makers self-gate on vol60/shock).
+    /// (6 retained orthogonal/high-vol makers + 3 l2-delay verified mined replacement makers).
+    /// - `Normal` (Calm): all 9 strategies (high-vol/panic makers self-gate on vol60/drop25).
     /// - `Elevated` (High-Vol): drops `vol_squeeze_5m_maker`, keeps the 8 high-vol compatible makers.
     /// - `Panic`: empty pool (fail-closed).
     /// - `Unsure`: empty pool (fail-closed).
@@ -735,21 +735,21 @@ impl SpotPanicGuard {
                 "beta_diverge_5m_maker",
                 "vol_squeeze_5m_maker",
                 "obi_pressure_5m_maker",
-                "btc_anchor_lag_5m_maker",
                 "ask_exhaustion_5m_maker",
-                "elevated_4asset_vol_sync_maker",
-                "panic_early_btc_eth_shock_maker",
                 "elevated_vol_breakout_maker",
+                "mined_mid_spot_accel",
+                "mined_panic_flight_winner_g1_1",
+                "mined_passive_panic_vacuum",
             ],
             SpotPanicLevel::Elevated => vec![
                 "mid_snapback_5m_maker",
                 "beta_diverge_5m_maker",
                 "obi_pressure_5m_maker",
-                "btc_anchor_lag_5m_maker",
                 "ask_exhaustion_5m_maker",
-                "elevated_4asset_vol_sync_maker",
-                "panic_early_btc_eth_shock_maker",
                 "elevated_vol_breakout_maker",
+                "mined_mid_spot_accel",
+                "mined_panic_flight_winner_g1_1",
+                "mined_passive_panic_vacuum",
             ],
             // Fail-closed in macro Panic and Unsure: hold flat, never force negative-EV picks.
             SpotPanicLevel::Panic | SpotPanicLevel::Unsure => Vec::new(),
@@ -757,17 +757,17 @@ impl SpotPanicGuard {
     }
 
     /// Full universe of canonical built-in strategies managed by automatic regime routing.
-    /// 9 verified +EV orthogonal Maker strategies in `user_layer/strategies_lua/` (#801 / #803 / #808).
+    /// 9 verified +EV orthogonal Maker strategies in `user_layer/strategies_lua/`.
     pub const CANONICAL_MANAGED_STRATEGIES: &'static [&'static str] = &[
         "mid_snapback_5m_maker",
         "beta_diverge_5m_maker",
         "vol_squeeze_5m_maker",
         "obi_pressure_5m_maker",
-        "btc_anchor_lag_5m_maker",
         "ask_exhaustion_5m_maker",
-        "elevated_4asset_vol_sync_maker",
-        "panic_early_btc_eth_shock_maker",
         "elevated_vol_breakout_maker",
+        "mined_mid_spot_accel",
+        "mined_panic_flight_winner_g1_1",
+        "mined_passive_panic_vacuum",
     ];
 
     /// Full universe of canonical strategies managed by automatic regime routing.
@@ -1007,11 +1007,11 @@ impl SpotPanicGuard {
                         "mid_snapback_5m_maker",
                         "beta_diverge_5m_maker",
                         "obi_pressure_5m_maker",
-                        "btc_anchor_lag_5m_maker",
                         "ask_exhaustion_5m_maker",
-                        "elevated_4asset_vol_sync_maker",
-                        "panic_early_btc_eth_shock_maker",
                         "elevated_vol_breakout_maker",
+                        "mined_mid_spot_accel",
+                        "mined_panic_flight_winner_g1_1",
+                        "mined_passive_panic_vacuum",
                     ]
                 } else {
                     self.eligible_pool_for_regime()

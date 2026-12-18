@@ -1,0 +1,88 @@
+{
+  "edges": [
+    {
+      "from": "c_tl_min",
+      "to": "gate_and",
+      "when": true
+    },
+    {
+      "from": "c_tl_max",
+      "to": "gate_and",
+      "when": true
+    },
+    {
+      "from": "c_px_min",
+      "to": "gate_and",
+      "when": true
+    },
+    {
+      "from": "c_px_max",
+      "to": "gate_and",
+      "when": true
+    },
+    {
+      "from": "gate_and",
+      "to": "act_buy",
+      "when": true
+    }
+  ],
+  "meta": {
+    "description": "[Panic / Extreme Vol] Passive Step-Down Maker Hold-to-Settlement (px [0.59, 0.94], time_left [28, 248]s, spread <= 0.06, vol60 >= 27 bps, s_open >= 9 bps, offset_ticks=1)",
+    "entry_maker": true,
+    "holds_to_settlement": true,
+    "once_per_round": true,
+    "thesis_death": false
+  },
+  "name": "mined_panic_flight_winner_g1_1",
+  "nodes": [
+    {
+      "id": "c_tl_min",
+      "params": {
+        "field": "tick.time_left_sec",
+        "op": ">=",
+        "value": 28
+      },
+      "type": "condition"
+    },
+    {
+      "id": "c_tl_max",
+      "params": {
+        "field": "tick.time_left_sec",
+        "op": "<=",
+        "value": 248
+      },
+      "type": "condition"
+    },
+    {
+      "id": "c_px_min",
+      "params": {
+        "field": "tick.price",
+        "op": ">=",
+        "value": 0.59
+      },
+      "type": "condition"
+    },
+    {
+      "id": "c_px_max",
+      "params": {
+        "field": "tick.price",
+        "op": "<=",
+        "value": 0.94
+      },
+      "type": "condition"
+    },
+    {
+      "id": "gate_and",
+      "params": {},
+      "type": "logic_and"
+    },
+    {
+      "id": "act_buy",
+      "params": {
+        "budget_ratio": 0.08
+      },
+      "type": "action_buy"
+    }
+  ],
+  "version": 2
+}

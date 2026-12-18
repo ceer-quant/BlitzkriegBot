@@ -1,0 +1,60 @@
+{
+  "api": "1.0",
+  "author": "BlitzkriegBot-StrategyMiner",
+  "description": "[Panic / Extreme Vol] Passive Step-Down Maker Hold-to-Settlement (px [0.59, 0.94], time_left [28, 248]s, spread <= 0.06, vol60 >= 27 bps, s_open >= 9 bps, offset_ticks=1)",
+  "entry": "strategy.lua",
+  "entry_maker": true,
+  "gate_exemptions": {
+    "momentum": true,
+    "timing": true,
+    "timing_min_time_left_sec": 28
+  },
+  "holds_to_settlement": true,
+  "name": "mined_panic_flight_winner_g1_1",
+  "sha256": "c0af1112c88f0f437ab470bb5f2679a5ce1f4e979b81b6cbffe081316c3a5833",
+  "tunables": {
+    "maker_offset_ticks": {
+      "default": "1",
+      "max": "3",
+      "min": "1",
+      "type": "int"
+    },
+    "max_entries_per_round": {
+      "default": "1",
+      "max": "4",
+      "min": "1",
+      "type": "int"
+    },
+    "max_px": {
+      "default": "0.94",
+      "max": "0.98",
+      "min": "0.05",
+      "type": "decimal"
+    },
+    "max_spread": {
+      "default": "0.06",
+      "max": "0.15",
+      "min": "0.01",
+      "type": "decimal"
+    },
+    "max_time_left": {
+      "default": "248",
+      "max": "295",
+      "min": "30",
+      "type": "int"
+    },
+    "min_px": {
+      "default": "0.59",
+      "max": "0.95",
+      "min": "0.02",
+      "type": "decimal"
+    },
+    "min_time_left": {
+      "default": "28",
+      "max": "280",
+      "min": "10",
+      "type": "int"
+    }
+  },
+  "version": "0.2.0"
+}
