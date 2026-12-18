@@ -313,14 +313,14 @@ onMounted(() => void loadRisk())
     <template v-else>
       <!-- 顶部快捷开关：用对冲来止损（智能合成对冲离场） -->
       <div
-        class="mt-3 flex flex-wrap items-center justify-between gap-2.5 rounded-lg border px-3 py-2.5 transition-colors"
+        class="mt-3 flex flex-col items-stretch gap-2.5 rounded-lg border px-3 py-2.5 transition-colors sm:flex-row sm:items-center sm:justify-between"
         :class="hedgeExitEnabled
           ? 'border-up/40 bg-up/10'
           : 'border-line bg-panel-2/40'"
         data-hedge-exit-bar
       >
-        <div class="min-w-0 flex-1">
-          <div class="flex items-center gap-2">
+        <div class="min-w-0 sm:flex-1">
+          <div class="flex flex-wrap items-center gap-2">
             <Shield class="size-3.5 shrink-0" :class="hedgeExitEnabled ? 'text-up' : 'text-faint-fg'" />
             <span class="text-[12.5px] font-semibold text-fg">用对冲来止损</span>
             <Badge :variant="hedgeExitEnabled ? 'up' : 'default'" dot>
@@ -334,6 +334,7 @@ onMounted(() => void loadRisk())
         <Button
           :variant="hedgeExitEnabled ? 'up' : 'outline'"
           size="sm"
+          class="w-full shrink-0 justify-center sm:w-auto"
           :disabled="!hedgeExitSupported || hedgeExitBusy || riskSaving || riskBusy"
           data-hedge-exit-toggle
           @click="toggleHedgeExit"

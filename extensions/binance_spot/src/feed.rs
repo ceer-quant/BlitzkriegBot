@@ -26,21 +26,65 @@ const READ_IDLE_TIMEOUT_SEC: u64 = 20;
 /// `WS_SILENCE_LOG_MS` (3500 ms) — observation only, no behaviour change.
 const WS_SILENCE_LOG_MS: u128 = 3_500;
 
+/// Default endpoints, tried in order. `stream.binance.com` is geo-blocked
+/// (HTTP 451) from several regions including Hong Kong cloud ranges, while the
+/// market-data-only `data-stream.binance.vision` host serves the same public
+/// `@trade` stream without that restriction.
+const DEFAULT_WS_BASES: [&str; 2] = [
+    "wss://stream.binance.com:9443/ws",
+    "wss://data-stream.binance.vision/ws",
+];
+
+/// Comma-separated override of the endpoint list (`BK_BINANCE_WS_BASES`).
+const ENV_WS_BASES: &str = "BK_BINANCE_WS_BASES";
+
+/// Endpoint list from the override string, or the defaults when it is absent
+/// or holds no usable entry. Entries are trimmed and lose any trailing `/`.
+pub fn parse_ws_bases(raw: Option<&str>) -> Vec<String> {
+    let parsed: Vec<String> = raw
+        .unwrap_or_default()
+        .split(',')
+        .map(|s| s.trim().trim_end_matches('/').to_string())
+        .filter(|s| s.starts_with("wss://") || s.starts_with("ws://"))
+        .collect();
+    if parsed.is_empty() {
+        DEFAULT_WS_BASES.iter().map(|s| s.to_string()).collect()
+    } else {
+        parsed
+    }
+}
+
+/// Full combined-stream URL for one endpoint base.
+pub fn build_ws_url(base: &str, streams: &[String]) -> String {
+    format!("{}/{}", base.trim_end_matches('/'), streams.join("/"))
+}
+
 /// Run the Binance spot feed loop forever. Each trade tick is forwarded to the
 /// host via `MarketHost::on_spot` carrying the upstream trade stamp `T` as
 /// `trade_time`, so downstream can measure `now_ms - trade_time` for staleness.
+///
+/// Endpoints are rotated: a failed dial (e.g. HTTP 451 geo-block) or a session
+/// that ended without a single trade moves to the next endpoint at once, and the
+/// reconnect pause is only taken after every endpoint has failed in a row.
 pub async fn binance_spot_loop(host: std::sync::Arc<dyn MarketHost>, assets: Vec<String>) -> ! {
     let streams: Vec<String> = assets
         .iter()
         .map(|a| format!("{}@trade", a.to_lowercase() + "usdt"))
         .collect();
-    let url = format!("wss://stream.binance.com:9443/ws/{}", streams.join("/"));
+    let bases = parse_ws_bases(std::env::var(ENV_WS_BASES).ok().as_deref());
 
     let mut last_rx = std::time::Instant::now();
     let mut saw_trade = false;
+    let mut idx: usize = 0;
+    let mut dial_failures: usize = 0;
     loop {
+        let url = build_ws_url(&bases[idx], &streams);
+        let mut session_trades: u64 = 0;
+        let mut connected = false;
         match crate::proxy::connect(&url).await {
             Ok((ws, _)) => {
+                connected = true;
+                dial_failures = 0;
                 host.on_spot(SpotUpdate {
                     asset: "__connect__".into(),
                     price: Decimal::ZERO,
@@ -50,7 +94,7 @@ pub async fn binance_spot_loop(host: std::sync::Arc<dyn MarketHost>, assets: Vec
                 .await;
                 // Marker event so the host knows the socket (re)connected. The
                 // engine ignores unknown assets in the spot buffer.
-                tracing::info!(target: "binance_spot", "connected");
+                tracing::info!(target: "binance_spot", endpoint = %bases[idx], "connected");
                 let (_write, mut read) = ws.split();
                 loop {
                     // READ-SIDE IDLE TIMEOUT: if no frame arrives within the
@@ -71,6 +115,7 @@ pub async fn binance_spot_loop(host: std::sync::Arc<dyn MarketHost>, assets: Vec
                                     );
                                 }
                                 saw_trade = true;
+                                session_trades += 1;
                                 last_rx = std::time::Instant::now();
                                 let asset = symbol
                                     .trim_end_matches("USDT")
@@ -119,8 +164,22 @@ pub async fn binance_spot_loop(host: std::sync::Arc<dyn MarketHost>, assets: Vec
                 }
             }
             Err(e) => {
-                tracing::warn!(target: "binance_spot", "connect: {e}");
+                tracing::warn!(
+                    target: "binance_spot",
+                    endpoint = %bases[idx],
+                    "connect: {e}"
+                );
+                dial_failures += 1;
+                idx = (idx + 1) % bases.len();
+                if !dial_failures.is_multiple_of(bases.len()) {
+                    // Another endpoint is still untried this round.
+                    continue;
+                }
             }
+        }
+        if connected && session_trades == 0 && bases.len() > 1 {
+            // Connected but silent: do not stay pinned to a dead endpoint.
+            idx = (idx + 1) % bases.len();
         }
         tokio::time::sleep(Duration::from_secs(RECONNECT_PAUSE_SEC)).await;
     }
@@ -156,6 +215,32 @@ mod tests {
     fn ignores_non_trade_messages() {
         assert!(parse_binance_trade(r#"{"e":"24hrTicker","s":"BTCUSDT"}"#).is_none());
         assert!(parse_binance_trade("not json").is_none());
+    }
+
+    #[test]
+    fn default_bases_put_geo_unrestricted_vision_host_second() {
+        let b = parse_ws_bases(None);
+        assert_eq!(b.len(), 2);
+        assert_eq!(b[0], "wss://stream.binance.com:9443/ws");
+        assert_eq!(b[1], "wss://data-stream.binance.vision/ws");
+    }
+
+    #[test]
+    fn override_bases_are_trimmed_and_validated() {
+        let b = parse_ws_bases(Some(" wss://a.example/ws/ , bogus,ws://b.example/ws "));
+        assert_eq!(b, vec!["wss://a.example/ws", "ws://b.example/ws"]);
+        // Nothing usable falls back to the defaults rather than an empty list.
+        assert_eq!(parse_ws_bases(Some("bogus, ")), parse_ws_bases(None));
+        assert_eq!(parse_ws_bases(Some("")), parse_ws_bases(None));
+    }
+
+    #[test]
+    fn ws_url_joins_combined_streams() {
+        let s = vec!["btcusdt@trade".to_string(), "ethusdt@trade".to_string()];
+        assert_eq!(
+            build_ws_url("wss://data-stream.binance.vision/ws/", &s),
+            "wss://data-stream.binance.vision/ws/btcusdt@trade/ethusdt@trade"
+        );
     }
 
     #[test]
