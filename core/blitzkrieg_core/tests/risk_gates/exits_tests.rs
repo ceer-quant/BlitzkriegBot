@@ -71,6 +71,7 @@ fn the_kill_switch_freezes_entries_but_never_the_exit() {
 fn a_pin_bar_is_withheld_and_reported_then_a_real_decline_fires_the_stop() {
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     let mut pcfg = PositionConfig::default();
+    pcfg.exit.exit_grace_sec = 0;
     pcfg.exit.stop_max_spread = Decimal::ZERO;
     let mut c = dry_core(pcfg);
     c.set_event_sink(tx);
@@ -532,6 +533,7 @@ fn a_swept_book_reaches_the_panel_as_a_held_stop() {
 #[test]
 fn a_genuine_pin_bar_is_withheld_and_leaves_a_report() {
     let mut pcfg = PositionConfig::default();
+    pcfg.exit.exit_grace_sec = 0;
     pcfg.exit.stop_max_spread = Decimal::ZERO;
     let mut pm = PositionManager::new(pcfg);
     let id = position(&mut pm, "tok", dec!(0.40), dec!(10), NOW);

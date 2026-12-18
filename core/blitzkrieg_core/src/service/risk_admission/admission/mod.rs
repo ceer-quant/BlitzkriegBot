@@ -443,8 +443,8 @@ impl Core {
         // worse than live top-of-book beyond `max_slippage_tolerance` (BUY
         // above best_ask, SELL below best_bid). Passive Maker quotes placed
         // inside or behind the spread are favorable pricing, not adverse
-        // slippage. Exits and risk stop-losses are NEVER blocked here. In live
-        // mode, a missing or empty opposite side of the book also fails closed.
+        // slippage. Exits and risk stop-losses are NEVER blocked here. A
+        // missing or empty opposite side of the book also fails closed.
         if entry_gates
             && !is_hedge_taker_rescue
             && !crate::risk::is_close_intent(&req.internal_key)
