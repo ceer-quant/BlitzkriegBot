@@ -1,0 +1,92 @@
+{
+  "name": "ask_exhaustion_5m_maker",
+  "version": "0.1.0",
+  "api": "1.0",
+  "entry": "strategy.lua",
+  "sha256": "b032f3355fee8f8d867d1123897a586af941908c0055d2b9b686d14e277ac4cc",
+  "author": "BlitzkriegBot",
+  "description": "L2 Thin-Ask Exhaustion & Queue Absorption 5m: enters 0.40-0.64 when top-3 ask depth depletes (<= 80) against solid bid support (>= 200, OBI 0.35..0.85) with confirming 10s/5s spot drift and tight spread (<= 0.02).",
+  "holds_to_settlement": true,
+  "entry_maker": false,
+  "gate_exemptions": {
+    "timing": true,
+    "momentum": true,
+    "timing_min_time_left_sec": 40
+  },
+  "tunables": {
+    "assets": {
+      "type": "string",
+      "default": "BTC,ETH,SOL,XRP"
+    },
+    "direction": {
+      "type": "string",
+      "default": "BOTH"
+    },
+    "min_px": {
+      "type": "decimal",
+      "default": "0.40",
+      "min": "0.25",
+      "max": "0.55"
+    },
+    "max_px": {
+      "type": "decimal",
+      "default": "0.64",
+      "min": "0.50",
+      "max": "0.75"
+    },
+    "min_time_left": {
+      "type": "int",
+      "default": "40",
+      "min": "25",
+      "max": "120"
+    },
+    "max_time_left": {
+      "type": "int",
+      "default": "220",
+      "min": "120",
+      "max": "275"
+    },
+    "max_ask_depth": {
+      "type": "decimal",
+      "default": "80.0",
+      "min": "20.0",
+      "max": "200.0"
+    },
+    "min_bid_depth": {
+      "type": "decimal",
+      "default": "200.0",
+      "min": "80.0",
+      "max": "600.0"
+    },
+    "min_obi": {
+      "type": "decimal",
+      "default": "0.35",
+      "min": "0.15",
+      "max": "0.60"
+    },
+    "max_obi": {
+      "type": "decimal",
+      "default": "0.85",
+      "min": "0.65",
+      "max": "0.95"
+    },
+    "min_r10_bps": {
+      "type": "decimal",
+      "default": "2.0",
+      "min": "0.5",
+      "max": "10.0"
+    },
+    "min_r5_bps": {
+      "type": "decimal",
+      "default": "0.5",
+      "min": "0.0",
+      "max": "5.0"
+    },
+    "max_spread": {
+      "type": "decimal",
+      "default": "0.02",
+      "min": "0.01",
+      "max": "0.05"
+    }
+  }
+}
