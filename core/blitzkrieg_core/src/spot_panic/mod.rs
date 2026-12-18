@@ -244,9 +244,20 @@ pub struct SpotPanicConfig {
 impl Default for SpotPanicConfig {
     fn default() -> Self {
         let mut exempt_strategies = HashSet::new();
-        // Only the single orthogonal directionless pair-merge collector stays
-        // exempt during macro Panic by default (issue #783 stop-bleed).
-        exempt_strategies.insert("pair_passive_5m_maker".to_string());
+        for s in [
+            // 5 canonical Panic makers (asset-agnostic)
+            "panic_crush_5m_maker",
+            "panic_dual_5m_maker",
+            "panic_mom_5m_maker",
+            "panic_rebound_5m_maker",
+            "panic_lockin_5m_maker",
+            // 3 canonical directionless pair-discount merge collectors
+            "pair_tight_5m_maker",
+            "pair_mid_5m_maker",
+            "pair_passive_5m_maker",
+        ] {
+            exempt_strategies.insert(s.to_string());
+        }
         Self {
             enabled: true,
             auto_route: true,
@@ -721,28 +732,46 @@ impl SpotPanicGuard {
         self.eligible_pool_for_regime()
     }
 
-    /// Orthogonal 4-Alpha canonical strategy pool routed by macro regime (#783):
-    /// - `Normal` (Calm): tail directional (`late_drift`), mean-reversion
-    ///   (`reversion_fade`), passive two-sided MM (`passive_market_maker`), and
-    ///   delta-neutral pair merge (`pair_passive`).
-    /// - `Elevated` (High-Vol): drops `reversion_fade` to avoid catching falling
-    ///   knives while keeping `late_drift`, `passive_market_maker`, `pair_passive`.
-    /// - `Panic`: fail-closed to delta-neutral `pair_passive_5m_maker` only.
+    /// Canonical asset-agnostic strategy pool routed by macro regime:
+    /// - `Normal` (Calm): verified range core (`obi_pressure`, `reversion_fade`)
+    ///   + `pair_*` merge collectors.
+    /// - `Elevated` (High-Vol): all-weather `obi_pressure` + verified high-vol
+    ///   specialists (`elevated_dual`, `elevated_snr`) + `pair_*` (drops
+    ///   `reversion_fade` to cut volatile bleed while keeping `panic_*` strictly
+    ///   gated to macro `Panic`).
+    /// - `Panic`: 5 canonical `panic_*` makers + `pair_*`.
     /// - `Unsure`: empty pool (fail-closed).
     pub fn eligible_pool_for_regime(&self) -> Vec<&'static str> {
         match self.level() {
             SpotPanicLevel::Normal => vec![
-                "late_drift_5m_maker",
+                "obi_pressure_5m_maker",
                 "reversion_fade_5m_maker",
-                "passive_market_maker",
+                // 3 canonical Pair-Discount merge collectors
+                "pair_tight_5m_maker",
+                "pair_mid_5m_maker",
                 "pair_passive_5m_maker",
             ],
             SpotPanicLevel::Elevated => vec![
-                "late_drift_5m_maker",
-                "passive_market_maker",
+                "obi_pressure_5m_maker",
+                "elevated_dual_5m_maker",
+                "elevated_snr_5m_maker",
+                // 3 canonical Pair-Discount merge collectors
+                "pair_tight_5m_maker",
+                "pair_mid_5m_maker",
                 "pair_passive_5m_maker",
             ],
-            SpotPanicLevel::Panic => vec!["pair_passive_5m_maker"],
+            SpotPanicLevel::Panic => vec![
+                // 5 canonical Panic makers
+                "panic_lockin_5m_maker",
+                "panic_dual_5m_maker",
+                "panic_rebound_5m_maker",
+                "panic_crush_5m_maker",
+                "panic_mom_5m_maker",
+                // 3 canonical Pair-Discount merge collectors
+                "pair_tight_5m_maker",
+                "pair_mid_5m_maker",
+                "pair_passive_5m_maker",
+            ],
             // Fail-closed: never force a strategy pick when regime is unsure.
             SpotPanicLevel::Unsure => Vec::new(),
         }
@@ -995,13 +1024,13 @@ impl SpotPanicGuard {
 
     /// Live Smart Routing pool combining macro `SpotPanicLevel`, 3-minute
     /// `effective_micro_vol_tier(now_ms)` (with 60s cooldown hysteresis), and
-    /// microstructure `MarketPattern` (#783 orthogonal 4-Alpha pool):
-    /// - `Unsure` / `Panic`: fail-closed (`Unsure` = empty, `Panic` = `pair_passive` only).
-    /// - `Normal` + Calm micro-vol + non-Trending: full 4-Alpha pool
-    ///   (`late_drift`, `reversion_fade`, `passive_market_maker`, `pair_passive`), pattern-filtered.
+    /// microstructure `MarketPattern`:
+    /// - `Unsure` / `Panic`: strict macro fail-closed pools (`panic_*` only in macro `Panic`).
+    /// - `Normal` + Calm micro-vol + non-Trending: calm range pool
+    ///   (`obi_pressure`, `reversion_fade`, `pair_*`), pattern-filtered.
     /// - `Elevated` OR high micro-vol (`>= 18 bps`) OR `Trending`: drops
-    ///   mean-reversion (`reversion_fade`), keeping `late_drift`, `passive_market_maker`,
-    ///   and `pair_passive`, pattern-filtered.
+    ///   mean-reversion (`reversion_fade`) and activates `obi_pressure` +
+    ///   `elevated_dual` + `elevated_snr` + `pair_*`, pattern-filtered.
     pub fn smart_route_target_pool(&self, now_ms: i64) -> Vec<&'static str> {
         match self.level() {
             SpotPanicLevel::Unsure | SpotPanicLevel::Panic => self.eligible_pool_for_regime(),
@@ -1016,8 +1045,11 @@ impl SpotPanicGuard {
                     || self.market_pattern() == MarketPattern::Trending;
                 let pool = if high_vol_active {
                     vec![
-                        "late_drift_5m_maker",
-                        "passive_market_maker",
+                        "obi_pressure_5m_maker",
+                        "elevated_dual_5m_maker",
+                        "elevated_snr_5m_maker",
+                        "pair_tight_5m_maker",
+                        "pair_mid_5m_maker",
                         "pair_passive_5m_maker",
                     ]
                 } else {
