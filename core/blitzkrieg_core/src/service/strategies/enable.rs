@@ -1182,10 +1182,10 @@ mod auto_route_tests {
 
         let manifest_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         let strategies_root = manifest_dir.join("../../user_layer/strategies_lua");
-        let normal_dir = strategies_root.join("late_drift_5m_maker");
-        let panic_dir = strategies_root.join("panic_dual_5m_maker");
+        let normal_dir = strategies_root.join("mid_snapback_5m_maker");
+        let alt_dir = strategies_root.join("obi_pressure_5m_maker");
         assert!(
-            normal_dir.is_dir() && panic_dir.is_dir(),
+            normal_dir.is_dir() && alt_dir.is_dir(),
             "expected strategy packages under {}",
             strategies_root.display()
         );
@@ -1202,27 +1202,27 @@ mod auto_route_tests {
         cfg.install_engine(&mut core).expect("engine install");
 
         let r_norm = core.load_lua_package_inner(&normal_dir, false);
-        let r_panic = core.load_lua_package_inner(&panic_dir, false);
+        let r_alt = core.load_lua_package_inner(&alt_dir, false);
         assert!(
             r_norm.contains("registered into the engine dispatch"),
             "normal load failed: {r_norm}"
         );
         assert!(
-            r_panic.contains("registered into the engine dispatch"),
-            "panic load failed: {r_panic}"
+            r_alt.contains("registered into the engine dispatch"),
+            "alt load failed: {r_alt}"
         );
 
         let default_id = AccountId::from("default");
-        // 1. Switch to Panic-only: drops `late_drift_5m_maker` and rewires overrides.
-        core.rebuild_account_scopes(&default_id, &["panic_dual_5m_maker".to_string()], &[]);
-        // 2. Recover to Normal/Elevated: re-instantiates `late_drift_5m_maker` from disk;
+        // 1. Switch to alt-only: drops `mid_snapback_5m_maker` and rewires overrides.
+        core.rebuild_account_scopes(&default_id, &["obi_pressure_5m_maker".to_string()], &[]);
+        // 2. Recover to `mid_snapback_5m_maker`: re-instantiates from disk;
         //    `rebuild_account_scopes` MUST rewire `holder_stop_overrides`.
-        core.rebuild_account_scopes(&default_id, &["late_drift_5m_maker".to_string()], &[]);
+        core.rebuild_account_scopes(&default_id, &["mid_snapback_5m_maker".to_string()], &[]);
 
         let t0 = 1_796_467_600_000i64;
         let pos = core.positions.open(
             OpenParams {
-                strategy: "late_drift_5m_maker".to_string(),
+                strategy: "mid_snapback_5m_maker".to_string(),
                 asset: "ETH".to_string(),
                 direction: SignalDirection::Up,
                 token_id: "tok-eth-up".to_string(),

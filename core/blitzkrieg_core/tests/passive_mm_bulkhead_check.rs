@@ -28,7 +28,7 @@ const DOWN: &str = "pmm-dn";
 
 fn package_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../user_layer/strategies_lua/passive_market_maker")
+        .join("tests/fixtures/strategies_lua/passive_market_maker")
 }
 
 fn make_book(token: &str, bid: Decimal, ask: Decimal, ts: i64) -> OrderbookSnapshot {

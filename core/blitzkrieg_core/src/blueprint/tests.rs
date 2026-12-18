@@ -895,8 +895,8 @@ fn all_repo_strategy_blueprints_compile_and_run_natively() {
         checked += 1;
     }
     assert!(
-        checked >= 15,
-        "expected at least 15 strategy blueprints, found {checked}"
+        checked >= 4,
+        "expected at least 4 strategy blueprints, found {checked}"
     );
 }
 
