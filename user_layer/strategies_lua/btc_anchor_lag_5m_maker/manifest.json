@@ -1,0 +1,80 @@
+{
+  "name": "btc_anchor_lag_5m_maker",
+  "version": "0.1.0",
+  "api": "1.0",
+  "entry": "strategy.lua",
+  "sha256": "77348ca3f9b7a41068f668d3fedfaadd797eacfbdf4bbe2ed0fa3e612968c444",
+  "author": "BlitzkriegBot",
+  "description": "Cross-Asset BTC-Anchor Lead-Lag Altcoin Maker 5m: enters ETH/SOL/XRP in 0.45-0.65 when BTC 15s impulse (>= 8 bps) leads the altcoin by >= 6 bps with non-adverse 5s alt spot and tight spread (<= 0.02).",
+  "holds_to_settlement": true,
+  "entry_maker": false,
+  "gate_exemptions": {
+    "timing": true,
+    "momentum": true,
+    "timing_min_time_left_sec": 40
+  },
+  "tunables": {
+    "assets": {
+      "type": "string",
+      "default": "ETH,SOL,XRP"
+    },
+    "direction": {
+      "type": "string",
+      "default": "BOTH"
+    },
+    "min_px": {
+      "type": "decimal",
+      "default": "0.45",
+      "min": "0.30",
+      "max": "0.60"
+    },
+    "max_px": {
+      "type": "decimal",
+      "default": "0.65",
+      "min": "0.50",
+      "max": "0.75"
+    },
+    "min_time_left": {
+      "type": "int",
+      "default": "40",
+      "min": "25",
+      "max": "120"
+    },
+    "max_time_left": {
+      "type": "int",
+      "default": "240",
+      "min": "120",
+      "max": "275"
+    },
+    "min_btc_r15_bps": {
+      "type": "decimal",
+      "default": "8.0",
+      "min": "5.0",
+      "max": "25.0"
+    },
+    "min_lag_gap_bps": {
+      "type": "decimal",
+      "default": "6.0",
+      "min": "3.0",
+      "max": "20.0"
+    },
+    "min_alt_r5_bps": {
+      "type": "decimal",
+      "default": "0.0",
+      "min": "-2.0",
+      "max": "8.0"
+    },
+    "min_obi": {
+      "type": "decimal",
+      "default": "-0.25",
+      "min": "-0.60",
+      "max": "0.30"
+    },
+    "max_spread": {
+      "type": "decimal",
+      "default": "0.02",
+      "min": "0.01",
+      "max": "0.05"
+    }
+  }
+}
