@@ -1,6 +1,6 @@
 -- panic_early_btc_eth_shock_maker — Panic Early BTC+ETH Shock Maker
 -- Regime: Panic (130-275s Left)
--- Panic-exempt early Maker (0.44-0.84) when BTC & ETH both shock >= 10 bps (15s) with open >= 10 bps.
+-- Panic-exempt early Maker (0.44-0.72) when BTC & ETH both shock >= 10 bps (15s) with open >= 10 bps; pure maker TP >= 0.93.
 
 -- BEGIN common/decimal.lua
 -- common/decimal.lua — the ONE exact-decimal helper block for every Lua
@@ -325,11 +325,27 @@ function bk_evaluate()
 
     local params = bk.params() or {}
     local min_px = num_param(params, "min_px", 0.44)
-    local max_px = num_param(params, "max_px", 0.84)
+    local max_px = num_param(params, "max_px", 0.72)
+    local tp_px = num_param(params, "tp_px", 0.93)
     local min_tl = int_param(params, "min_time_left", 130)
     local max_tl = int_param(params, "max_time_left", 275)
     local max_spread = num_param(params, "max_spread", 0.06)
     local max_entries = int_param(params, "max_entries_per_round", 1)
+
+    local held = held_index()
+    for tok, _ in pairs(held) do
+        local hb = bk.book(tok)
+        if hb ~= nil and hb.fresh == true then
+            local hbid = tonumber(hb.best_bid)
+            if hbid ~= nil and hbid >= tp_px then
+                out.exits[#out.exits + 1] = {
+                    token = tok,
+                    reason = "take_profit",
+                    use_maker = true,
+                }
+            end
+        end
+    end
 
     local markets = bk.markets()
     local spot_now = {}
@@ -348,8 +364,6 @@ function bk_evaluate()
     if round.time_left_sec < min_tl or round.time_left_sec > max_tl then
         return out
     end
-
-    local held = held_index()
     for _, market in ipairs(markets) do
         local sp = spot_now[market.asset]
         local cond = market.condition_id

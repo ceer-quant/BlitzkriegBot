@@ -1259,25 +1259,30 @@ impl Engine {
         self.scanner.round_duration_sec()
     }
 
-    /// Check whether live underlying spot momentum has moved against `dir`
-    /// (used by `ExitConfig::stop_require_spot_flip` to filter out pure
-    /// orderbook whipsaw when deciding protective stop-losses). Returns `None`
-    /// when no spot buffer exists for `asset`.
+    /// Check whether live underlying spot momentum has moved meaningfully and
+    /// persistently against `dir` (used by `ExitConfig::stop_require_spot_flip`
+    /// to filter out thin-book whipsaw and brief spot blips when deciding
+    /// protective stop-losses). Requires at least `max(momentum_tol_pct, 0.08%)`
+    /// adverse move over `window_sec`, confirmed both now and 5s earlier.
+    /// Returns `None` when no spot buffer exists for `asset`.
     pub fn spot_moved_against(
         &self,
         asset: &str,
         dir: crate::signal::SignalDirection,
         now_ms: i64,
     ) -> Option<bool> {
+        const MIN_FLIP_PCT: Decimal = Decimal::from_parts(8, 0, 0, false, 2); // 0.08% (8 bps)
+        const SUSTAIN_MS: i64 = 5_000;
         let buf = self.spot.get(asset)?;
         let window_sec = self.cfg.momentum_window_sec.max(30);
-        let move_pct = buf.move_pct(window_sec, now_ms);
-        let tol = self.cfg.momentum_tol_pct;
-        let against = match dir {
-            crate::signal::SignalDirection::Up => move_pct < -tol,
-            crate::signal::SignalDirection::Down => move_pct > tol,
+        let min_move = self.cfg.momentum_tol_pct.max(MIN_FLIP_PCT);
+        let move_now = buf.move_pct(window_sec, now_ms);
+        let move_prev = buf.move_pct(window_sec, now_ms.saturating_sub(SUSTAIN_MS));
+        let is_against = |m: Decimal| match dir {
+            crate::signal::SignalDirection::Up => m < -min_move,
+            crate::signal::SignalDirection::Down => m > min_move,
         };
-        Some(against)
+        Some(is_against(move_now) && is_against(move_prev))
     }
 
     /// The global sizing band: what a strategy without an override gets, and
@@ -1868,6 +1873,52 @@ mod tests {
         assert_eq!(
             e2.compute_shares(dec!(1.25), "spread_arb", "default"),
             dec!(2)
+        );
+    }
+
+    #[test]
+    fn spot_moved_against_requires_meaningful_sustained_move() {
+        let mut e = Engine::new(cfg());
+        assert_eq!(
+            e.spot_moved_against("BTC", SignalDirection::Up, 30_000),
+            None
+        );
+
+        // Small 4 bps drift (0.04% > default 0.03% tol, but < 0.08% floor) -> withheld.
+        let mut small = PriceBuffer::new(120);
+        small.push(dec!(100_000), 10_000);
+        small.push(dec!(99_960), 25_000);
+        small.push(dec!(99_960), 30_000);
+        e.spot.insert("ETH".into(), small);
+        assert_eq!(
+            e.spot_moved_against("ETH", SignalDirection::Up, 30_000),
+            Some(false)
+        );
+
+        // Brief 15 bps spike appearing only inside the last 5s -> withheld.
+        let mut blip = PriceBuffer::new(120);
+        blip.push(dec!(100_000), 10_000);
+        blip.push(dec!(100_000), 25_000);
+        blip.push(dec!(99_850), 30_000);
+        e.spot.insert("SOL".into(), blip);
+        assert_eq!(
+            e.spot_moved_against("SOL", SignalDirection::Up, 30_000),
+            Some(false)
+        );
+
+        // Sustained 15 bps adverse move present both 5s ago and now -> confirmed.
+        let mut sustained = PriceBuffer::new(120);
+        sustained.push(dec!(100_000), 10_000);
+        sustained.push(dec!(99_850), 25_000);
+        sustained.push(dec!(99_850), 30_000);
+        e.spot.insert("BTC".into(), sustained);
+        assert_eq!(
+            e.spot_moved_against("BTC", SignalDirection::Up, 30_000),
+            Some(true)
+        );
+        assert_eq!(
+            e.spot_moved_against("BTC", SignalDirection::Down, 30_000),
+            Some(false)
         );
     }
 

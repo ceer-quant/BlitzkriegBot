@@ -1,6 +1,6 @@
 -- elevated_4asset_vol_sync_maker — Elevated-Vol 4-Asset Full Sync Maker
 -- Regime: Elevated (45-230s Left)
--- Elevated-vol Maker (0.46-0.86) when vol60 >= 12 bps and all 4 assets align >= 5 bps (15s) with self >= 8 bps.
+-- Elevated-vol Maker (0.46-0.72) when vol60 >= 12 bps and all 4 assets align >= 5 bps (15s) with self >= 8 bps; pure maker TP >= 0.93.
 
 -- BEGIN common/decimal.lua
 -- common/decimal.lua — the ONE exact-decimal helper block for every Lua
@@ -325,11 +325,27 @@ function bk_evaluate()
 
     local params = bk.params() or {}
     local min_px = num_param(params, "min_px", 0.46)
-    local max_px = num_param(params, "max_px", 0.86)
+    local max_px = num_param(params, "max_px", 0.72)
+    local tp_px = num_param(params, "tp_px", 0.93)
     local min_tl = int_param(params, "min_time_left", 45)
     local max_tl = int_param(params, "max_time_left", 230)
     local max_spread = num_param(params, "max_spread", 0.05)
     local max_entries = int_param(params, "max_entries_per_round", 1)
+
+    local held = held_index()
+    for tok, _ in pairs(held) do
+        local hb = bk.book(tok)
+        if hb ~= nil and hb.fresh == true then
+            local hbid = tonumber(hb.best_bid)
+            if hbid ~= nil and hbid >= tp_px then
+                out.exits[#out.exits + 1] = {
+                    token = tok,
+                    reason = "take_profit",
+                    use_maker = true,
+                }
+            end
+        end
+    end
 
     local markets = bk.markets()
     local spot_now = {}
@@ -348,8 +364,6 @@ function bk_evaluate()
     if round.time_left_sec < min_tl or round.time_left_sec > max_tl then
         return out
     end
-
-    local held = held_index()
     for _, market in ipairs(markets) do
         local sp = spot_now[market.asset]
         local cond = market.condition_id
