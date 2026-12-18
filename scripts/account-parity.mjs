@@ -191,9 +191,10 @@ async function dryRoundTrip(c, asset, token, entryRole, exitRole, account) {
     await rpc.bookSnapshot(c, token, [], [[entryPrice, 500]]);
     await rpc.placeOrder(c, order('buy', 'taker', token, entryPrice, SIZE, `e-${token}`, asset, account));
   } else {
-    // Rest far from the book, then let the book cross it.
-    await rpc.placeOrder(c, order('buy', 'maker', token, entryPrice, SIZE, `e-${token}`, asset, account));
+    // Seed a non-crossing book before resting the maker order (entry slippage
+    // guard fails closed on a missing opposite side), then let the book cross.
     await rpc.bookSnapshot(c, token, [[entryPrice - 0.05, 500]], [[entryPrice + 0.05, 500]]);
+    await rpc.placeOrder(c, order('buy', 'maker', token, entryPrice, SIZE, `e-${token}`, asset, account));
     await sleep(40);
     await rpc.bookSnapshot(c, token, [], [[entryPrice, 500]]);
     const ok = await pollUntil(async () => (await rpc.positions(c)).positions.length > 0, { timeoutMs: 2000 });
@@ -206,8 +207,8 @@ async function dryRoundTrip(c, asset, token, entryRole, exitRole, account) {
     await rpc.bookSnapshot(c, token, [[exitPrice, 500]], []);
     await rpc.placeOrder(c, order('sell', 'taker', token, exitPrice, SIZE, `x-${token}`, asset, account));
   } else {
-    await rpc.placeOrder(c, order('sell', 'maker', token, exitPrice, SIZE, `x-${token}`, asset, account));
     await rpc.bookSnapshot(c, token, [[exitPrice - 0.05, 500]], [[exitPrice + 0.05, 500]]);
+    await rpc.placeOrder(c, order('sell', 'maker', token, exitPrice, SIZE, `x-${token}`, asset, account));
     await sleep(40);
     await rpc.bookSnapshot(c, token, [[exitPrice, 500]], []);
   }
@@ -223,6 +224,9 @@ async function liveRoundTrip(c, asset, token, entryRole, exitRole, account) {
   const entryPrice = ENTRY_PX;
   const exitPrice = EXIT_PX;
 
+  // Seed a non-crossing opposite book so the entry slippage guard admits the
+  // resting maker order while keeping fills strictly driven by `reconcile`.
+  await rpc.bookSnapshot(c, token, [[entryPrice - 0.05, 500]], [[entryPrice + 0.05, 500]]);
   // The order is submitted with a policy that may well CONTRADICT the venue's
   // report — deliberately, so this also proves the report outranks the policy.
   const entry = await rpc.placeOrder(c, order('buy', 'maker', token, entryPrice, SIZE, `e-${token}`, asset, account));
@@ -242,6 +246,7 @@ async function liveRoundTrip(c, asset, token, entryRole, exitRole, account) {
   const opened = await pollUntil(async () => (await rpc.positions(c)).positions.length > 0, { timeoutMs: 2000 });
   if (!opened) throw new Error(`live ${asset}: entry gap fill never applied`);
 
+  await rpc.bookSnapshot(c, token, [[exitPrice - 0.05, 500]], [[exitPrice + 0.05, 500]]);
   const exit = await rpc.placeOrder(c, order('sell', 'maker', token, exitPrice, SIZE, `x-${token}`, asset, account));
   await rpc.reconcile(c, {
     openOrderIds: [exit.orderId],
@@ -440,6 +445,7 @@ try {
     try {
       await c.start();
       const token = 'tok-mtt';
+      await rpc.bookSnapshot(c, token, [[ENTRY_PX - 0.05, 500]], [[ENTRY_PX + 0.05, 500]]);
       const entry = await rpc.placeOrder(c, {
         ...order('buy', 'maker_then_taker', token, ENTRY_PX, SIZE, 'e-mtt', 'LINK'),
         makerTimeoutMs: 60_000,
@@ -453,6 +459,7 @@ try {
         }],
       });
       await pollUntil(async () => (await rpc.positions(c)).positions.length > 0, { timeoutMs: 2000 });
+      await rpc.bookSnapshot(c, token, [[EXIT_PX - 0.05, 500]], [[EXIT_PX + 0.05, 500]]);
       const exit = await rpc.placeOrder(
         c,
         order('sell', 'maker', token, EXIT_PX, SIZE, 'x-mtt', 'LINK'),

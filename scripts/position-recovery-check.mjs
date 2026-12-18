@@ -56,7 +56,9 @@ async function openPosition(path) {
   await rpc(MARKET, { markets: [{ asset: 'BTC', conditionId: '0xcond', questionId: '0xq',
     upTokenId: 'UP', downTokenId: 'DOWN', upPrice: 0.5, downPrice: 0.5,
     expiresAtMs: (slot + 1) * ROUND * 1000, roundSlot: slot, negRisk: true, question: 'BTC up/down' }] });
-  // Rest a maker bid, then cross it: ask reaches the bid -> maker fill -> position.
+  // Seed a non-crossing book so the entry slippage guard admits the resting maker bid,
+  // then cross it: ask reaches the bid -> maker fill -> position.
+  await rpc(BOOK, book(REST - 0.05, REST + 0.05));
   await rpc('orders.place', {
     tokenId: 'UP', conditionId: '0xcond', side: 'buy', mode: 'maker',
     price: REST, size: 10, internalKey: 'k-open',
