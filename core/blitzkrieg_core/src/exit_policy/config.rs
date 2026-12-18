@@ -482,3 +482,114 @@ pub fn effective_stop_pct(base: Decimal, time_left_sec: i64, cfg: &ExitConfig) -
 pub fn holder_effective_stop_pct(time_left_sec: i64, cfg: &ExitConfig) -> Decimal {
     effective_stop_pct(cfg.holder_stop_pct, time_left_sec, &cfg.holder_view())
 }
+
+/// Whipsaw oscillation stop-loss ratchet mode
+/// (`BK_WHIPSAW_EXIT_MODE`: default `stop_wide` | `stop_mod` | `stop_strict` | `off`).
+///
+/// Tracks hysteresis-filtered loss-to-profit cycles on a position and tightens
+/// the holder stop-loss cap after repeated whipsaws without clipping 0%-fee
+/// profit-hedge Maker targets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WhipsawExitMode {
+    Off,
+    StopWide,
+    StopMod,
+    StopStrict,
+}
+
+impl WhipsawExitMode {
+    pub fn active() -> Self {
+        static MODE: std::sync::OnceLock<WhipsawExitMode> = std::sync::OnceLock::new();
+        *MODE.get_or_init(|| {
+            match std::env::var("BK_WHIPSAW_EXIT_MODE")
+                .unwrap_or_default()
+                .trim()
+                .to_ascii_lowercase()
+                .as_str()
+            {
+                "off" | "0" | "false" => Self::Off,
+                "stop_mod" | "moderate" => Self::StopMod,
+                "stop_strict" | "strict" => Self::StopStrict,
+                _ => Self::StopWide,
+            }
+        })
+    }
+
+    /// Hysteresis thresholds `(drawdown_trigger_pct, rebound_trigger_pct)` in %:
+    /// a position must dip to `-drawdown_trigger_pct` and then rebound to
+    /// `+rebound_trigger_pct` to count as 1 valid whipsaw cycle.
+    pub fn hysteresis_pct(self) -> (Decimal, Decimal) {
+        match self {
+            Self::StopStrict => (dec!(6), dec!(4)),
+            _ => (dec!(8), dec!(5)),
+        }
+    }
+
+    /// Tightened stop-loss cap (%) for a holder position after `rebounds`
+    /// valid loss-to-profit whipsaw cycles, or `None` if stop tightening is off.
+    pub fn stop_cap_pct(self, rebounds: u32) -> Option<Decimal> {
+        if rebounds == 0 {
+            return None;
+        }
+        match self {
+            Self::Off => None,
+            Self::StopWide => Some(if rebounds == 1 { dec!(50) } else { dec!(30) }),
+            Self::StopMod => Some(if rebounds == 1 { dec!(40) } else { dec!(20) }),
+            Self::StopStrict => Some(if rebounds == 1 { dec!(30) } else { dec!(15) }),
+        }
+    }
+}
+
+/// Cross-asset counter-consensus stop-loss shield mode
+/// (`BK_COUNTER_CONSENSUS_EXIT_MODE`: default `stop_strict` | `stop_soft` | `stop_mod` | `off`).
+///
+/// When all 3 sibling crypto assets in the same round are decisively decided
+/// against the held position's direction (via opposite-leg bid or spot
+/// displacement), tightens the protective stop-loss cap and bypasses
+/// `stop_require_spot_flip` without clipping 0%-fee profit-hedge Maker targets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CounterConsensusExitMode {
+    Off,
+    StopSoft,
+    StopMod,
+    StopStrict,
+}
+
+impl CounterConsensusExitMode {
+    pub fn active() -> Self {
+        static MODE: std::sync::OnceLock<CounterConsensusExitMode> = std::sync::OnceLock::new();
+        *MODE.get_or_init(|| {
+            match std::env::var("BK_COUNTER_CONSENSUS_EXIT_MODE")
+                .unwrap_or_default()
+                .trim()
+                .to_ascii_lowercase()
+                .as_str()
+            {
+                "off" | "0" | "false" => Self::Off,
+                "stop_soft" | "soft" => Self::StopSoft,
+                "stop_mod" | "moderate" => Self::StopMod,
+                _ => Self::StopStrict,
+            }
+        })
+    }
+
+    /// Thresholds `(sibling_opp_bid_threshold, sibling_spot_against_bps)` for
+    /// classifying a sibling asset as "already decided against our position".
+    pub fn sibling_decided_thresholds(self) -> (Decimal, f64) {
+        match self {
+            Self::StopSoft => (dec!(0.72), 5.0),
+            Self::StopStrict => (dec!(0.75), 6.0),
+            _ => (dec!(0.78), 10.0),
+        }
+    }
+
+    /// Tightened stop-loss cap (%) when all 3 sibling coins are decisively
+    /// against our position, or `None` if stop tightening is disabled.
+    pub fn stop_cap_pct(self) -> Option<Decimal> {
+        match self {
+            Self::Off => None,
+            Self::StopSoft | Self::StopMod => Some(dec!(30)),
+            Self::StopStrict => Some(dec!(25)),
+        }
+    }
+}

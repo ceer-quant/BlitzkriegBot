@@ -1831,3 +1831,89 @@ fn conditional_stop_loss_guard_blocks_last_minute_and_wide_spread() {
         );
     }
 }
+
+#[test]
+fn whipsaw_ratchet_filters_flicker_and_tightens_holder_stop() {
+    assert_eq!(WhipsawExitMode::active(), WhipsawExitMode::StopWide);
+    assert_eq!(WhipsawExitMode::StopWide.stop_cap_pct(0), None);
+    assert_eq!(WhipsawExitMode::StopWide.stop_cap_pct(1), Some(dec!(50)));
+    assert_eq!(WhipsawExitMode::StopWide.stop_cap_pct(2), Some(dec!(30)));
+
+    let cfg = ExitConfig::default().holder_view();
+    let entry = dec!(0.50);
+    let mut st = ExitState::new(entry, 0);
+
+    // Small 1-2c flicker (-4% -> +2%) stays inside (-8%, +5%) hysteresis band.
+    update_exit_state(&mut st, entry, Some(&book(0.48, 0.49)), 1_000, &cfg);
+    update_exit_state(&mut st, entry, Some(&book(0.51, 0.52)), 2_000, &cfg);
+    assert_eq!(st.whipsaw_rebounds, 0);
+    assert!(!st.whipsaw_in_drawdown);
+
+    // Cycle 1: dip -10% (0.45) then rebound +6% (0.53) -> 1 rebound -> 50% cap.
+    update_exit_state(&mut st, entry, Some(&book(0.45, 0.46)), 3_000, &cfg);
+    assert!(st.whipsaw_in_drawdown);
+    update_exit_state(&mut st, entry, Some(&book(0.53, 0.54)), 4_000, &cfg);
+    assert_eq!(st.whipsaw_rebounds, 1);
+    assert!(!st.whipsaw_in_drawdown);
+
+    // At -40% (0.30): still above 50% cap after 1 rebound -> no StopLoss.
+    let v_no_stop = decide_exit(ExitTickInput {
+        entry_price: entry,
+        book: Some(&book(0.30, 0.32)),
+        fallback_price: None,
+        time_left_sec: 120,
+        hold_sec: 25,
+        state: &st,
+        now_ms: 25_000,
+        cfg: &cfg,
+    });
+    assert!(v_no_stop.is_none());
+
+    // At -52% (0.24): breaches 50% cap (even though holder_stop_pct is 80%) -> StopLoss.
+    let v_stop_1 = decide_exit(ExitTickInput {
+        entry_price: entry,
+        book: Some(&book(0.24, 0.26)),
+        fallback_price: None,
+        time_left_sec: 120,
+        hold_sec: 25,
+        state: &st,
+        now_ms: 25_000,
+        cfg: &cfg,
+    });
+    assert_eq!(v_stop_1.map(|v| v.reason), Some(ExitReason::StopLoss));
+
+    // Cycle 2: another -10% -> +6% -> 2 rebounds -> 30% cap.
+    update_exit_state(&mut st, entry, Some(&book(0.45, 0.46)), 30_000, &cfg);
+    update_exit_state(&mut st, entry, Some(&book(0.53, 0.54)), 31_000, &cfg);
+    assert_eq!(st.whipsaw_rebounds, 2);
+
+    // At -32% (0.34): breaches 30% cap after 2nd rebound -> StopLoss.
+    let v_stop_2 = decide_exit(ExitTickInput {
+        entry_price: entry,
+        book: Some(&book(0.34, 0.36)),
+        fallback_price: None,
+        time_left_sec: 120,
+        hold_sec: 35,
+        state: &st,
+        now_ms: 35_000,
+        cfg: &cfg,
+    });
+    assert_eq!(v_stop_2.map(|v| v.reason), Some(ExitReason::StopLoss));
+}
+
+#[test]
+fn counter_consensus_mode_defaults_to_stop_strict() {
+    assert_eq!(
+        CounterConsensusExitMode::active(),
+        CounterConsensusExitMode::StopStrict
+    );
+    assert_eq!(
+        CounterConsensusExitMode::StopStrict.sibling_decided_thresholds(),
+        (dec!(0.75), 6.0)
+    );
+    assert_eq!(
+        CounterConsensusExitMode::StopStrict.stop_cap_pct(),
+        Some(dec!(25))
+    );
+    assert_eq!(CounterConsensusExitMode::Off.stop_cap_pct(), None);
+}
