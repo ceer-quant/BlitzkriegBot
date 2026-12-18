@@ -87,9 +87,9 @@ impl StrategyCategory {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BulkheadConfig {
-    /// Default `false` in `Default::default()` (factory-silent for pure in-memory
-    /// single-mode unit tests); production/daemon boots call [`Self::from_env_lookup`]
-    /// which defaults `enabled = true` with 25% / 25% / 35% + 15% hedge reserve (#784).
+    /// Default `false` (opt-in via `BK_RISK_BULKHEAD_ENABLED=true` or
+    /// [`Self::multi_modal_default`]) so `pair_*` merge collectors are not starved
+    /// by 25% stranded in shadow-only `MarketMaking` (#797).
     pub enabled: bool,
     pub directional_pct: Decimal,
     pub market_making_pct: Decimal,
@@ -131,7 +131,7 @@ impl BulkheadConfig {
     /// Parse multi-modal bulkhead posture from process env / `.env` lookup.
     ///
     /// Supported keys:
-    /// - `BK_RISK_BULKHEAD_ENABLED` (`0`/`false`/`off`/`no` to disable; default `true`)
+    /// - `BK_RISK_BULKHEAD_ENABLED` (`1`/`true`/`on`/`yes` to enable; default `false` #797)
     /// - `BK_RISK_BULKHEAD_DIRECTIONAL_PCT` (decimal fraction in `[0, 1]`, default `0.25`)
     /// - `BK_RISK_BULKHEAD_MARKET_MAKING_PCT` (decimal fraction in `[0, 1]`, default `0.25`)
     /// - `BK_RISK_BULKHEAD_ARBITRAGE_PCT` (decimal fraction in `[0, 1]`, default `0.35`)
@@ -144,10 +144,10 @@ impl BulkheadConfig {
     where
         F: Fn(&str) -> Option<String>,
     {
-        let mut cfg = Self::multi_modal_default();
+        let mut cfg = Self::default();
         if let Some(raw) = lookup("BK_RISK_BULKHEAD_ENABLED") {
             let v = raw.trim().to_ascii_lowercase();
-            cfg.enabled = !matches!(v.as_str(), "0" | "false" | "off" | "no");
+            cfg.enabled = matches!(v.as_str(), "1" | "true" | "on" | "yes");
         }
         let parse_frac = |key: &str| -> Option<Decimal> {
             lookup(key)
@@ -526,22 +526,23 @@ mod tests {
     }
 
     #[test]
-    fn bulkhead_from_env_lookup_defaults_enabled_parses_custom_split_and_guards_invalid_sum() {
-        // Default env lookup enables 4-compartment 25/25/35 + 15% hedge reserve.
+    fn bulkhead_from_env_lookup_defaults_opt_in_parses_custom_split_and_guards_invalid_sum() {
+        // Default env lookup keeps bulkhead opt-in (#797) so pair_* is not
+        // starved by 25% stranded in shadow-only MarketMaking.
         let default_env = BulkheadConfig::from_env_lookup(|_| None);
-        assert!(default_env.enabled);
+        assert!(!default_env.enabled);
         assert_eq!(default_env.directional_pct, dec!(0.25));
         assert_eq!(default_env.market_making_pct, dec!(0.25));
         assert_eq!(default_env.arbitrage_pct, dec!(0.35));
         assert_eq!(default_env.hedge_reserve_pct, dec!(0.15));
         assert!(default_env.validate().is_ok());
 
-        // Explicit opt-out disables bulkhead cleanly.
-        let opt_out = BulkheadConfig::from_env_lookup(|k| match k {
-            "BK_RISK_BULKHEAD_ENABLED" => Some("false".into()),
+        // Explicit opt-in enables 4-compartment bulkhead cleanly.
+        let opt_in = BulkheadConfig::from_env_lookup(|k| match k {
+            "BK_RISK_BULKHEAD_ENABLED" => Some("true".into()),
             _ => None,
         });
-        assert!(!opt_out.enabled);
+        assert!(opt_in.enabled);
 
         let custom = BulkheadConfig::from_env_lookup(|k| match k {
             "BK_RISK_BULKHEAD_ENABLED" => Some("true".into()),

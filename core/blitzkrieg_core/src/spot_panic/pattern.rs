@@ -175,24 +175,35 @@ impl SpotPanicGuard {
     }
 
     /// Filters a `Normal` or `Elevated` regime pool according to the active
-    /// microstructure pattern (#783):
-    /// - `Balanced` / `VolSqueeze` / `ChopWhipsaw` / `Divergence`: keep active pool
+    /// microstructure pattern:
+    /// - `Balanced` / `VolSqueeze` / `ChopWhipsaw`: keep full active pool
     /// - `Trending`: suppress mean-reversion (`reversion_fade`)
-    /// - `ThinBookStress`: defensive `pair_*` merge collector only
+    /// - `Divergence`: drop `elevated_agree`
+    /// - `ThinBookStress`: defensive `obi_pressure_5m_maker` + `pair_*`
     pub(super) fn filter_pool_by_pattern(&self, pool: Vec<&'static str>) -> Vec<&'static str> {
         // ponytail: fixed pattern->strategy allow/suppress table; move to config only if live tuning demands it.
         match self.market_pattern() {
-            MarketPattern::Balanced
-            | MarketPattern::VolSqueeze
-            | MarketPattern::ChopWhipsaw
-            | MarketPattern::Divergence => pool,
+            MarketPattern::Balanced | MarketPattern::VolSqueeze | MarketPattern::ChopWhipsaw => {
+                pool
+            }
             MarketPattern::Trending => pool
                 .into_iter()
                 .filter(|&s| !matches!(s, "reversion_fade_5m_maker" | "vol_squeeze_5m_maker"))
                 .collect(),
+            MarketPattern::Divergence => pool
+                .into_iter()
+                .filter(|&s| {
+                    !matches!(
+                        s,
+                        "elevated_agree_5m_maker"
+                            | "elevated_dual_5m_maker"
+                            | "panic_lockin_5m_maker"
+                    )
+                })
+                .collect(),
             MarketPattern::ThinBookStress => pool
                 .into_iter()
-                .filter(|&s| s.starts_with("pair_"))
+                .filter(|&s| s.starts_with("pair_") || s == "obi_pressure_5m_maker")
                 .collect(),
         }
     }
