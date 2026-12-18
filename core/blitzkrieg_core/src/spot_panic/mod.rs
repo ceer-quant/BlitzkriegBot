@@ -2111,28 +2111,40 @@ impl SpotPanicGuard {
         }
     }
 
-    /// Payoff-asymmetry size multiplier for binary-option opening BUY entries.
-    /// Payout is capped at $1.00, so high-price entries (>0.65) carry steep
-    /// negative reward/risk (e.g. 0.88 = 1:7.3). Keeps <=0.65 at full 1.0x and
-    /// steps down high-price tail exposure (0.75x / 0.50x / 0.30x).
-    /// ponytail: fixed 4-tier ladder; expose per-tier env knobs only if live data demands tuning.
+    /// Bilateral price-band risk-parity size multiplier for binary-option opening BUY entries.
+    /// - Convex cheap entries (`< 0.40`) keep `0.85x` sizing (low dollar cost per share and
+    ///   favorable merge/payout convexity, bounded downstream by `clamp_hedge_pair_share_cap`).
+    /// - Coin-flip maximum-variance zone (`0.40..=0.60`) is throttled to `0.45x` to curb
+    ///   high-variance `$0.45–$0.55` notional blowups.
+    /// - Mid-confidence band (`0.60..=0.75`) scales to `0.60x`.
+    /// - High-price negative-odds tail (`> 0.75`) steps down (`0.50x` for `0.75..=0.85`,
+    ///   `0.30x` for `> 0.85`) because payout is capped at $1.00.
+    ///
+    /// Applies to Smart-Routed directional strategies (`*_maker`, `mined_*`) while exempting
+    /// delta-neutral `pair_*`, market makers, and non-smart-routed legacy strategies.
     pub fn payoff_size_scale(&self, strategy: &str, price: Decimal) -> Decimal {
+        let is_managed_directional = (strategy.ends_with("_maker")
+            || strategy.starts_with("mined_"))
+            && !strategy.starts_with("pair_")
+            && !strategy.contains("market_maker")
+            && !strategy.contains("slow_mm");
         if !self.cfg.enabled
             || !self.auto_route
             || !self.cfg.payoff_sizing_enabled
-            || !strategy.ends_with("_maker")
-            || strategy.starts_with("pair_")
+            || !is_managed_directional
         {
             return Decimal::ONE;
         }
-        if price > dec!(0.85) {
-            dec!(0.30)
-        } else if price > dec!(0.75) {
+        if price < dec!(0.40) {
+            dec!(0.85)
+        } else if price <= dec!(0.60) {
+            dec!(0.45)
+        } else if price <= dec!(0.75) {
+            dec!(0.60)
+        } else if price <= dec!(0.85) {
             dec!(0.50)
-        } else if price > dec!(0.65) {
-            dec!(0.75)
         } else {
-            Decimal::ONE
+            dec!(0.30)
         }
     }
 

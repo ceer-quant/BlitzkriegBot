@@ -1182,16 +1182,16 @@ mod tests {
             );
         }
 
-        // 2. Kelly sizing: on a +EV setup (price 0.45 vs fair_prob 0.50), `toxic_maker`
+        // 2. Kelly sizing: on a +EV setup (price 0.42 vs fair_prob 0.50), `toxic_maker`
         // gets strictly smaller Kelly size than `clean_maker` due to its 3c markout cost.
         // Use 100 base shares so neither leg clips on the 5-share Live Polymarket venue floor.
         core.fair_value_engine
             .on_raw_spot("ETH", dec!(3_000), eval_now);
         let mut toxic_sz = toxic_req.clone();
-        toxic_sz.price = dec!(0.45);
+        toxic_sz.price = dec!(0.42);
         toxic_sz.size = dec!(100);
         let mut clean_sz = clean_req.clone();
-        clean_sz.price = dec!(0.45);
+        clean_sz.price = dec!(0.42);
         clean_sz.size = dec!(100);
         assert!(core.apply_tiered_quant_sizing(&mut toxic_sz, "toxic_maker", 150, true, eval_now));
         assert!(core.apply_tiered_quant_sizing(&mut clean_sz, "clean_maker", 150, true, eval_now));

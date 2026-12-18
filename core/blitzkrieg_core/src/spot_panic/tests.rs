@@ -591,26 +591,42 @@ fn early_entry_light_sizing_scales_only_high_price_above_120s() {
 }
 
 #[test]
-fn payoff_size_scale_shrinks_high_price_negative_odds_entries() {
+fn payoff_size_scale_applies_bilateral_price_band_risk_parity() {
     let mut g = SpotPanicGuard::default();
-    let maker = "late_drift_5m_maker";
-    assert_eq!(g.payoff_size_scale(maker, dec!(0.45)), Decimal::ONE);
-    assert_eq!(g.payoff_size_scale(maker, dec!(0.65)), Decimal::ONE);
-    assert_eq!(g.payoff_size_scale(maker, dec!(0.70)), dec!(0.75));
-    assert_eq!(g.payoff_size_scale(maker, dec!(0.75)), dec!(0.75));
-    assert_eq!(g.payoff_size_scale(maker, dec!(0.80)), dec!(0.50));
-    assert_eq!(g.payoff_size_scale(maker, dec!(0.85)), dec!(0.50));
-    assert_eq!(g.payoff_size_scale(maker, dec!(0.86)), dec!(0.30));
-    assert_eq!(g.payoff_size_scale(maker, dec!(0.94)), dec!(0.30));
-    // Non-maker core/synthetic strategies stay untouched.
+    let maker = "elevated_vol_breakout_maker";
+    let mined = "mined_mid_spot_accel";
+    for strat in [maker, mined] {
+        // Convex cheap band (< 0.40): 0.85x
+        assert_eq!(g.payoff_size_scale(strat, dec!(0.25)), dec!(0.85));
+        assert_eq!(g.payoff_size_scale(strat, dec!(0.39)), dec!(0.85));
+        // Coin-flip / high-variance zone (0.40..=0.60): 0.45x
+        assert_eq!(g.payoff_size_scale(strat, dec!(0.40)), dec!(0.45));
+        assert_eq!(g.payoff_size_scale(strat, dec!(0.48)), dec!(0.45));
+        assert_eq!(g.payoff_size_scale(strat, dec!(0.60)), dec!(0.45));
+        // Mid-confidence band (0.60..=0.75): 0.60x
+        assert_eq!(g.payoff_size_scale(strat, dec!(0.61)), dec!(0.60));
+        assert_eq!(g.payoff_size_scale(strat, dec!(0.75)), dec!(0.60));
+        // High-confidence band (0.75..=0.85): 0.50x
+        assert_eq!(g.payoff_size_scale(strat, dec!(0.80)), dec!(0.50));
+        assert_eq!(g.payoff_size_scale(strat, dec!(0.85)), dec!(0.50));
+        // Extreme negative-odds tail (> 0.85): 0.30x
+        assert_eq!(g.payoff_size_scale(strat, dec!(0.86)), dec!(0.30));
+        assert_eq!(g.payoff_size_scale(strat, dec!(0.94)), dec!(0.30));
+    }
+    // Non-smart-routed legacy, market-maker, and pair strategies stay untouched.
     assert_eq!(
-        g.payoff_size_scale("late_favorite", dec!(0.92)),
+        g.payoff_size_scale("late_favorite", dec!(0.48)),
+        Decimal::ONE
+    );
+    assert_eq!(
+        g.payoff_size_scale("passive_market_maker", dec!(0.48)),
         Decimal::ONE
     );
     assert_eq!(g.payoff_size_scale("dummy", dec!(0.92)), Decimal::ONE);
 
     // Turning auto_route off disables scaling.
     g.set_auto_route(false);
+    assert_eq!(g.payoff_size_scale(maker, dec!(0.48)), Decimal::ONE);
     assert_eq!(g.payoff_size_scale(maker, dec!(0.92)), Decimal::ONE);
 
     // Explicit env disable switch.
@@ -618,6 +634,7 @@ fn payoff_size_scale_shrinks_high_price_negative_odds_entries() {
         "BK_PAYOFF_SIZING_ENABLED" => Some("false".into()),
         _ => None,
     });
+    assert_eq!(g_off.payoff_size_scale(maker, dec!(0.48)), Decimal::ONE);
     assert_eq!(g_off.payoff_size_scale(maker, dec!(0.92)), Decimal::ONE);
 }
 
