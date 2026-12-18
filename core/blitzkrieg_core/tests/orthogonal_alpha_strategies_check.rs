@@ -451,6 +451,7 @@ fn high_vol_and_mined_replacement_makers_load_and_fire_on_impulse_and_panic_drop
 
     for name in [
         "elevated_vol_breakout_maker",
+        "elevated_sol_eth_open_vol_maker",
         "mined_mid_spot_accel",
         "mined_panic_flight_winner_g1_1",
     ] {
@@ -509,6 +510,9 @@ fn high_vol_and_mined_replacement_makers_load_and_fire_on_impulse_and_panic_drop
             "{name} must only fire on UP leg during +30 bps rally: {cands:?}"
         );
     }
+
+    // Verify `elevated_range_expand_maker` loads cleanly with valid sha256 manifest.
+    let _ = load_adapter("elevated_range_expand_maker");
 
     // Verify `mined_passive_panic_vacuum` loads cleanly and fires on high-vol 25s token drop (>= 0.04).
     let mut vac = load_adapter("mined_passive_panic_vacuum");
