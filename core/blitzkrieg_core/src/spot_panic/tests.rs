@@ -242,24 +242,24 @@ fn expiring_round_tokens_are_exempt_from_bid_depth_vacuum() {
 }
 
 #[test]
-fn managed_strategies_pool_reaches_24_without_duplicates() {
+fn managed_strategies_pool_reaches_4_without_duplicates() {
     let mut g = SpotPanicGuard::default();
     let managed = g.managed_strategies();
     assert_eq!(
         managed.len(),
-        24,
-        "managed_strategies should contain 24 canonical asset-agnostic strategies"
+        4,
+        "managed_strategies should contain 4 canonical verified +EV Maker strategies"
     );
     let unique: HashSet<&str> = managed.iter().copied().collect();
     assert_eq!(
         unique.len(),
-        24,
+        4,
         "managed_strategies must not contain duplicates"
     );
-    assert!(unique.contains("passive_market_maker"));
+    assert!(unique.contains("mid_snapback_5m_maker"));
+    assert!(!unique.contains("passive_market_maker"));
 
-    // Normal regime: 4 verified +EV, solid-WR Maker survivors (#799).
-    // All 20 pruned strategies stay in managed_strategies so auto-routing actively disables them.
+    // Normal regime: 4 verified +EV, solid-WR Maker survivors (#799, #801).
     assert_eq!(g.recommended_strategies().len(), 4);
     assert_eq!(g.eligible_pool_for_regime().len(), 4);
     for survivor in [

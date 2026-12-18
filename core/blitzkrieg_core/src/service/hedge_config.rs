@@ -387,7 +387,7 @@ mod tests {
     #[test]
     fn unified_pair_mid_package_respects_assets_tunable() {
         let pkg_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../user_layer/strategies_lua/pair_mid_5m_maker");
+            .join("tests/fixtures/strategies_lua/pair_mid_5m_maker");
         let loaded = load_lua_package(&pkg_dir).expect("pair_mid_5m_maker must load");
         let mut tunables = loaded.tunables;
         tunables.insert("assets".to_string(), "BTC".to_string());

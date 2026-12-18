@@ -16,7 +16,7 @@ const DOWN: &str = "btc_down_tok";
 
 fn package_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../user_layer/strategies_lua/pair_mid_5m_maker")
+        .join("tests/fixtures/strategies_lua/pair_mid_5m_maker")
 }
 
 fn adapter() -> LuaEngineAdapter {
@@ -989,7 +989,7 @@ fn end_to_end_hedge_max_order_notional_shrinks_both_legs_symmetrically_instead_o
 #[test]
 fn pair_passive_quotes_at_best_bid_and_emits_in_early_round() {
     let passive_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../user_layer/strategies_lua/pair_passive_5m_maker");
+        .join("tests/fixtures/strategies_lua/pair_passive_5m_maker");
     let loaded = load_lua_package(&passive_dir).expect("pair_passive_5m_maker must load");
     let mut a = LuaEngineAdapter::new(loaded.strategy, loaded.tunables)
         .declare(loaded.holds_to_settlement, loaded.gate_exemptions)

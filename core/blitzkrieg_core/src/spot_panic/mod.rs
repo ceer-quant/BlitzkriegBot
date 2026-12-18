@@ -748,36 +748,13 @@ impl SpotPanicGuard {
     }
 
     /// Full universe of canonical built-in strategies managed by automatic regime routing.
+    /// After the full 24-strategy audit (#799 / #801), only the 4 verified +EV Maker
+    /// strategies remain in `user_layer/strategies_lua/`.
     pub const CANONICAL_MANAGED_STRATEGIES: &'static [&'static str] = &[
-        // 4 canonical Elevated makers
-        "elevated_dual_5m_maker",
-        "elevated_mom_5m_maker",
-        "elevated_agree_5m_maker",
-        "elevated_snr_5m_maker",
-        // 5 canonical Panic makers
-        "panic_crush_5m_maker",
-        "panic_dual_5m_maker",
-        "panic_mom_5m_maker",
-        "panic_rebound_5m_maker",
-        "panic_lockin_5m_maker",
-        // 11 orthogonal pattern-specific alpha strategies
-        "trend_pullback_5m_maker",
-        "late_drift_5m_maker",
-        "reversion_fade_5m_maker",
         "mid_snapback_5m_maker",
-        "squeeze_fade_5m_maker",
-        "thin_book_anchor_5m_maker",
-        "consensus_fade_5m_maker",
-        "obi_pressure_5m_maker",
-        "btc_lead_lag_5m_taker",
-        "vol_squeeze_5m_maker",
         "beta_diverge_5m_maker",
-        // 1 deep-water passive market maker
-        "passive_market_maker",
-        // 3 canonical Pair-Discount merge collectors
-        "pair_tight_5m_maker",
-        "pair_mid_5m_maker",
-        "pair_passive_5m_maker",
+        "vol_squeeze_5m_maker",
+        "obi_pressure_5m_maker",
     ];
 
     /// Full universe of canonical strategies managed by automatic regime routing.
