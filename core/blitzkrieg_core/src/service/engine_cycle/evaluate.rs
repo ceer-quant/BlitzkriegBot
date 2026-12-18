@@ -2255,7 +2255,7 @@ impl Core {
     /// (e.g. `$0.30`) can later require buying the opposite leg at `$0.75-$0.85`
     /// to lock a `$1.00` complete set. Cap opening share size so the worst-case
     /// complete-set notional (`shares * $1.00`) stays coupled to the configured
-    /// `size_pct` (`min(6%, max(2.0 * size_pct, 4%))`, or `6%` in fixed-USD mode),
+    /// `size_pct` (`min(8%, max(2.0 * size_pct, 4%))`, or `8%` in fixed-USD mode),
     /// preventing inverse-price share inflation (`budget / price`) from turning
     /// a single `0.40-0.55` entry into a 10% complete-set tail loss.
     pub(crate) fn clamp_hedge_pair_share_cap(
@@ -2263,7 +2263,7 @@ impl Core {
         req: &mut crate::model::OrderRequest,
         strategy_name: &str,
     ) {
-        const HEDGE_PAIR_MAX_EQUITY_FRAC: Decimal = rust_decimal_macros::dec!(0.06);
+        const HEDGE_PAIR_MAX_EQUITY_FRAC: Decimal = rust_decimal_macros::dec!(0.08);
         const HEDGE_PAIR_MIN_EQUITY_FRAC: Decimal = rust_decimal_macros::dec!(0.04);
         const HEDGE_PAIR_SIZE_PCT_MULTIPLIER: Decimal = rust_decimal_macros::dec!(2.0);
 
@@ -2930,8 +2930,8 @@ mod startup_warmup_tests {
         .expect("spread arb xrp up fill");
 
         // 1. Same-direction ETH UP (2nd active directional asset alongside BTC UP):
-        // bilateral payoff_scale (0.30x at 0.52) stacks with ~0.7559x cross-asset discount
-        // (20 * 0.30 * 0.7559 ~= 4.53 shares), ignoring pair_*, spread_arb, and expired rounds.
+        // bilateral payoff_scale (0.45x at 0.52) stacks with ~0.7559x cross-asset discount
+        // (20 * 0.45 * 0.7559 ~= 6.80 shares), ignoring pair_*, spread_arb, and expired rounds.
         let mut eth_up = OrderRequest {
             strategy: "late_drift_5m_maker".into(),
             asset: "ETH".into(),
@@ -2954,13 +2954,13 @@ mod startup_warmup_tests {
             now_ms
         ));
         assert!(
-            eth_up.size > dec!(4.50) && eth_up.size < dec!(4.56),
-            "expected ~0.30x * 0.7559x combined payoff + cross-asset discount (ignoring pair_*, spread_arb & expired), got {}",
+            eth_up.size > dec!(6.78) && eth_up.size < dec!(6.84),
+            "expected ~0.45x * 0.7559x combined payoff + cross-asset discount (ignoring pair_*, spread_arb & expired), got {}",
             eth_up.size
         );
 
         // 2. Opposite-direction ETH DOWN while BTC UP is open: zero cross-asset discount
-        // (only the 0.30x bilateral payoff_scale at 0.52 applies -> 6 shares).
+        // (only the 0.45x bilateral payoff_scale at 0.52 applies -> 9 shares).
         let mut eth_dn = OrderRequest {
             strategy: "late_drift_5m_maker".into(),
             asset: "ETH".into(),
@@ -2984,8 +2984,8 @@ mod startup_warmup_tests {
         ));
         assert_eq!(
             eth_dn.size,
-            dec!(6),
-            "opposite-direction ETH DOWN must not be discounted by BTC UP (only 0.30x payoff_scale at 0.52)"
+            dec!(9),
+            "opposite-direction ETH DOWN must not be discounted by BTC UP (only 0.45x payoff_scale at 0.52)"
         );
     }
 
@@ -3174,7 +3174,7 @@ mod startup_warmup_tests {
 
         // Cheap $0.30 entry requesting 100 shares ($30 entry notional, $100 worst-case
         // complete-set notional = 20% of $500 equity) with fixed-USD mode (no engine
-        // size_pct) clamps to 30 shares (6% hard complete-set cap on $500 equity).
+        // size_pct) clamps to 40 shares (8% hard complete-set cap on $500 equity).
         let mut req = OrderRequest {
             strategy: "reversion_fade_5m_maker".into(),
             asset: "BTC".into(),
@@ -3190,7 +3190,7 @@ mod startup_warmup_tests {
             account_id: default_account_id(),
         };
         core.clamp_hedge_pair_share_cap(&mut req, "reversion_fade_5m_maker");
-        assert_eq!(req.size, dec!(30));
+        assert_eq!(req.size, dec!(40));
 
         // When proportional sizing is attached at size_pct = 2%, complete-set cap
         // couples to 2.0 * 2% = 4% of $500 = 20 shares.
@@ -3202,13 +3202,13 @@ mod startup_warmup_tests {
         core.clamp_hedge_pair_share_cap(&mut req, "reversion_fade_5m_maker");
         assert_eq!(req.size, dec!(20));
 
-        // High size_pct (e.g. 10%) still hard-caps complete-set shares at 6% ($30 on $500).
+        // High size_pct (e.g. 10%) still hard-caps complete-set shares at 8% ($40 on $500).
         if let Some(eng) = core.engine.as_mut() {
             eng.set_size_pct(dec!(10));
         }
         req.size = dec!(100);
         core.clamp_hedge_pair_share_cap(&mut req, "reversion_fade_5m_maker");
-        assert_eq!(req.size, dec!(30));
+        assert_eq!(req.size, dec!(40));
 
         // When auto_exits_enabled is false, hedge-exit cannot fire so share size is untouched.
         core.config.auto_exits_enabled = false;
@@ -3269,11 +3269,11 @@ mod startup_warmup_tests {
             true,
             now_ms
         ));
-        // Even with default kelly_scale = 1.0, <=0.60 must stay at 0.30x (212 * 0.30 = 63.60),
-        // then hedge-pair cap (6% of $1020 = 61.20) clamps it further to <= $29.38 notional.
-        assert_eq!(coinflip.size, dec!(63.6));
+        // Even with default kelly_scale = 1.0, <=0.60 must stay at 0.45x (212 * 0.45 = 95.40),
+        // then hedge-pair cap (8% of $1020 = 81.60) clamps it further to <= $39.17 notional.
+        assert_eq!(coinflip.size, dec!(95.4));
         core.clamp_hedge_pair_share_cap(&mut coinflip, "elevated_vol_breakout_maker");
-        assert_eq!(coinflip.size, dec!(61.2));
+        assert_eq!(coinflip.size, dec!(81.6));
 
         let mut high_conf = OrderRequest {
             strategy: "elevated_vol_breakout_maker".into(),

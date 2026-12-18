@@ -592,13 +592,13 @@ fn payoff_size_scale_applies_bilateral_price_band_risk_parity() {
     let maker = "elevated_vol_breakout_maker";
     let mined = "mined_mid_spot_accel";
     for strat in [maker, mined] {
-        // Cheap tail (< 0.40): 0.20x
-        assert_eq!(g.payoff_size_scale(strat, dec!(0.25)), dec!(0.20));
-        assert_eq!(g.payoff_size_scale(strat, dec!(0.39)), dec!(0.20));
-        // Coin-flip / high-variance zone (0.40..=0.60): 0.30x
-        assert_eq!(g.payoff_size_scale(strat, dec!(0.40)), dec!(0.30));
-        assert_eq!(g.payoff_size_scale(strat, dec!(0.48)), dec!(0.30));
-        assert_eq!(g.payoff_size_scale(strat, dec!(0.60)), dec!(0.30));
+        // Convex cheap band (< 0.40): 0.85x
+        assert_eq!(g.payoff_size_scale(strat, dec!(0.25)), dec!(0.85));
+        assert_eq!(g.payoff_size_scale(strat, dec!(0.39)), dec!(0.85));
+        // Coin-flip / high-variance zone (0.40..=0.60): 0.45x
+        assert_eq!(g.payoff_size_scale(strat, dec!(0.40)), dec!(0.45));
+        assert_eq!(g.payoff_size_scale(strat, dec!(0.48)), dec!(0.45));
+        assert_eq!(g.payoff_size_scale(strat, dec!(0.60)), dec!(0.45));
         // Mid-confidence band (0.60..=0.75): 0.60x
         assert_eq!(g.payoff_size_scale(strat, dec!(0.61)), dec!(0.60));
         assert_eq!(g.payoff_size_scale(strat, dec!(0.75)), dec!(0.60));

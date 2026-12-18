@@ -2062,9 +2062,10 @@ impl SpotPanicGuard {
     }
 
     /// Bilateral price-band risk-parity size multiplier for binary-option opening BUY entries.
-    /// - Cheap / coin-flip zones (`<= 0.60`) carry maximum binary variance and inverse-price
-    ///   share inflation (`budget / price`), so size is throttled (`0.20x` for `< 0.40`,
-    ///   `0.30x` for `0.40..=0.60`).
+    /// - Convex cheap entries (`< 0.40`) keep `0.85x` sizing (low dollar cost per share and
+    ///   favorable merge/payout convexity, bounded downstream by `clamp_hedge_pair_share_cap`).
+    /// - Coin-flip maximum-variance zone (`0.40..=0.60`) is throttled to `0.45x` to curb
+    ///   high-variance `$0.45–$0.55` notional blowups.
     /// - Mid-confidence band (`0.60..=0.75`) scales to `0.60x`.
     /// - High-price negative-odds tail (`> 0.75`) steps down (`0.50x` for `0.75..=0.85`,
     ///   `0.30x` for `> 0.85`) because payout is capped at $1.00.
@@ -2084,9 +2085,9 @@ impl SpotPanicGuard {
             return Decimal::ONE;
         }
         if price < dec!(0.40) {
-            dec!(0.20)
+            dec!(0.85)
         } else if price <= dec!(0.60) {
-            dec!(0.30)
+            dec!(0.45)
         } else if price <= dec!(0.75) {
             dec!(0.60)
         } else if price <= dec!(0.85) {
