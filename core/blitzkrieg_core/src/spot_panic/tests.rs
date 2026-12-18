@@ -242,31 +242,35 @@ fn expiring_round_tokens_are_exempt_from_bid_depth_vacuum() {
 }
 
 #[test]
-fn managed_strategies_pool_reaches_4_without_duplicates() {
+fn managed_strategies_pool_reaches_6_without_duplicates() {
     let mut g = SpotPanicGuard::default();
     let managed = g.managed_strategies();
     assert_eq!(
         managed.len(),
-        4,
-        "managed_strategies should contain 4 canonical verified +EV Maker strategies"
+        6,
+        "managed_strategies should contain 6 canonical verified +EV orthogonal Maker strategies"
     );
     let unique: HashSet<&str> = managed.iter().copied().collect();
     assert_eq!(
         unique.len(),
-        4,
+        6,
         "managed_strategies must not contain duplicates"
     );
     assert!(unique.contains("mid_snapback_5m_maker"));
+    assert!(unique.contains("btc_anchor_lag_5m_maker"));
+    assert!(unique.contains("ask_exhaustion_5m_maker"));
     assert!(!unique.contains("passive_market_maker"));
 
-    // Normal regime: 4 verified +EV, solid-WR Maker survivors (#799, #801).
-    assert_eq!(g.recommended_strategies().len(), 4);
-    assert_eq!(g.eligible_pool_for_regime().len(), 4);
+    // Normal regime: 6 verified +EV, high-WR orthogonal Maker strategies (#799, #801, #803).
+    assert_eq!(g.recommended_strategies().len(), 6);
+    assert_eq!(g.eligible_pool_for_regime().len(), 6);
     for survivor in [
         "mid_snapback_5m_maker",
         "beta_diverge_5m_maker",
         "vol_squeeze_5m_maker",
         "obi_pressure_5m_maker",
+        "btc_anchor_lag_5m_maker",
+        "ask_exhaustion_5m_maker",
     ] {
         assert!(g.eligible_pool_for_regime().contains(&survivor));
     }
@@ -299,13 +303,13 @@ fn managed_strategies_pool_reaches_4_without_duplicates() {
         );
     }
 
-    // Elevated regime (> 2.5% 1h move without panic drop): 3 high-vol survivors (drops vol_squeeze)
+    // Elevated regime (> 2.5% 1h move without panic drop): 5 high-vol survivors (drops vol_squeeze)
     let t0 = 1_700_000_000_000i64;
     g.on_spot("BTC", dec!(60000), t0);
     g.on_spot("BTC", dec!(61600), t0 + 120_000);
     assert_eq!(g.level(), SpotPanicLevel::Elevated);
-    assert_eq!(g.recommended_strategies().len(), 3);
-    assert_eq!(g.eligible_pool_for_regime().len(), 3);
+    assert_eq!(g.recommended_strategies().len(), 5);
+    assert_eq!(g.eligible_pool_for_regime().len(), 5);
     assert!(
         !g.eligible_pool_for_regime()
             .contains(&"vol_squeeze_5m_maker")
@@ -915,13 +919,15 @@ fn smart_route_micro_vol_pool_activates_elevated_and_panic_makers_without_macro_
     assert!(calm_pool.contains(&"beta_diverge_5m_maker"));
     assert!(calm_pool.contains(&"vol_squeeze_5m_maker"));
     assert!(calm_pool.contains(&"obi_pressure_5m_maker"));
+    assert!(calm_pool.contains(&"btc_anchor_lag_5m_maker"));
+    assert!(calm_pool.contains(&"ask_exhaustion_5m_maker"));
     assert!(!calm_pool.contains(&"reversion_fade_5m_maker"));
     assert!(!calm_pool.contains(&"squeeze_fade_5m_maker"));
     assert!(!calm_pool.contains(&"elevated_dual_5m_maker"));
 
     // 22 bps 3m range (>= 18 bps micro-vol, below macro 100 bps Elevated threshold):
     // immediately raises edge-triggered micro-vol transition, drops vol_squeeze_5m_maker
-    // and keeps the 3 high-vol survivors (mid_snapback, beta_diverge, obi_pressure).
+    // and keeps the 5 high-vol survivors.
     g.on_spot("BTC", dec!(60132), t0 + 60_000);
     assert_eq!(g.level(), SpotPanicLevel::Normal);
     assert_eq!(g.micro_vol_tier(t0 + 60_000), MicroVolTier::Elevated);
@@ -934,12 +940,14 @@ fn smart_route_micro_vol_pool_activates_elevated_and_panic_makers_without_macro_
     assert!(elev_pool.contains(&"mid_snapback_5m_maker"));
     assert!(elev_pool.contains(&"beta_diverge_5m_maker"));
     assert!(elev_pool.contains(&"obi_pressure_5m_maker"));
+    assert!(elev_pool.contains(&"btc_anchor_lag_5m_maker"));
+    assert!(elev_pool.contains(&"ask_exhaustion_5m_maker"));
     assert!(!elev_pool.contains(&"vol_squeeze_5m_maker"));
     assert!(!elev_pool.contains(&"elevated_dual_5m_maker"));
     assert!(!elev_pool.contains(&"panic_lockin_5m_maker"));
 
     // 32 bps 3m range (>= 28 bps micro-vol, still below macro 200 bps Panic crash):
-    // stays in 3-survivor High-Vol pool without injecting pruned panic_* or elevated_* makers.
+    // stays in 5-survivor High-Vol pool without injecting pruned panic_* or elevated_* makers.
     g.on_spot("BTC", dec!(60192), t0 + 90_000);
     assert_eq!(g.level(), SpotPanicLevel::Normal);
     assert_eq!(g.micro_vol_tier(t0 + 90_000), MicroVolTier::Panic);
@@ -948,6 +956,8 @@ fn smart_route_micro_vol_pool_activates_elevated_and_panic_makers_without_macro_
     assert!(normal_high_micro_pool.contains(&"mid_snapback_5m_maker"));
     assert!(normal_high_micro_pool.contains(&"beta_diverge_5m_maker"));
     assert!(normal_high_micro_pool.contains(&"obi_pressure_5m_maker"));
+    assert!(normal_high_micro_pool.contains(&"btc_anchor_lag_5m_maker"));
+    assert!(normal_high_micro_pool.contains(&"ask_exhaustion_5m_maker"));
     assert!(!normal_high_micro_pool.contains(&"vol_squeeze_5m_maker"));
     assert!(!normal_high_micro_pool.contains(&"panic_rebound_5m_maker"));
     assert!(!normal_high_micro_pool.contains(&"panic_crush_5m_maker"));
