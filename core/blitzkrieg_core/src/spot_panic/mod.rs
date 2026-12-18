@@ -2069,6 +2069,7 @@ impl SpotPanicGuard {
     /// - Mid-confidence band (`0.60..=0.75`) scales to `0.60x`.
     /// - High-price negative-odds tail (`> 0.75`) steps down (`0.50x` for `0.75..=0.85`,
     ///   `0.30x` for `> 0.85`) because payout is capped at $1.00.
+    ///
     /// Applies to Smart-Routed directional strategies (`*_maker`, `mined_*`) while exempting
     /// delta-neutral `pair_*`, market makers, and non-smart-routed legacy strategies.
     pub fn payoff_size_scale(&self, strategy: &str, price: Decimal) -> Decimal {
