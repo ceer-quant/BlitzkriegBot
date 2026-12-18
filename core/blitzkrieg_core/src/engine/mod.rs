@@ -1285,6 +1285,32 @@ impl Engine {
         Some(is_against(move_now) && is_against(move_prev))
     }
 
+    /// Check whether live spot has crossed and stayed on the losing side of a
+    /// binary round's opening `strike` for at least 5 seconds (both `now_ms`
+    /// and `now_ms - 5_000`). Catches slow grinds across strike that hover
+    /// flat in the losing zone without tripping a 30s rolling momentum spike.
+    /// Returns `None` when `strike <= 0` or no spot buffer / history exists.
+    pub fn spot_against_strike_sustained(
+        &self,
+        asset: &str,
+        dir: crate::signal::SignalDirection,
+        strike: Decimal,
+        now_ms: i64,
+    ) -> Option<bool> {
+        const SUSTAIN_MS: i64 = 5_000;
+        if strike <= Decimal::ZERO {
+            return None;
+        }
+        let buf = self.spot.get(asset)?;
+        let price_now = buf.latest_at_or_before(now_ms)?;
+        let price_prev = buf.latest_at_or_before(now_ms.saturating_sub(SUSTAIN_MS))?;
+        let is_losing = |p: Decimal| match dir {
+            crate::signal::SignalDirection::Up => p < strike,
+            crate::signal::SignalDirection::Down => p > strike,
+        };
+        Some(is_losing(price_now) && is_losing(price_prev))
+    }
+
     /// The global sizing band: what a strategy without an override gets, and
     /// the CEILING every override is clamped to (E2-a). Also the band a report
     /// reads before any strategy is named (#202's worst-case-order view).
@@ -1919,6 +1945,63 @@ mod tests {
         assert_eq!(
             e.spot_moved_against("BTC", SignalDirection::Down, 30_000),
             Some(false)
+        );
+    }
+
+    #[test]
+    fn spot_against_strike_sustained_catches_slow_grind_across_strike() {
+        let mut e = Engine::new(cfg());
+        assert_eq!(
+            e.spot_against_strike_sustained("SOL", SignalDirection::Down, dec!(55.40), 60_000),
+            None
+        );
+
+        // Exact hft-1764 pattern: SOL slowly crawls above round-open strike 55.40
+        // and hovers flat at 55.42..55.43 (>5s), where 30s rolling momentum stays < 0.08%.
+        let mut sol = PriceBuffer::new(180);
+        sol.push(dec!(55.38), 10_000);
+        sol.push(dec!(55.42), 50_000);
+        sol.push(dec!(55.43), 55_000);
+        sol.push(dec!(55.43), 60_000);
+        e.spot.insert("SOL".into(), sol);
+        assert_eq!(
+            e.spot_moved_against("SOL", SignalDirection::Down, 60_000),
+            Some(false),
+            "30s rolling momentum alone misses the flat hover above strike"
+        );
+        assert_eq!(
+            e.spot_against_strike_sustained("SOL", SignalDirection::Down, dec!(55.40), 60_000),
+            Some(true),
+            "sustained losing-side strike cross confirms adverse spot for DOWN"
+        );
+        assert_eq!(
+            e.spot_against_strike_sustained("SOL", SignalDirection::Up, dec!(55.40), 60_000),
+            Some(false),
+            "winning side of strike must not confirm adverse spot for UP"
+        );
+
+        // Brief 1s blip across strike (not yet on losing side 5s earlier) -> withheld.
+        let mut blip = PriceBuffer::new(180);
+        blip.push(dec!(55.38), 55_000);
+        blip.push(dec!(55.45), 60_000);
+        e.spot.insert("ETH".into(), blip);
+        assert_eq!(
+            e.spot_against_strike_sustained("ETH", SignalDirection::Down, dec!(55.40), 60_000),
+            Some(false)
+        );
+
+        // UP position: sustained below strike -> confirmed.
+        let mut btc = PriceBuffer::new(180);
+        btc.push(dec!(99_950), 50_000);
+        btc.push(dec!(99_940), 56_000);
+        e.spot.insert("BTC".into(), btc);
+        assert_eq!(
+            e.spot_against_strike_sustained("BTC", SignalDirection::Up, dec!(100_000), 56_000),
+            Some(true)
+        );
+        assert_eq!(
+            e.spot_against_strike_sustained("BTC", SignalDirection::Up, Decimal::ZERO, 56_000),
+            None
         );
     }
 
