@@ -1538,7 +1538,11 @@ fn tiered_quant_sizing_uses_total_equity_allows_kelly_upside_and_respects_probat
         dry_seed_balance: dec!(100),
         ..Default::default()
     });
-    c.spot_panic_guard = crate::spot_panic::SpotPanicGuard::default();
+    c.spot_panic_guard =
+        crate::spot_panic::SpotPanicGuard::new(crate::spot_panic::SpotPanicConfig {
+            payoff_sizing_enabled: false,
+            ..Default::default()
+        });
     c.set_balance(dec!(100));
     let slot = 5_700_000i64;
     let t_open = slot * 300_000;
