@@ -235,6 +235,7 @@ pub async fn run(
             ),
         }));
     }
+    core.apply_canonical_baseline_on_boot();
     // 操作者裁决 2026-11-14（#1199 第六轮）：UI 提交的凭证住在加密的
     // `kernel_meta.credential.*` 行里；执行器在 boot 时一次性读进程环境，
     // 所以这里把行注入进程环境（仅内存——绝不写任何文件）。SQL 行压过
