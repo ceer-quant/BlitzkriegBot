@@ -16,6 +16,8 @@ description = "Binance spot real-time @trade reference-price adapter (low-latenc
 blitzkrieg_core = ">=0.1.0"
 
 [market]
+# Primary endpoint; the feed falls back to wss://data-stream.binance.vision/ws when this
+# one is unreachable or geo-blocked (HTTP 451). Override the list with BK_BINANCE_WS_BASES.
 data_endpoint = "wss://stream.binance.com:9443/ws"
 symbols = ["BTCUSDT", "ETHUSDT", "SOLUSDT", "XRPUSDT"]
 trading_enabled = false

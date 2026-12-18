@@ -39,6 +39,12 @@ async function boot(sock) {
 // sweep now force-closes on sight.
 const sock1 = join(tmpdir(), `orderdb-1-${process.pid}.sock`);
 const p1 = await boot(sock1);
+// Seed a non-crossing book so the entry slippage guard admits the resting maker bid.
+await rpc(sock1, 'books.snapshot', {
+  tokenId: 'tok1',
+  bids: [{ price: 0.25, size: 100 }],
+  asks: [{ price: 0.35, size: 100 }],
+});
 await rpc(sock1, 'orders.place', { tokenId: 'tok1', conditionId: 'cond1', side: 'buy', mode: 'maker',
   price: 0.30, size: 10, internalKey: 'k-rest', strategy: 'operator', asset: 'BTC', direction: 'up', roundSlot: 0 });
 await sleep(300);
