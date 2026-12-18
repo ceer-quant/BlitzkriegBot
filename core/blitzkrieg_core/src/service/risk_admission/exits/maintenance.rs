@@ -1390,20 +1390,48 @@ impl Core {
                         .account_exit
                         .get(pos.account_id.as_str())
                         .unwrap_or(&self.config.positions.exit);
-                    if acct_exit.stop_require_spot_flip
-                        && self
-                            .engine
-                            .as_ref()
-                            .and_then(|e| e.spot_moved_against(&pos.asset, pos.direction, now_ms))
-                            == Some(false)
-                    {
-                        tracing::debug!(
-                            position_id = %pos.id,
-                            asset = %pos.asset,
-                            direction = pos.direction.as_str(),
-                            "conditional stop-loss withheld: spot has not flipped against position"
+                    if acct_exit.stop_require_spot_flip {
+                        let dur_sec = self.position_eff_round_sec(pos.account_id.as_str(), &pos);
+                        let strike = self.fair_value_engine.strike_for_round(
+                            &pos.asset,
+                            dur_sec,
+                            pos.round_slot,
+                            now_ms,
                         );
-                        continue;
+                        let spot_confirmed = self.engine.as_ref().and_then(|e| {
+                            let momentum = e.spot_moved_against(&pos.asset, pos.direction, now_ms);
+                            let strike_crossed = strike.and_then(|k| {
+                                e.spot_against_strike_sustained(
+                                    &pos.asset,
+                                    pos.direction,
+                                    k,
+                                    now_ms,
+                                )
+                            });
+                            match (momentum, strike_crossed) {
+                                (Some(true), _) | (_, Some(true)) => Some(true),
+                                (Some(false), _) | (_, Some(false)) => Some(false),
+                                (None, None) => None,
+                            }
+                        });
+                        // Catastrophic-loss bypass: never let `stop_require_spot_flip`
+                        // ride a genuine near-zero collapse to -100% when the book
+                        // spread is healthy and the grace period has elapsed.
+                        let catastrophic_bypass = self.is_catastrophic_stop_bypass(
+                            &pos,
+                            req.exit_price,
+                            acct_exit,
+                            now_ms,
+                        );
+                        if !catastrophic_bypass && spot_confirmed == Some(false) {
+                            tracing::debug!(
+                                position_id = %pos.id,
+                                asset = %pos.asset,
+                                direction = pos.direction.as_str(),
+                                "conditional stop-loss withheld: spot has not flipped against position"
+                            );
+                            continue;
+                        }
                     }
                 }
                 has_job.insert(pos.id.clone());
@@ -1688,6 +1716,43 @@ impl Core {
             self.sync_hedge_exit_makers(now_ms);
         }
         Ok(())
+    }
+
+    /// Catastrophic-loss bypass for `ExitConfig::stop_require_spot_flip`:
+    /// never withhold a `StopLoss` into a near-zero `-100%` settlement wipeout
+    /// once the entry grace period has elapsed, the live orderbook spread is
+    /// healthy (within `stop_max_spread` when armed), and the option price has
+    /// genuinely collapsed (`<= 0.10` or `>= 70%` drawdown from `entry_price`).
+    pub(crate) fn is_catastrophic_stop_bypass(
+        &self,
+        pos: &crate::position::OpenPosition,
+        exit_price: Decimal,
+        acct_exit: &crate::exit_policy::ExitConfig,
+        now_ms: i64,
+    ) -> bool {
+        if exit_price <= Decimal::ZERO {
+            return false;
+        }
+        let grace_ms = acct_exit.exit_grace_sec.max(0).saturating_mul(1_000);
+        if now_ms.saturating_sub(pos.entered_at_ms) < grace_ms {
+            return false;
+        }
+        if acct_exit.stop_max_spread > Decimal::ZERO {
+            let spread_ok = self.books.get(&pos.token_id).is_some_and(|book| {
+                match (book.best_bid(), book.best_ask()) {
+                    (Some(bid), Some(ask)) if bid > Decimal::ZERO && ask >= bid => {
+                        ask - bid <= acct_exit.stop_max_spread
+                    }
+                    _ => false,
+                }
+            });
+            if !spread_ok {
+                return false;
+            }
+        }
+        exit_price <= rust_decimal_macros::dec!(0.10)
+            || (pos.entry_price > Decimal::ZERO
+                && exit_price <= pos.entry_price * rust_decimal_macros::dec!(0.30))
     }
 
     /// Sweep the 48-hour strategy graveyard for strategies persistently degraded
