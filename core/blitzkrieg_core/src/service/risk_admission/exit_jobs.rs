@@ -998,6 +998,85 @@ impl Core {
         })
     }
 
+    /// True when at least 3 sibling crypto assets (excluding `pos.asset`) in
+    /// the same round are decisively decided AGAINST `pos.direction`, judged by
+    /// either sibling opposite-leg `best_bid >= opp_bid_thresh` OR sibling spot
+    /// displacement against `pos.direction` by `>= spot_bps` vs round open.
+    pub(crate) fn is_counter_consensus_against(
+        &self,
+        pos: &OpenPosition,
+        now_ms: i64,
+        opp_bid_thresh: Decimal,
+        spot_bps: f64,
+    ) -> bool {
+        let held_asset = pos.asset.trim().to_ascii_uppercase();
+        if held_asset.is_empty() {
+            return false;
+        }
+        let held_is_up = pos.direction == SignalDirection::Up;
+        let dur_sec = self.position_eff_round_sec(pos.account_id.as_str(), pos);
+        let eff_dur = if dur_sec > 0 { dur_sec } else { 300 };
+
+        let mut sibling_decided: HashMap<String, bool> = HashMap::new();
+
+        for (asset, against_bps) in self.spot_panic_guard.sibling_spot_against_bps(
+            &held_asset,
+            held_is_up,
+            pos.round_slot,
+            eff_dur,
+            now_ms,
+        ) {
+            let entry = sibling_decided.entry(asset).or_insert(false);
+            if against_bps >= spot_bps {
+                *entry = true;
+            }
+        }
+
+        if let Some(engine) = self.engine.as_ref() {
+            let max_book_age_ms = self
+                .exit_config_for(&pos.account_id)
+                .max_book_age_sec
+                .saturating_mul(1_000);
+            for m in engine.scanner().markets() {
+                let m_asset = m.asset.trim().to_ascii_uppercase();
+                if m_asset.is_empty() || m_asset == held_asset {
+                    continue;
+                }
+                let m_dur = if m.round_duration_sec > 0 {
+                    m.round_duration_sec
+                } else {
+                    eff_dur
+                };
+                if m_dur != eff_dur {
+                    continue;
+                }
+                if pos.round_slot > 0 && m.round_slot > 0 && m.round_slot != pos.round_slot {
+                    continue;
+                }
+                let opp_tok = if held_is_up {
+                    &m.down_token_id
+                } else {
+                    &m.up_token_id
+                };
+                if let Some(book) = self.books.get(opp_tok) {
+                    let fresh = max_book_age_ms <= 0
+                        || book.received_ms <= 0
+                        || now_ms.saturating_sub(book.received_ms) <= max_book_age_ms;
+                    if fresh && let Some(bid) = book.best_bid() {
+                        let entry = sibling_decided.entry(m_asset).or_insert(false);
+                        if bid >= opp_bid_thresh {
+                            *entry = true;
+                        }
+                    }
+                }
+            }
+        }
+
+        let tracked = sibling_decided.len();
+        let decided_against = sibling_decided.values().filter(|&&d| d).count();
+        tracked >= 3 && decided_against >= 3
+    }
+
     /// Phase 2 Profit-Hedge Maker Escape Hatch ("盈利单预挂 0% 手续费对手腿 Maker 保险单"):
     ///
     /// When `hedge_exit_enabled` is on for an account:

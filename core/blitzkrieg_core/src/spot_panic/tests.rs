@@ -1615,3 +1615,43 @@ fn smart_route_regime_signal_vetoes_whipsaw_and_zero_consensus_with_exemptions()
         None
     );
 }
+
+#[test]
+fn sibling_spot_against_bps_reports_only_siblings_with_signed_displacement() {
+    let mut g = SpotPanicGuard::new(SpotPanicConfig::default());
+    let slot_sec = 300;
+    let t0 = 1_700_000_100_000_i64;
+    let slot = (t0 / 1_000) / slot_sec;
+
+    // Seed round opens for 4 coins.
+    g.on_spot("XRP", dec!(2.00), t0);
+    g.on_spot("BTC", dec!(100000), t0);
+    g.on_spot("ETH", dec!(3000), t0);
+    g.on_spot("SOL", dec!(200), t0);
+
+    // Siblings drop -10 bps against an XRP Up position.
+    let t1 = t0 + 15_000;
+    g.on_spot("BTC", dec!(99900), t1); // -10 bps
+    g.on_spot("ETH", dec!(2997), t1); // -10 bps
+    g.on_spot("SOL", dec!(199.80), t1); // -10 bps
+
+    let against = g.sibling_spot_against_bps("XRP", true, slot, slot_sec, t1);
+    assert_eq!(against.len(), 3);
+    for (asset, bps) in &against {
+        assert_ne!(asset, "XRP");
+        assert!(
+            *bps >= 9.9,
+            "{asset} expected ~10 bps against Up, got {bps}"
+        );
+    }
+
+    // For an XRP Down position, the same drop is in our favor (negative against_bps).
+    let in_favor = g.sibling_spot_against_bps("XRP", false, slot, slot_sec, t1);
+    assert_eq!(in_favor.len(), 3);
+    for (asset, bps) in &in_favor {
+        assert!(
+            *bps <= -9.9,
+            "{asset} expected ~-10 bps against Down, got {bps}"
+        );
+    }
+}

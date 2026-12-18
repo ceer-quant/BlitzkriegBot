@@ -972,6 +972,48 @@ impl SpotPanicGuard {
         (aligned, tracked)
     }
 
+    /// Returns signed spot displacement (in bps) AGAINST `held_is_up` vs round
+    /// open for every tracked sibling crypto asset (excluding `held_asset`).
+    /// Positive bps means the sibling moved in the OPPOSITE direction of our
+    /// open position.
+    pub fn sibling_spot_against_bps(
+        &self,
+        held_asset: &str,
+        held_is_up: bool,
+        round_slot: i64,
+        round_dur_sec: i64,
+        now_ms: i64,
+    ) -> Vec<(String, f64)> {
+        let held_key = held_asset.trim().to_ascii_uppercase();
+        let (dur_sec, slot_idx) = Self::normalize_slot_idx(round_slot, round_dur_sec, now_ms);
+        let opp_sign = if held_is_up { -1.0 } else { 1.0 };
+        let mut out = Vec::new();
+        for (asset, ring) in &self.asset_micro_samples {
+            if asset == &held_key {
+                continue;
+            }
+            let Some(&(last_ts, last_px)) = ring.back() else {
+                continue;
+            };
+            if last_px <= 0.0 || now_ms.saturating_sub(last_ts) > 30_000 {
+                continue;
+            }
+            let Some(anchor) = self
+                .round_spot_anchors
+                .get(&(asset.clone(), dur_sec, slot_idx))
+            else {
+                continue;
+            };
+            if anchor.open_price <= 0.0 {
+                continue;
+            }
+            let against_bps =
+                ((last_px - anchor.open_price) / anchor.open_price) * 10_000.0 * opp_sign;
+            out.push((asset.clone(), against_bps));
+        }
+        out
+    }
+
     /// Number of `>= 2 bps` sign reversals across round open observed so far in this round.
     pub fn round_whipsaw_flips(
         &self,

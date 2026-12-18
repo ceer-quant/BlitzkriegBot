@@ -1423,7 +1423,19 @@ impl Core {
                             acct_exit,
                             now_ms,
                         );
-                        if !catastrophic_bypass && spot_confirmed == Some(false) {
+                        let cc_mode = crate::exit_policy::CounterConsensusExitMode::active();
+                        let cc_bypass = if cc_mode.stop_cap_pct().is_some() {
+                            let (opp_bid_thresh, spot_bps) = cc_mode.sibling_decided_thresholds();
+                            self.is_counter_consensus_against(
+                                &pos,
+                                now_ms,
+                                opp_bid_thresh,
+                                spot_bps,
+                            )
+                        } else {
+                            false
+                        };
+                        if !catastrophic_bypass && !cc_bypass && spot_confirmed == Some(false) {
                             tracing::debug!(
                                 position_id = %pos.id,
                                 asset = %pos.asset,
@@ -1456,6 +1468,89 @@ impl Core {
                     // position, every no-ladder path unchanged).
                     close_shares: req.close_shares,
                 });
+            }
+
+            // Counter-consensus tightened stop-loss overlay: when all 3 sibling
+            // coins in the same round are decisively decided against an open
+            // directional position, enforce the tightened stop-loss cap
+            // (bypassing `stop_require_spot_flip`, while still respecting grace,
+            // spread guard, and wick guard).
+            let cc_mode = crate::exit_policy::CounterConsensusExitMode::active();
+            if let Some(cc_stop_cap) = cc_mode.stop_cap_pct() {
+                let (opp_bid_thresh, spot_bps) = cc_mode.sibling_decided_thresholds();
+                let open_snapshot = self.positions.open_positions().to_vec();
+                for pos in &open_snapshot {
+                    if has_job.contains(&pos.id)
+                        || pos.shares <= Decimal::ZERO
+                        || pos.entry_price <= Decimal::ZERO
+                        || crate::position::is_hedge_strategy(&pos.strategy)
+                        || pos.strategy.starts_with("pair_")
+                    {
+                        continue;
+                    }
+                    let is_pair_leg = open_snapshot.iter().any(|other| {
+                        other.id != pos.id
+                            && other.account_id == pos.account_id
+                            && other.condition_id == pos.condition_id
+                    });
+                    if is_pair_leg {
+                        continue;
+                    }
+                    let acct_exit = self.exit_config_for(&pos.account_id);
+                    let hold_sec = (now_ms.saturating_sub(pos.entered_at_ms)) / 1_000;
+                    if hold_sec < acct_exit.exit_grace_sec {
+                        continue;
+                    }
+                    if pos.expires_at_ms > 0 && now_ms >= pos.expires_at_ms {
+                        continue;
+                    }
+                    let Some(book) = self.books.get(&pos.token_id) else {
+                        continue;
+                    };
+                    let view = crate::exit_policy::BookView::from_book(book, book.received_ms);
+                    if view.best_bid <= Decimal::ZERO
+                        || !crate::exit_policy::book_is_fresh(&view, now_ms, &acct_exit)
+                    {
+                        continue;
+                    }
+                    if acct_exit.stop_max_spread > Decimal::ZERO
+                        && view.has_asks
+                        && (view.best_ask - view.best_bid) > acct_exit.stop_max_spread
+                    {
+                        continue;
+                    }
+                    let judge_px = if view.mid_price > Decimal::ZERO
+                        && (view.mid_price - view.best_bid) / view.mid_price
+                            > acct_exit.max_bid_wick_pct / Decimal::ONE_HUNDRED
+                    {
+                        view.mid_price
+                    } else {
+                        view.best_bid
+                    };
+                    let pnl_pct = crate::exit_policy::pnl_pct(judge_px, pos.entry_price);
+                    if pnl_pct > -cc_stop_cap {
+                        continue;
+                    }
+                    if !self.is_counter_consensus_against(pos, now_ms, opp_bid_thresh, spot_bps) {
+                        continue;
+                    }
+                    has_job.insert(pos.id.clone());
+                    jobs.push(ExitJob {
+                        position_id: pos.id.clone(),
+                        token: pos.token_id.clone(),
+                        condition_id: pos.condition_id.clone(),
+                        price: view.best_bid,
+                        reason: ExitReason::StopLoss,
+                        use_maker: false,
+                        exit_price: None,
+                        internal_key: exit_intent_key("exit", pos, "CounterConsensusStop"),
+                        strategy: pos.strategy.clone(),
+                        asset: pos.asset.clone(),
+                        direction: pos.direction.as_str().to_string(),
+                        account_id: pos.account_id.clone(),
+                        close_shares: None,
+                    });
+                }
             }
         }
 
