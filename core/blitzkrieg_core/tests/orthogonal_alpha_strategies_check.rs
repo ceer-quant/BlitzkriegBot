@@ -502,3 +502,81 @@ fn ask_exhaustion_fires_on_thin_ask_absorption_skips_extreme_obi_and_honors_thes
         "adverse OBI flip + 5s spot reversal must trigger thesis_death_exit: {exits:?}"
     );
 }
+
+#[test]
+fn ported_v045_top3_makers_load_and_fire_on_synchronized_high_vol_impulse() {
+    let exp = BASE_MS + 300_000;
+    let markets = all_four_markets(exp);
+    let mut books = HashMap::new();
+    for m in &markets {
+        books.insert(
+            m.up_token_id.clone(),
+            make_book(
+                &m.up_token_id,
+                dec!(0.58),
+                dec!(0.59),
+                dec!(300),
+                dec!(300),
+                BASE_MS + 100_000,
+            ),
+        );
+        books.insert(
+            m.down_token_id.clone(),
+            make_book(
+                &m.down_token_id,
+                dec!(0.40),
+                dec!(0.41),
+                dec!(300),
+                dec!(300),
+                BASE_MS + 100_000,
+            ),
+        );
+    }
+    let fresh = |t: &str| books.get(t).cloned();
+
+    for name in [
+        "elevated_4asset_vol_sync_maker",
+        "panic_early_btc_eth_shock_maker",
+        "elevated_vol_breakout_maker",
+    ] {
+        let mut a = load_adapter(name);
+        a.on_round(SLOT, 200, BASE_MS + 100_000);
+        // Seed round open & flat baseline across 4 assets.
+        for sec in [0, 5, 10] {
+            let ts = BASE_MS + 100_000 + sec * 1_000;
+            a.on_spot("BTC", dec!(60000), ts);
+            a.on_spot("ETH", dec!(3000), ts);
+            a.on_spot("SOL", dec!(150), ts);
+            a.on_spot("XRP", dec!(2.00), ts);
+            feed_books(&mut a, &books, ts);
+            let cands = a.find_candidates(&StrategyCtx::new(&markets, SLOT, 200 - sec, ts, &fresh));
+            assert!(cands.is_empty(), "{name} must stay silent on flat baseline");
+        }
+
+        // Synchronized +22 bps impulse across all 4 assets (satisfies vol60 >= 18,
+        // aligned5 == 4, btc_sr15/eth_sr15 >= 10, sr15 >= 10, sr5 >= 3, s_open >= 10).
+        let ts_mid = BASE_MS + 112_000;
+        a.on_spot("BTC", dec!(60060), ts_mid);
+        a.on_spot("ETH", dec!(3003.0), ts_mid);
+        a.on_spot("SOL", dec!(150.15), ts_mid);
+        a.on_spot("XRP", dec!(2.0020), ts_mid);
+        feed_books(&mut a, &books, ts_mid);
+        let _ = a.find_candidates(&StrategyCtx::new(&markets, SLOT, 188, ts_mid, &fresh));
+
+        let ts_fire = BASE_MS + 115_000;
+        a.on_spot("BTC", dec!(60132), ts_fire); // +22 bps
+        a.on_spot("ETH", dec!(3006.6), ts_fire); // +22 bps
+        a.on_spot("SOL", dec!(150.33), ts_fire); // +22 bps
+        a.on_spot("XRP", dec!(2.0044), ts_fire); // +22 bps
+        feed_books(&mut a, &books, ts_fire);
+        let cands = a.find_candidates(&StrategyCtx::new(&markets, SLOT, 185, ts_fire, &fresh));
+        assert!(
+            !cands.is_empty(),
+            "{name} should fire on synchronized +22 bps high-vol impulse"
+        );
+        assert!(
+            cands.iter().all(|c| c.token_id.ends_with("-up")),
+            "{name} must only fire on UP leg during +22 bps rally: {cands:?}"
+        );
+    }
+}
