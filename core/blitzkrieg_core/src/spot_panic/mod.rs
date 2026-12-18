@@ -243,21 +243,10 @@ pub struct SpotPanicConfig {
 
 impl Default for SpotPanicConfig {
     fn default() -> Self {
-        let mut exempt_strategies = HashSet::new();
-        for s in [
-            // 5 canonical Panic makers (asset-agnostic)
-            "panic_crush_5m_maker",
-            "panic_dual_5m_maker",
-            "panic_mom_5m_maker",
-            "panic_rebound_5m_maker",
-            "panic_lockin_5m_maker",
-            // 3 canonical directionless pair-discount merge collectors
-            "pair_tight_5m_maker",
-            "pair_mid_5m_maker",
-            "pair_passive_5m_maker",
-        ] {
-            exempt_strategies.insert(s.to_string());
-        }
+        // Fail-closed during macro Panic: all 5 `panic_*` and 3 `pair_*` strategies
+        // were pruned after the full SQLite empirical audit (#799). Operators may
+        // still opt in explicitly via `BK_SPOT_PANIC_EXEMPT_STRATEGIES`.
+        let exempt_strategies = HashSet::new();
         Self {
             enabled: true,
             auto_route: true,
@@ -732,48 +721,29 @@ impl SpotPanicGuard {
         self.eligible_pool_for_regime()
     }
 
-    /// Canonical asset-agnostic strategy pool routed by macro regime:
-    /// - `Normal` (Calm): verified range core (`obi_pressure`, `reversion_fade`)
-    ///   + `pair_*` merge collectors.
-    /// - `Elevated` (High-Vol): all-weather `obi_pressure` + verified high-vol
-    ///   specialists (`elevated_dual`, `elevated_snr`) + `pair_*` (drops
-    ///   `reversion_fade` to cut volatile bleed while keeping `panic_*` strictly
-    ///   gated to macro `Panic`).
-    /// - `Panic`: 5 canonical `panic_*` makers + `pair_*`.
+    /// Canonical asset-agnostic strategy pool routed by macro regime (#799):
+    /// Only the 4 empirically verified +EV, solid-win-rate Maker strategies
+    /// survive the full 24-strategy SQLite audit; all 20 pruned strategies stay
+    /// in `CANONICAL_MANAGED_STRATEGIES` so auto-routing actively disables them.
+    /// - `Normal` (Calm): `mid_snapback`, `beta_diverge`, `vol_squeeze`, `obi_pressure`.
+    /// - `Elevated` (High-Vol): drops `vol_squeeze`, keeps `mid_snapback`, `beta_diverge`, `obi_pressure`.
+    /// - `Panic`: empty pool (fail-closed).
     /// - `Unsure`: empty pool (fail-closed).
     pub fn eligible_pool_for_regime(&self) -> Vec<&'static str> {
         match self.level() {
             SpotPanicLevel::Normal => vec![
+                "mid_snapback_5m_maker",
+                "beta_diverge_5m_maker",
+                "vol_squeeze_5m_maker",
                 "obi_pressure_5m_maker",
-                "reversion_fade_5m_maker",
-                // 3 canonical Pair-Discount merge collectors
-                "pair_tight_5m_maker",
-                "pair_mid_5m_maker",
-                "pair_passive_5m_maker",
             ],
             SpotPanicLevel::Elevated => vec![
+                "mid_snapback_5m_maker",
+                "beta_diverge_5m_maker",
                 "obi_pressure_5m_maker",
-                "elevated_dual_5m_maker",
-                "elevated_snr_5m_maker",
-                // 3 canonical Pair-Discount merge collectors
-                "pair_tight_5m_maker",
-                "pair_mid_5m_maker",
-                "pair_passive_5m_maker",
             ],
-            SpotPanicLevel::Panic => vec![
-                // 5 canonical Panic makers
-                "panic_lockin_5m_maker",
-                "panic_dual_5m_maker",
-                "panic_rebound_5m_maker",
-                "panic_crush_5m_maker",
-                "panic_mom_5m_maker",
-                // 3 canonical Pair-Discount merge collectors
-                "pair_tight_5m_maker",
-                "pair_mid_5m_maker",
-                "pair_passive_5m_maker",
-            ],
-            // Fail-closed: never force a strategy pick when regime is unsure.
-            SpotPanicLevel::Unsure => Vec::new(),
+            // Fail-closed in macro Panic and Unsure: hold flat, never force negative-EV picks.
+            SpotPanicLevel::Panic | SpotPanicLevel::Unsure => Vec::new(),
         }
     }
 
@@ -1024,13 +994,13 @@ impl SpotPanicGuard {
 
     /// Live Smart Routing pool combining macro `SpotPanicLevel`, 3-minute
     /// `effective_micro_vol_tier(now_ms)` (with 60s cooldown hysteresis), and
-    /// microstructure `MarketPattern`:
-    /// - `Unsure` / `Panic`: strict macro fail-closed pools (`panic_*` only in macro `Panic`).
-    /// - `Normal` + Calm micro-vol + non-Trending: calm range pool
-    ///   (`obi_pressure`, `reversion_fade`, `pair_*`), pattern-filtered.
+    /// microstructure `MarketPattern` (#799):
+    /// - `Unsure` / `Panic`: strict macro fail-closed empty pool.
+    /// - `Normal` + Calm micro-vol + non-Trending: 4 verified +EV Maker survivors
+    ///   (`mid_snapback`, `beta_diverge`, `vol_squeeze`, `obi_pressure`), pattern-filtered.
     /// - `Elevated` OR high micro-vol (`>= 18 bps`) OR `Trending`: drops
-    ///   mean-reversion (`reversion_fade`) and activates `obi_pressure` +
-    ///   `elevated_dual` + `elevated_snr` + `pair_*`, pattern-filtered.
+    ///   `vol_squeeze` and keeps `mid_snapback`, `beta_diverge`, `obi_pressure`,
+    ///   pattern-filtered.
     pub fn smart_route_target_pool(&self, now_ms: i64) -> Vec<&'static str> {
         match self.level() {
             SpotPanicLevel::Unsure | SpotPanicLevel::Panic => self.eligible_pool_for_regime(),
@@ -1045,12 +1015,9 @@ impl SpotPanicGuard {
                     || self.market_pattern() == MarketPattern::Trending;
                 let pool = if high_vol_active {
                     vec![
+                        "mid_snapback_5m_maker",
+                        "beta_diverge_5m_maker",
                         "obi_pressure_5m_maker",
-                        "elevated_dual_5m_maker",
-                        "elevated_snr_5m_maker",
-                        "pair_tight_5m_maker",
-                        "pair_mid_5m_maker",
-                        "pair_passive_5m_maker",
                     ]
                 } else {
                     self.eligible_pool_for_regime()

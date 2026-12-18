@@ -770,13 +770,13 @@ impl Core {
             AUTO_ROUTE_EXEMPT.contains(&name) || (mm_live_allowed && is_market_making(name))
         };
 
-        let is_unsure = self.spot_panic_guard.is_unsure();
+        let is_fail_closed = self.spot_panic_guard.is_unsure() || self.spot_panic_guard.is_panic();
         let preview = self.compute_auto_route_preview(now_ms);
         let target = preview.target_strategies;
         let all_filtered_out = preview.all_filtered_out;
         let all_installed = preview.all_installed;
 
-        if target.is_empty() && !is_unsure && !all_filtered_out {
+        if target.is_empty() && !is_fail_closed && !all_filtered_out {
             return AutoRouteSyncReport {
                 regime,
                 applied: false,
@@ -998,8 +998,11 @@ mod auto_route_tests {
         {
             let engine = core.engine.as_mut().expect("engine installed");
             for name in [
-                "reversion_fade_5m_maker",
+                "mid_snapback_5m_maker",
+                "beta_diverge_5m_maker",
+                "vol_squeeze_5m_maker",
                 "obi_pressure_5m_maker",
+                "reversion_fade_5m_maker",
                 "elevated_mom_5m_maker",
                 "pair_tight_5m_maker",
                 "panic_dual_5m_maker",
@@ -1013,38 +1016,43 @@ mod auto_route_tests {
             }
             engine.set_strategy_enabled("twap_sniper", true);
             engine.set_strategy_enabled("cross_venue_arb", true);
+            engine.set_strategy_enabled("reversion_fade_5m_maker", true);
             engine.set_strategy_enabled("panic_dual_5m_maker", true);
             engine.set_strategy_enabled("panic_crush_5m_maker", true);
         }
 
         let t0 = 1_700_000_000_000i64;
-        // Normal regime: enables pure Normal core makers + pair,
-        // disables elevated-only, panic-only & non-target twap_sniper, and leaves cross_venue_arb untouched.
+        // Normal regime: enables the 4 verified +EV Maker survivors,
+        // disables all pruned strategies & twap_sniper, and leaves cross_venue_arb untouched.
         let r1 = core.apply_auto_strategy_routing("test", t0);
         assert!(r1.applied);
         assert_eq!(r1.regime, "normal_confidence");
         let en1 = core.enabled_strategy_names();
-        assert!(en1.contains(&"reversion_fade_5m_maker".to_string()));
+        assert!(en1.contains(&"mid_snapback_5m_maker".to_string()));
+        assert!(en1.contains(&"beta_diverge_5m_maker".to_string()));
+        assert!(en1.contains(&"vol_squeeze_5m_maker".to_string()));
         assert!(en1.contains(&"obi_pressure_5m_maker".to_string()));
-        assert!(en1.contains(&"pair_tight_5m_maker".to_string()));
+        assert!(!en1.contains(&"reversion_fade_5m_maker".to_string()));
+        assert!(!en1.contains(&"pair_tight_5m_maker".to_string()));
         assert!(!en1.contains(&"elevated_mom_5m_maker".to_string()));
         assert!(!en1.contains(&"panic_dual_5m_maker".to_string()));
         assert!(!en1.contains(&"panic_crush_5m_maker".to_string()));
         assert!(!en1.contains(&"twap_sniper".to_string()));
         assert!(en1.contains(&"cross_venue_arb".to_string()));
 
-        // Trigger Extreme_Panic (-2.5% BTC drop in 1m) and advance tick -> automatic switch!
+        // Trigger Extreme_Panic (-2.5% BTC drop in 1m) and advance tick -> fail-closed empty pool!
         core.spot_panic_guard.on_spot("BTC", dec!(60000), t0);
         core.spot_panic_guard
             .on_spot("BTC", dec!(58500), t0 + 1_000);
         core.tick(t0 + 1_000).expect("tick");
         let en2 = core.enabled_strategy_names();
-        assert!(!en2.contains(&"reversion_fade_5m_maker".to_string()));
+        assert!(!en2.contains(&"mid_snapback_5m_maker".to_string()));
+        assert!(!en2.contains(&"beta_diverge_5m_maker".to_string()));
+        assert!(!en2.contains(&"vol_squeeze_5m_maker".to_string()));
         assert!(!en2.contains(&"obi_pressure_5m_maker".to_string()));
+        assert!(!en2.contains(&"panic_dual_5m_maker".to_string()));
+        assert!(!en2.contains(&"pair_tight_5m_maker".to_string()));
         assert!(!en2.contains(&"twap_sniper".to_string()));
-        assert!(en2.contains(&"panic_dual_5m_maker".to_string()));
-        assert!(en2.contains(&"panic_crush_5m_maker".to_string()));
-        assert!(en2.contains(&"pair_tight_5m_maker".to_string()));
         assert!(en2.contains(&"cross_venue_arb".to_string()));
 
         // At +1800s (30m), feed a fresh flat spot tick so the anchor feed is live:
@@ -1057,17 +1065,23 @@ mod auto_route_tests {
             "low_liquidity",
             "should hold Elevated while 1h drawdown remains >= 2%"
         );
+        let en_elev = core.enabled_strategy_names();
+        assert!(en_elev.contains(&"mid_snapback_5m_maker".to_string()));
+        assert!(en_elev.contains(&"beta_diverge_5m_maker".to_string()));
+        assert!(en_elev.contains(&"obi_pressure_5m_maker".to_string()));
+        assert!(!en_elev.contains(&"vol_squeeze_5m_maker".to_string()));
 
         // Once the 1h window cools (>3600s), feed a fresh flat spot tick and tick -> recovers back to Normal!
         core.spot_panic_guard
             .on_spot("BTC", dec!(58500), t0 + 3_662_000);
         core.tick(t0 + 3_662_000).expect("tick");
         let en3 = core.enabled_strategy_names();
-        assert!(en3.contains(&"reversion_fade_5m_maker".to_string()));
+        assert!(en3.contains(&"mid_snapback_5m_maker".to_string()));
+        assert!(en3.contains(&"beta_diverge_5m_maker".to_string()));
+        assert!(en3.contains(&"vol_squeeze_5m_maker".to_string()));
         assert!(en3.contains(&"obi_pressure_5m_maker".to_string()));
-        assert!(en3.contains(&"pair_tight_5m_maker".to_string()));
+        assert!(!en3.contains(&"reversion_fade_5m_maker".to_string()));
         assert!(!en3.contains(&"panic_dual_5m_maker".to_string()));
-        assert!(!en3.contains(&"panic_crush_5m_maker".to_string()));
         assert!(!en3.contains(&"twap_sniper".to_string()));
         assert!(en3.contains(&"cross_venue_arb".to_string()));
 
@@ -1075,9 +1089,10 @@ mod auto_route_tests {
         core.tick(t0 + 3_730_000).expect("tick stale -> unsure");
         assert_eq!(core.spot_panic_guard.regime_wire_name(), "unsure");
         let en4 = core.enabled_strategy_names();
-        assert!(!en4.contains(&"reversion_fade_5m_maker".to_string()));
+        assert!(!en4.contains(&"mid_snapback_5m_maker".to_string()));
+        assert!(!en4.contains(&"beta_diverge_5m_maker".to_string()));
+        assert!(!en4.contains(&"vol_squeeze_5m_maker".to_string()));
         assert!(!en4.contains(&"obi_pressure_5m_maker".to_string()));
-        assert!(!en4.contains(&"pair_tight_5m_maker".to_string()));
         assert!(en4.contains(&"cross_venue_arb".to_string()));
     }
 
@@ -1093,6 +1108,10 @@ mod auto_route_tests {
         {
             let engine = core.engine.as_mut().expect("engine installed");
             for name in [
+                "mid_snapback_5m_maker",
+                "beta_diverge_5m_maker",
+                "vol_squeeze_5m_maker",
+                "obi_pressure_5m_maker",
                 "trend_pullback_5m_maker",
                 "late_drift_5m_maker",
                 "elevated_agree_5m_maker",
@@ -1100,10 +1119,7 @@ mod auto_route_tests {
                 "elevated_snr_5m_maker",
                 "elevated_mom_5m_maker",
                 "reversion_fade_5m_maker",
-                "obi_pressure_5m_maker",
                 "btc_lead_lag_5m_taker",
-                "vol_squeeze_5m_maker",
-                "beta_diverge_5m_maker",
                 "pair_tight_5m_maker",
                 "passive_market_maker",
                 "unmanaged_custom_lab",
@@ -1118,15 +1134,17 @@ mod auto_route_tests {
         let preview_normal = core.preview_auto_route_targets(t0);
         let applied_normal = core.apply_auto_strategy_routing("test", t0);
         assert_eq!(preview_normal, applied_normal.target_strategies);
+        assert!(preview_normal.contains(&"mid_snapback_5m_maker".to_string()));
+        assert!(preview_normal.contains(&"beta_diverge_5m_maker".to_string()));
+        assert!(preview_normal.contains(&"vol_squeeze_5m_maker".to_string()));
+        assert!(preview_normal.contains(&"obi_pressure_5m_maker".to_string()));
+        assert!(!preview_normal.contains(&"reversion_fade_5m_maker".to_string()));
+        assert!(!preview_normal.contains(&"pair_tight_5m_maker".to_string()));
         assert!(!preview_normal.contains(&"passive_market_maker".to_string()));
         assert!(!preview_normal.contains(&"unmanaged_custom_lab".to_string()));
         assert!(!preview_normal.contains(&"trend_pullback_5m_maker".to_string()));
         assert!(!preview_normal.contains(&"late_drift_5m_maker".to_string()));
-        assert!(preview_normal.contains(&"reversion_fade_5m_maker".to_string()));
-        assert!(preview_normal.contains(&"obi_pressure_5m_maker".to_string()));
         assert!(!preview_normal.contains(&"btc_lead_lag_5m_taker".to_string()));
-        assert!(!preview_normal.contains(&"vol_squeeze_5m_maker".to_string()));
-        assert!(!preview_normal.contains(&"beta_diverge_5m_maker".to_string()));
 
         // Elevated regime (+1.2% 1m surge): preview must still match applied targets.
         core.spot_panic_guard.on_spot("BTC", dec!(60000), t0);
@@ -1136,9 +1154,13 @@ mod auto_route_tests {
         let preview_elev = core.preview_auto_route_targets(t0 + 5_000);
         let applied_elev = core.apply_auto_strategy_routing("test", t0 + 5_000);
         assert_eq!(preview_elev, applied_elev.target_strategies);
+        assert!(preview_elev.contains(&"mid_snapback_5m_maker".to_string()));
+        assert!(preview_elev.contains(&"beta_diverge_5m_maker".to_string()));
+        assert!(preview_elev.contains(&"obi_pressure_5m_maker".to_string()));
+        assert!(!preview_elev.contains(&"vol_squeeze_5m_maker".to_string()));
         assert!(!preview_elev.contains(&"passive_market_maker".to_string()));
-        assert!(preview_elev.contains(&"elevated_dual_5m_maker".to_string()));
-        assert!(preview_elev.contains(&"elevated_snr_5m_maker".to_string()));
+        assert!(!preview_elev.contains(&"elevated_dual_5m_maker".to_string()));
+        assert!(!preview_elev.contains(&"elevated_snr_5m_maker".to_string()));
         assert!(!preview_elev.contains(&"reversion_fade_5m_maker".to_string()));
         assert!(!preview_elev.contains(&"elevated_mom_5m_maker".to_string()));
     }
@@ -1276,7 +1298,7 @@ mod auto_route_tests {
         cfg.install_engine(&mut core).expect("engine install");
         {
             let engine = core.engine.as_mut().expect("engine installed");
-            for name in ["reversion_fade_5m_maker", "obi_pressure_5m_maker"] {
+            for name in ["mid_snapback_5m_maker", "obi_pressure_5m_maker"] {
                 engine
                     .register_user_strategy(Box::new(DummyStrategy { name }), "test".to_string())
                     .expect("register strategy");
@@ -1330,7 +1352,7 @@ mod auto_route_tests {
         assert!(
             preview
                 .target_strategies
-                .contains(&"reversion_fade_5m_maker".to_string())
+                .contains(&"mid_snapback_5m_maker".to_string())
         );
         assert!(
             preview
@@ -1411,7 +1433,7 @@ mod auto_route_tests {
         cfg.install_engine(&mut core).expect("engine install");
         {
             let engine = core.engine.as_mut().expect("engine installed");
-            for name in ["reversion_fade_5m_maker", "obi_pressure_5m_maker"] {
+            for name in ["mid_snapback_5m_maker", "obi_pressure_5m_maker"] {
                 engine
                     .register_user_strategy(Box::new(DummyStrategy { name }), "test".to_string())
                     .expect("register strategy");
@@ -1419,7 +1441,7 @@ mod auto_route_tests {
         }
         let t0 = 1_700_000_000_000_i64;
         core.lifecycle_registry.set_operator_override(
-            "reversion_fade_5m_maker",
+            "mid_snapback_5m_maker",
             crate::lifecycle_gate::OperatorGateOverride {
                 force_retire: true,
                 reason: Some("test_retired".to_string()),
@@ -1427,16 +1449,18 @@ mod auto_route_tests {
             },
         );
         core.lifecycle_registry
-            .evaluate_and_apply("reversion_fade_5m_maker", &[], t0);
+            .evaluate_and_apply("mid_snapback_5m_maker", &[], t0);
         core.toxic_paused_until_ms
             .insert("obi_pressure_5m_maker".to_string(), t0 + 45_000);
 
         let preview = core.preview_auto_route(t0);
         assert!(preview.target_strategies.is_empty());
         assert!(preview.all_filtered_out);
-        assert!(preview.filtered_strategies.iter().any(|f| {
-            f.strategy == "reversion_fade_5m_maker" && f.reason == "lifecycle_retired"
-        }));
+        assert!(
+            preview.filtered_strategies.iter().any(|f| {
+                f.strategy == "mid_snapback_5m_maker" && f.reason == "lifecycle_retired"
+            })
+        );
         assert!(
             preview
                 .filtered_strategies
@@ -1492,7 +1516,7 @@ mod auto_route_tests {
         assert!(
             preview2
                 .target_strategies
-                .contains(&"reversion_fade_5m_maker".to_string())
+                .contains(&"mid_snapback_5m_maker".to_string())
         );
         assert!(
             preview2
