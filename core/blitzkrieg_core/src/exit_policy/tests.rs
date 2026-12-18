@@ -84,10 +84,10 @@ fn official_is_never_cheaper_than_legacy_conservative_default_direction() {
 #[test]
 fn holder_view_flattens_the_stop_at_the_wide_width() {
     let cfg = ExitConfig::default();
-    // Factory default: holder percentage stop is 35% (conditional filters off);
+    // Factory default: holder percentage stop is 45% (balanced whipsaw guards on);
     // non-holder base remains 12% alongside floor_stop_price = 0.15.
     assert_eq!(cfg.holder_stop_pct, HOLDS_STOP_PCT);
-    assert_eq!(cfg.holder_stop_pct, dec!(35));
+    assert_eq!(cfg.holder_stop_pct, dec!(45));
     assert_eq!(cfg.floor_stop_price, dec!(0.15));
     assert_eq!(cfg.stop_loss_pct, dec!(12));
 
@@ -1010,8 +1010,8 @@ fn exit_readout_carries_the_maker_first_gate() {
     );
     assert_eq!(
         e.get("holderStopPct"),
-        Some(&serde_json::json!(35.0)),
-        "holderStopPct defaults to 35% stop"
+        Some(&serde_json::json!(45.0)),
+        "holderStopPct defaults to 45% stop"
     );
     assert_eq!(
         e.get("floorStopPrice"),
@@ -1046,7 +1046,11 @@ fn factory_default_exit_toggles_are_enabled() {
     let cfg = ExitConfig::default();
     assert!(cfg.trailing_enabled);
     assert!(cfg.strategy_exit_maker_first);
-    assert_eq!(cfg.holder_stop_pct, dec!(35));
+    assert_eq!(cfg.holder_stop_pct, dec!(45));
+    assert_eq!(cfg.exit_grace_sec, 15);
+    assert_eq!(cfg.stop_max_spread, dec!(0.05));
+    assert!(cfg.stop_require_spot_flip);
+    assert!(cfg.hedge_exit_enabled);
     assert_eq!(cfg.floor_stop_price, dec!(0.15));
     assert_eq!(cfg.holder_breakeven_trigger_pct, Decimal::ZERO);
     assert!(!cfg.simple_exit_enabled);
@@ -1158,13 +1162,13 @@ fn simple_mode_respects_exit_grace_sec_against_instant_spread_stop_loss() {
         ..ExitConfig::default()
     };
     assert!(cfg.simple_exit_enabled);
-    assert_eq!(cfg.exit_grace_sec, 3);
+    assert_eq!(cfg.exit_grace_sec, 15);
     let st = ExitState::new(dec!(0.40), 0);
     // Initial bid-ask spread dip right after maker fill: entry 0.40, bid 0.35
     // (-12.5% <= -12% stop), ask 0.40 -> mid 0.375 (-6.25% > -12%), wick 6.67%
     // (< 8% wick guard so only the grace guard holds it).
     let dip = book(0.35, 0.40);
-    for hold_sec in [0, 1, 2] {
+    for hold_sec in [0, 1, 8, 14] {
         assert!(
             decide_exit(ExitTickInput {
                 entry_price: dec!(0.40),
@@ -1186,9 +1190,9 @@ fn simple_mode_respects_exit_grace_sec_against_instant_spread_stop_loss() {
         book: Some(&dip),
         fallback_price: None,
         time_left_sec: 600,
-        hold_sec: 3,
+        hold_sec: 15,
         state: &st,
-        now_ms: 3_000,
+        now_ms: 15_000,
         cfg: &cfg,
     })
     .expect("StopLoss must fire once exit_grace_sec has elapsed");
@@ -1229,28 +1233,14 @@ fn simple_mode_respects_exit_grace_sec_against_instant_spread_stop_loss() {
 
 #[test]
 fn floor_stop_price_cuts_tail_uniformly_and_zero_holder_stop_pct_disables_pct_stop() {
-    // Default holder_view uses 35% stop (floor=0, ceiling=0): holds through -29.4% dip, cuts at -40%.
+    // Default holder_view uses 45% stop (floor=0, ceiling=0): holds through -40% dip, cuts at -47.1%.
     let default_hv = ExitConfig::default().holder_view();
-    assert_eq!(default_hv.stop_loss_pct, dec!(35));
+    assert_eq!(default_hv.stop_loss_pct, dec!(45));
     assert_eq!(default_hv.floor_stop_price, Decimal::ZERO);
     let st_hi = ExitState::new(dec!(0.85), 0);
-    let b_60 = book(0.60, 0.61);
     let b_51 = book(0.51, 0.52);
+    let b_45 = book(0.45, 0.46);
     assert!(
-        decide_exit(ExitTickInput {
-            entry_price: dec!(0.85),
-            book: Some(&b_60),
-            fallback_price: None,
-            time_left_sec: 120,
-            hold_sec: 20,
-            state: &st_hi,
-            now_ms: 20_000,
-            cfg: &default_hv,
-        })
-        .is_none(),
-        "default 35% holder_view must hold through -29.4% dip"
-    );
-    assert_eq!(
         decide_exit(ExitTickInput {
             entry_price: dec!(0.85),
             book: Some(&b_51),
@@ -1261,9 +1251,23 @@ fn floor_stop_price_cuts_tail_uniformly_and_zero_holder_stop_pct_disables_pct_st
             now_ms: 20_000,
             cfg: &default_hv,
         })
+        .is_none(),
+        "default 45% holder_view must hold through -40% dip"
+    );
+    assert_eq!(
+        decide_exit(ExitTickInput {
+            entry_price: dec!(0.85),
+            book: Some(&b_45),
+            fallback_price: None,
+            time_left_sec: 120,
+            hold_sec: 20,
+            state: &st_hi,
+            now_ms: 20_000,
+            cfg: &default_hv,
+        })
         .map(|d| d.reason),
         Some(ExitReason::StopLoss),
-        "default 35% holder_view must cut at -40% dip"
+        "default 45% holder_view must cut at -47.1% dip"
     );
 
     // Explicit operator override holder_stop_pct = 40% still cuts $0.85 at $0.51.
@@ -1720,16 +1724,17 @@ fn holder_view_honors_trailing_stop_with_wick_guard_and_grace() {
 fn conditional_stop_loss_guard_blocks_last_minute_and_wide_spread() {
     let defaults = ExitConfig::default();
     assert_eq!(defaults.stop_min_time_left_sec, 0);
-    assert_eq!(defaults.stop_max_spread, Decimal::ZERO);
-    assert!(!defaults.stop_require_spot_flip);
+    assert_eq!(defaults.stop_max_spread, dec!(0.05));
+    assert!(defaults.stop_require_spot_flip);
 
     let tight_book = book(0.50, 0.52); // spread = 0.02 <= 0.05
     let wide_book = book(0.50, 0.58); // spread = 0.08 > 0.05
     let st = ExitState::new(dec!(0.70), 0);
 
     for simple in [false, true] {
-        // Under factory defaults, neither last-minute time_left nor a wide crash
-        // spread silently vetoes an active StopLoss.
+        // Under factory defaults, tight-spread late-round StopLoss still fires
+        // (stop_min_time_left_sec = 0), while wide-spread (> $0.05) thin-book
+        // vacuums withhold StopLoss to avoid blind taker hedge sweeps.
         let default_cfg = ExitConfig {
             simple_exit_enabled: simple,
             stop_loss_pct: dec!(20),
@@ -1748,9 +1753,9 @@ fn conditional_stop_loss_guard_blocks_last_minute_and_wide_spread() {
         assert_eq!(
             fire_late_default.map(|d| d.reason),
             Some(ExitReason::StopLoss),
-            "simple={simple}: factory default must NOT block last-minute StopLoss"
+            "simple={simple}: factory default must NOT block tight-spread late-round StopLoss"
         );
-        let fire_wide_default = decide_exit(ExitTickInput {
+        let withheld_wide_default = decide_exit(ExitTickInput {
             entry_price: dec!(0.70),
             book: Some(&wide_book),
             fallback_price: None,
@@ -1760,10 +1765,9 @@ fn conditional_stop_loss_guard_blocks_last_minute_and_wide_spread() {
             now_ms: 20_000,
             cfg: &default_cfg,
         });
-        assert_eq!(
-            fire_wide_default.map(|d| d.reason),
-            Some(ExitReason::StopLoss),
-            "simple={simple}: factory default must NOT block wide-spread StopLoss"
+        assert!(
+            withheld_wide_default.is_none(),
+            "simple={simple}: factory default stop_max_spread=0.05 must withhold wide-spread StopLoss"
         );
 
         // When an operator explicitly opts in to the conditional guards, both
