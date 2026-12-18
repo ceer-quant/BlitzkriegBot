@@ -3,9 +3,9 @@
   "version": "0.1.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "a6161aa8ff2a1d0a6964fc29a9d26e6b4a92a633a4fc1d9806809f7d988380e3",
+  "sha256": "807bb43e2cb9e2227b4b18eaf3a6b4c4db90d32b730bbfc764e6735b035f1359",
   "author": "BlitzkriegBot",
-  "description": "[Elevated (45-230s Left)] Elevated-vol Maker (0.46-0.86) when vol60 >= 12 bps and all 4 assets align >= 5 bps (15s) with self >= 8 bps.",
+  "description": "[Elevated (45-230s Left)] Elevated-vol Maker (0.46-0.72) when vol60 >= 12 bps and all 4 assets align >= 5 bps (15s) with self >= 8 bps; pure maker TP >= 0.93.",
   "holds_to_settlement": true,
   "entry_maker": true,
   "gate_exemptions": {
@@ -22,9 +22,15 @@
     },
     "max_px": {
       "type": "decimal",
-      "default": "0.86",
+      "default": "0.72",
       "min": "0.05",
       "max": "0.98"
+    },
+    "tp_px": {
+      "type": "decimal",
+      "default": "0.93",
+      "min": "0.75",
+      "max": "0.99"
     },
     "min_time_left": {
       "type": "int",

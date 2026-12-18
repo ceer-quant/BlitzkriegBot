@@ -50,7 +50,9 @@ impl PriceBuffer {
 
     fn in_window(&self, window_sec: i64, now_ms: i64) -> impl Iterator<Item = &(i64, Decimal)> {
         let cutoff = now_ms - window_sec * 1000;
-        self.prices.iter().filter(move |(t, _)| *t >= cutoff)
+        self.prices
+            .iter()
+            .filter(move |(t, _)| *t >= cutoff && *t <= now_ms)
     }
 
     /// Percentage move over the window (newest vs oldest in window).

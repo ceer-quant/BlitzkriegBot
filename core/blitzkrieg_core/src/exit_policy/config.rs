@@ -32,8 +32,8 @@ pub struct ExitConfig {
     pub floor_stop_price: Decimal,
     pub stop_loss_pct: Decimal,
     /// Percentage stop width for hold-to-settlement strategies (`0` disables;
-    /// default `0` — pure `@almach` settlement-first so 5m binary positions
-    /// ride to 0%-fee `$1.00`/`$0.00` settlement without mid-round whipsaw).
+    /// default `80` — wide tail containment so 5m binary positions avoid
+    /// mid-round whipsaw and settle at 0%-fee `$1.00`/`$0.00`).
     /// Operators can still opt in hot via `risk.setExit`.
     pub holder_stop_pct: Decimal,
     /// Unrealized profit percentage that arms profit-lock protection for
@@ -154,12 +154,12 @@ pub(super) const QUOTE_TRUST_SEC: i64 = 30;
 /// while a remembered price has no one standing behind it.
 pub(super) const BOOK_TRUST_SEC: i64 = QUOTE_TRUST_SEC * 2;
 
-/// Default percentage stop width for hold-to-settlement strategies (`45%`).
+/// Default percentage stop width for hold-to-settlement strategies (`80%`).
 /// Paired with `exit_grace_sec = 15`, `stop_max_spread = 0.05`, and
 /// `stop_require_spot_flip = true` to absorb 5m thin-book whipsaws without
-/// sacrificing downside containment; operators can tune any field hot via
-/// `risk.setExit`.
-pub const HOLDS_STOP_PCT: Decimal = dec!(45);
+/// sacrificing catastrophic tail containment; operators can tune any field hot
+/// via `risk.setExit`.
+pub const HOLDS_STOP_PCT: Decimal = dec!(80);
 
 /// Default unrealized profit (%) that arms hold-to-settlement Taker
 /// breakeven-lock protection (`0` = disabled by default: on cheap 5m binary
@@ -179,7 +179,7 @@ pub const HOLDER_BREAKEVEN_MIN_TIME_LEFT_SEC: i64 = 30;
 
 /// Unrealized profit (%) at which the passive 0%-fee opposite-leg profit-hedge
 /// Maker (`exit-hedge-maker:`) steps immediately to `opp_best_ask - 0.01`
-/// (preserves >= 2:1 reward-to-risk against the 35% holder stop while capturing
+/// (captures peak-side liquidity at 0% exit fee while letting normal swings
 /// peak-side liquidity at 0% exit fee).
 pub const HOLDER_PROFIT_HEDGE_MAKER_ARM_PCT: Decimal = dec!(75);
 
@@ -311,8 +311,8 @@ impl Default for ExitConfig {
             // 12% caps the loss near $0.55; the canonical exit sweep over 62
             // path-recorded trades puts SL12 as the profit/PF sweet spot.
             stop_loss_pct: dec!(12),
-            // Hold-to-settlement pure settlement defaults (`0%` stop, `0%` breakeven lock);
-            // operators can still set non-zero values hot via `risk.setExit`.
+            // Hold-to-settlement wide tail-stop default (`80%` stop, `0%` breakeven lock);
+            // operators can still tune these hot via `risk.setExit`.
             holder_stop_pct: HOLDS_STOP_PCT,
             holder_breakeven_trigger_pct: DEFAULT_HOLDER_BREAKEVEN_TRIGGER_PCT,
             // Full exit ladder by default so tight stop, ratchet floor, and
