@@ -138,6 +138,41 @@ impl Core {
         book.walk_marketable(side, limit, size)
     }
 
+    /// Like [`Self::marketable_walk`], but when the crossing depth within
+    /// `limit` cannot cover the full `size`, shrinks to the available depth
+    /// (floored to the 0.01 share grid) provided at least `min_size` shares
+    /// are fillable. Returns `(vwap, worst_price, executable_size)`.
+    pub(crate) fn marketable_walk_up_to(
+        &self,
+        side: Side,
+        token: &str,
+        size: Decimal,
+        min_size: Decimal,
+        limit: Decimal,
+        now_ms: i64,
+    ) -> Option<(Decimal, Decimal, Decimal)> {
+        if let Some((vwap, worst)) = self.marketable_walk(side, token, size, limit, now_ms) {
+            return Some((vwap, worst, size));
+        }
+        let book = self.books.get(token)?;
+        if !self.config.mode.settles_locally() && book.received_ms <= 0 {
+            return None;
+        }
+        if book.received_ms > 0
+            && book.received_ms
+                < now_ms.saturating_sub(self.config.positions.exit.max_book_age_sec * 1_000)
+        {
+            return None;
+        }
+        let avail = book.marketable_depth(side, limit).min(size);
+        let shrunk = (avail * Decimal::from(100)).trunc() / Decimal::from(100);
+        if shrunk < min_size || shrunk <= Decimal::ZERO {
+            return None;
+        }
+        let (vwap, worst) = book.walk_marketable(side, limit, shrunk)?;
+        Some((vwap, worst, shrunk))
+    }
+
     /// The chase request's provenance fields, read off the token's live round
     /// market (the same engine registry the panels' Venue column and the
     /// cross-venue binding use): the round slot the missing leg belongs to,

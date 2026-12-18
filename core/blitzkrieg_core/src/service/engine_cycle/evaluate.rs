@@ -821,6 +821,9 @@ impl Core {
             {
                 self.apply_smart_route_execution_upgrade(&mut req, time_left_sec);
             }
+            if !req_is_hedge {
+                self.upgrade_crossing_maker_then_taker_entry(&mut req, now_ms);
+            }
             // Tiered early-entry, payoff-asymmetry, regime, total-equity drawdown,
             // lifecycle probation, and Fractional Kelly edge sizing.
             if req.side == crate::model::Side::Buy
@@ -1468,6 +1471,9 @@ impl Core {
             {
                 self.apply_smart_route_execution_upgrade(&mut req, policy_time_left_sec);
             }
+            if !req_is_hedge {
+                self.upgrade_crossing_maker_then_taker_entry(&mut req, now_ms);
+            }
             if req.side == crate::model::Side::Buy
                 && !crate::risk::is_close_intent(&req.internal_key)
                 && !req_is_hedge
@@ -1857,6 +1863,46 @@ impl Core {
         }
         req.mode = crate::model::FillPolicy::Taker;
         req.price = worst;
+    }
+
+    /// Direct-Taker fast path for `MakerThenTaker` opening BUYs whose quote
+    /// already crosses the live ask (`req.price >= best_ask`).
+    ///
+    /// Submitting a crossing post-only order only to fail with `WouldCross`
+    /// wastes a round-trip and bypasses Taker L2 depth sizing; upgrading up
+    /// front (bounded by `+2c` chase cap and `>= 5` available shares) lets the
+    /// order enter `apply_tiered_quant_sizing` as an honest Taker.
+    pub(crate) fn upgrade_crossing_maker_then_taker_entry(
+        &self,
+        req: &mut crate::model::OrderRequest,
+        now_ms: i64,
+    ) {
+        if req.mode != crate::model::FillPolicy::MakerThenTaker
+            || req.side != crate::model::Side::Buy
+            || crate::risk::is_close_intent(&req.internal_key)
+        {
+            return;
+        }
+        let Some(best_ask) = self.books.get(&req.token_id).and_then(|b| b.best_ask()) else {
+            return;
+        };
+        if best_ask <= Decimal::ZERO || req.price < best_ask {
+            return;
+        }
+        let cap = (req.price + Decimal::new(2, 2)).min(Decimal::new(99, 2));
+        let Some((_, worst, chase_size)) = self.marketable_walk_up_to(
+            crate::model::Side::Buy,
+            &req.token_id,
+            req.size,
+            Decimal::from(5),
+            cap,
+            now_ms,
+        ) else {
+            return;
+        };
+        req.mode = crate::model::FillPolicy::Taker;
+        req.price = worst;
+        req.size = chase_size;
     }
 
     /// Multiplicative risk & Fractional-Kelly sizing pipeline shared by both

@@ -398,9 +398,20 @@ impl Core {
                 }
                 let close_leg = is_close_intent(&o.internal_key);
                 let cap = would_cross_escalation_cap(o.side, o.price, close_leg);
-                if let Some((_, worst)) =
+                let walked = if close_leg {
                     self.marketable_walk(o.side, &o.token_id, remaining, cap, now_ms)
-                {
+                        .map(|(vwap, worst)| (vwap, worst, remaining))
+                } else {
+                    self.marketable_walk_up_to(
+                        o.side,
+                        &o.token_id,
+                        remaining,
+                        Decimal::from(5),
+                        cap,
+                        now_ms,
+                    )
+                };
+                if let Some((_, worst, chase_size)) = walked {
                     let escalated_key = if close_leg {
                         format!("exit-escalated:{id}")
                     } else {
@@ -423,7 +434,7 @@ impl Core {
                         side: o.side,
                         mode: FillPolicy::Taker,
                         price: worst,
-                        size: remaining,
+                        size: chase_size,
                         // #963 parity: a maker-first EXIT (`MakerThenTaker`)
                         // that hits `WouldCross` MUST keep close-intent status
                         // (`exit-escalated:{id}`) so kill switch, freeze,
