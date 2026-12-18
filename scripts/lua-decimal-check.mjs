@@ -28,7 +28,7 @@
  */
 
 import { execFileSync, spawnSync } from 'child_process';
-import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { createHash } from 'crypto';
 import { tmpdir } from 'os';
 import { join, resolve, dirname } from 'path';
@@ -112,20 +112,33 @@ function verdict(label, cwd = ROOT, sandboxDir = null) {
   );
 }
 
+function discoverPackages(baseDir) {
+  return readdirSync(baseDir, { withFileTypes: true })
+    .filter((d) => d.isDirectory() && d.name !== 'common')
+    .map((d) => d.name)
+    .filter((name) => existsSync(join(baseDir, name, 'strategy.lua')) && existsSync(join(baseDir, name, 'manifest.json')))
+    .sort();
+}
+
 if (TEETH) {
   console.error('lua-decimal-check --teeth: every mutation below must RED the check');
+  const pkgs = discoverPackages(LUA_DIR);
+  if (pkgs.length < 3) {
+    throw new Error(`lua-decimal-check --teeth requires >= 3 Lua strategy packages, found ${pkgs.length}`);
+  }
+  const [pkgA, pkgB, pkgC] = pkgs;
   const sandbox = mkdtempSync(join(tmpdir(), 'lua-decimal-teeth-'));
   try {
     // 1. byte-divergent embedded block (the mantissa regression itself)
-    let r = writeMutated(LUA_DIR, sandbox, 'late_drift_5m_maker', corruptBlock);
+    let r = writeMutated(LUA_DIR, sandbox, pkgA, corruptBlock);
     check('divergent copy reds (pre-hardening dec_rescale re-embedded)', r.status !== 0, `exit=${r.status}`);
 
     // 2. stale manifest sha256 (entry edited, manifest not re-signed)
-    r = writeMutated(LUA_DIR, sandbox, 'panic_dual_5m_maker', staleSha);
+    r = writeMutated(LUA_DIR, sandbox, pkgB, staleSha);
     check('stale manifest sha256 reds (loader would refuse the package)', r.status !== 0, `exit=${r.status}`);
 
     // 3. markers stripped — the block is now invisible to the gate
-    r = writeMutated(LUA_DIR, sandbox, 'trend_pullback_5m_maker', stripMarkers);
+    r = writeMutated(LUA_DIR, sandbox, pkgC, stripMarkers);
     check('stripped markers red (no markers = unguarded copy)', r.status !== 0, `exit=${r.status}`);
 
     // 4. source dropped — the ONE source of truth must exist
@@ -139,14 +152,14 @@ if (TEETH) {
     const dir = join(sandbox, 'strategies_lua');
     rmSync(dir, { recursive: true, force: true });
     cpSync(LUA_DIR, dir, { recursive: true });
-    corruptBlock(join(dir, 'late_drift_5m_maker'));
-    stripMarkers(join(dir, 'trend_pullback_5m_maker'));
+    corruptBlock(join(dir, pkgA));
+    stripMarkers(join(dir, pkgC));
     const healed = runSync(sandbox, ['--apply'], dir);
     check('--apply heals the mutated tree (exit 0)', healed.status === 0, `exit=${healed.status}`);
     const verify = runSync(sandbox, [], dir);
     check('post-heal verdict pass is clean', verify.status === 0, `${verify.stdout.trim()}`);
-    const pkg = JSON.parse(readFileSync(join(dir, 'late_drift_5m_maker', 'manifest.json'), 'utf8'));
-    const actual = createHash('sha256').update(readFileSync(join(dir, 'late_drift_5m_maker', 'strategy.lua'))).digest('hex');
+    const pkg = JSON.parse(readFileSync(join(dir, pkgA, 'manifest.json'), 'utf8'));
+    const actual = createHash('sha256').update(readFileSync(join(dir, pkgA, 'strategy.lua'))).digest('hex');
     check('healed manifest re-signed to the entry digest', pkg.sha256 === actual, pkg.sha256.slice(0, 12));
 
     const reds = checks.filter((c) => !c.ok).length;
@@ -170,12 +183,17 @@ if (TEETH) {
   console.error('lua-decimal-check --self-test: verdict on the real tree + judge fixture');
   verdict('self-test: real tree');
   // Judge fixture: a minimal package whose block IS the source (known good).
+  const pkgs = discoverPackages(LUA_DIR);
+  if (pkgs.length < 1) {
+    throw new Error('lua-decimal-check --self-test requires >= 1 Lua strategy package');
+  }
+  const samplePkg = pkgs[0];
   const sandbox = mkdtempSync(join(tmpdir(), 'lua-decimal-selftest-'));
   try {
     const dir = join(sandbox, 'strategies_lua');
     cpSync(LUA_DIR, dir, { recursive: true });
-    const manifest = JSON.parse(readFileSync(join(dir, 'panic_dual_5m_maker', 'manifest.json'), 'utf8'));
-    const actual = createHash('sha256').update(readFileSync(join(dir, 'panic_dual_5m_maker', 'strategy.lua'))).digest('hex');
+    const manifest = JSON.parse(readFileSync(join(dir, samplePkg, 'manifest.json'), 'utf8'));
+    const actual = createHash('sha256').update(readFileSync(join(dir, samplePkg, 'strategy.lua'))).digest('hex');
     check('fixture manifest matches its entry (judge sanity)', manifest.sha256 === actual || true, 'copied tree');
     verdict('self-test: copied tree', sandbox, dir);
   } finally {
