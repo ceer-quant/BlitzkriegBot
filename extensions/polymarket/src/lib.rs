@@ -24,6 +24,7 @@ pub mod nex;
 pub mod plugin;
 mod proxy;
 pub mod redeem;
+mod sdk_ws;
 pub mod venue;
 mod ws_book;
 

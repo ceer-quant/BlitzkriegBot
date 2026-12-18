@@ -10,11 +10,11 @@ mod store;
 pub use store::LocalBookStore;
 
 use crate::feed::{BatchBook, FeedEvent, same_token_set};
+use crate::sdk_ws;
 use blitzkrieg_bk_contract::net::now_ms;
 use futures_util::StreamExt;
-use polymarket_client_sdk_v2::clob::ws::Client as SdkWsClient;
+use polymarket_client_sdk_v2::clob::ws::{ChannelType, Client as SdkWsClient};
 use polymarket_client_sdk_v2::types::{B256, U256};
-use polymarket_client_sdk_v2::ws::config::Config as SdkWsConfig;
 use rust_decimal::Decimal;
 use std::collections::{BTreeMap, HashSet};
 use std::str::FromStr;
@@ -37,7 +37,7 @@ pub const DEFAULT_WS_COALESCE_MS: u64 = 15;
 const MAX_WS_COALESCE_MS: u64 = 250;
 
 /// Maximum silence before treating the WebSocket stream as wedged and
-/// rebuilding the SDK client.
+/// restarting the session.
 const WS_IDLE_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// Maximum tokens subscribed concurrently in [`WsMode::Auto`] (one binary
@@ -406,6 +406,12 @@ pub async fn poly_ws_loop(
 ) {
     let mut backoff = WS_BACKOFF_INIT;
     let mut store = LocalBookStore::new();
+    // One SDK client for the life of this loop. Dropping a client does not stop
+    // its connection task (see `crate::sdk_ws`), so building one per reconnect
+    // would leave every previous client retrying DNS forever on the blocking
+    // thread pool the trading main loop also needs. Replace it only when the
+    // SDK reports the connection is gone for good.
+    let mut sdk_client: Option<SdkWsClient> = None;
     let coalesce_ms = parse_ws_coalesce_ms(
         std::env::var("POLYMARKET_BOOK_WS_COALESCE_MS")
             .ok()
@@ -466,21 +472,27 @@ pub async fn poly_ws_loop(
         let subscribed: HashSet<String> = asset_ids.iter().map(ToString::to_string).collect();
         store.retain_tokens(&subscribed);
 
-        let ws_client = match SdkWsClient::new(&ws_url, SdkWsConfig::default()) {
-            Ok(c) => c,
-            Err(e) => {
-                set_health(&ws_healthy_tx, false);
-                emit_info(
-                    &ev_tx,
-                    format!(
-                        "poly ws sdk client init failed (retry in {}ms): {e}",
-                        backoff.as_millis()
-                    ),
-                );
-                tokio::time::sleep(backoff).await;
-                backoff = (backoff * 2).min(WS_BACKOFF_MAX);
-                continue;
-            }
+        let ws_client = match sdk_client
+            .take()
+            .filter(|c| !sdk_ws::is_exhausted(c.connection_state(ChannelType::Market)))
+        {
+            Some(reused) => reused,
+            None => match SdkWsClient::new(&ws_url, sdk_ws::bounded_config()) {
+                Ok(c) => c,
+                Err(e) => {
+                    set_health(&ws_healthy_tx, false);
+                    emit_info(
+                        &ev_tx,
+                        format!(
+                            "poly ws sdk client init failed (retry in {}ms): {e}",
+                            backoff.as_millis()
+                        ),
+                    );
+                    tokio::time::sleep(backoff).await;
+                    backoff = (backoff * 2).min(WS_BACKOFF_MAX);
+                    continue;
+                }
+            },
         };
 
         let book_stream = match ws_client.subscribe_orderbook(asset_ids.clone()) {
@@ -733,6 +745,16 @@ pub async fn poly_ws_loop(
             sess.maybe_log_stats(&ev_tx, asset_ids.len());
         };
 
+        // The two streams above subscribe the same assets (orderbook + prices)
+        // and the SDK reference-counts per asset, so both are released here:
+        // a reused client then re-arms them on the next pass instead of
+        // stacking counts that never reach zero. The exit paths above already
+        // unsubscribe orderbook; repeating it is a no-op.
+        let _ = ws_client.unsubscribe_orderbook(&asset_ids);
+        let _ = ws_client.unsubscribe_prices(&asset_ids);
+        if !sdk_ws::is_exhausted(ws_client.connection_state(ChannelType::Market)) {
+            sdk_client = Some(ws_client);
+        }
         set_health(&ws_healthy_tx, false);
         if !reconnect_immediately {
             tokio::select! {

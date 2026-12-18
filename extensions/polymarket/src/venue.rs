@@ -30,13 +30,12 @@ use polymarket_client_sdk_v2::clob::types::request::BalanceAllowanceRequest;
 use polymarket_client_sdk_v2::clob::types::{
     AssetType, OrderType as SdkOrderType, Side as SdkSide, SignatureType, TraderSide,
 };
-use polymarket_client_sdk_v2::clob::ws::Client as WsClient;
 use polymarket_client_sdk_v2::clob::ws::types::response::{
     TradeMessage, TradeMessageStatus, WsMessage,
 };
+use polymarket_client_sdk_v2::clob::ws::{ChannelType, Client as WsClient};
 use polymarket_client_sdk_v2::clob::{Client, Config};
 use polymarket_client_sdk_v2::types::{Address, B256, Decimal as SdkDecimal, U256};
-use polymarket_client_sdk_v2::ws::config::Config as WsConfig;
 use reqwest::header::{ACCEPT, ACCEPT_LANGUAGE};
 use rust_decimal::Decimal;
 use sha2::Sha256;
@@ -1553,25 +1552,33 @@ fn start_user_ws(
     let our_key: ApiKey = ws_credentials.key();
     tokio::spawn(async move {
         let mut backoff = USER_WS_BACKOFF_INIT;
+        // One client for the life of this task: a dropped SDK client keeps its
+        // own connection task dialling (see `crate::sdk_ws`), so rebuilding per
+        // retry would stack orphaned DNS lookups onto the blocking pool the
+        // trading loop runs on.
+        let mut client: Option<WsClient<Authenticated<Normal>>> = None;
         loop {
             if events.is_closed() {
                 return;
             }
-            let ws = match WsClient::new(&ws_url, WsConfig::default())
-                .and_then(|c| c.authenticate(ws_credentials.clone(), funder))
-            {
-                Ok(client) => client,
-                Err(e) => {
-                    let _ = events
-                        .send(VenueEvent::ReconcileReport(format!(
-                            "user ws setup failed (retry in {}ms): {e}",
-                            backoff.as_millis()
-                        )))
-                        .await;
-                    tokio::time::sleep(backoff).await;
-                    backoff = user_ws_next_backoff(backoff);
-                    continue;
-                }
+            let ws = match client.take() {
+                Some(c) if !crate::sdk_ws::is_exhausted(c.connection_state(ChannelType::User)) => c,
+                _ => match WsClient::new(&ws_url, crate::sdk_ws::bounded_config())
+                    .and_then(|c| c.authenticate(ws_credentials.clone(), funder))
+                {
+                    Ok(fresh) => fresh,
+                    Err(e) => {
+                        let _ = events
+                            .send(VenueEvent::ReconcileReport(format!(
+                                "user ws setup failed (retry in {}ms): {e}",
+                                backoff.as_millis()
+                            )))
+                            .await;
+                        tokio::time::sleep(backoff).await;
+                        backoff = user_ws_next_backoff(backoff);
+                        continue;
+                    }
+                },
             };
             // Subscribe to the account-wide user stream (empty market filter = all
             // user events). Rounds roll every few minutes and each is a NEW market
@@ -1645,6 +1652,11 @@ fn start_user_ws(
 
             if events.is_closed() {
                 return;
+            }
+            // Keep the client unless the SDK gave up on the connection; a dead
+            // one is dropped so the next pass authenticates a fresh client.
+            if !crate::sdk_ws::is_exhausted(ws.connection_state(ChannelType::User)) {
+                client = Some(ws);
             }
             tokio::time::sleep(backoff).await;
             backoff = user_ws_next_backoff(backoff);
