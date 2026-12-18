@@ -257,14 +257,14 @@ fn managed_strategies_pool_reaches_9_without_duplicates() {
         "managed_strategies must not contain duplicates"
     );
     assert!(unique.contains("mid_snapback_5m_maker"));
-    assert!(unique.contains("btc_anchor_lag_5m_maker"));
     assert!(unique.contains("ask_exhaustion_5m_maker"));
-    assert!(unique.contains("elevated_4asset_vol_sync_maker"));
-    assert!(unique.contains("panic_early_btc_eth_shock_maker"));
     assert!(unique.contains("elevated_vol_breakout_maker"));
+    assert!(unique.contains("mined_mid_spot_accel"));
+    assert!(unique.contains("mined_panic_flight_winner_g1_1"));
+    assert!(unique.contains("mined_passive_panic_vacuum"));
     assert!(!unique.contains("passive_market_maker"));
 
-    // Normal regime: 9 verified +EV, high-WR orthogonal Maker strategies (#799, #801, #803, #808).
+    // Normal regime: 9 verified +EV, high-WR orthogonal Maker strategies.
     assert_eq!(g.recommended_strategies().len(), 9);
     assert_eq!(g.eligible_pool_for_regime().len(), 9);
     for survivor in [
@@ -272,11 +272,11 @@ fn managed_strategies_pool_reaches_9_without_duplicates() {
         "beta_diverge_5m_maker",
         "vol_squeeze_5m_maker",
         "obi_pressure_5m_maker",
-        "btc_anchor_lag_5m_maker",
         "ask_exhaustion_5m_maker",
-        "elevated_4asset_vol_sync_maker",
-        "panic_early_btc_eth_shock_maker",
         "elevated_vol_breakout_maker",
+        "mined_mid_spot_accel",
+        "mined_panic_flight_winner_g1_1",
+        "mined_passive_panic_vacuum",
     ] {
         assert!(g.eligible_pool_for_regime().contains(&survivor));
     }
@@ -925,11 +925,11 @@ fn smart_route_micro_vol_pool_activates_elevated_and_panic_makers_without_macro_
     assert!(calm_pool.contains(&"beta_diverge_5m_maker"));
     assert!(calm_pool.contains(&"vol_squeeze_5m_maker"));
     assert!(calm_pool.contains(&"obi_pressure_5m_maker"));
-    assert!(calm_pool.contains(&"btc_anchor_lag_5m_maker"));
     assert!(calm_pool.contains(&"ask_exhaustion_5m_maker"));
-    assert!(calm_pool.contains(&"elevated_4asset_vol_sync_maker"));
-    assert!(calm_pool.contains(&"panic_early_btc_eth_shock_maker"));
     assert!(calm_pool.contains(&"elevated_vol_breakout_maker"));
+    assert!(calm_pool.contains(&"mined_mid_spot_accel"));
+    assert!(calm_pool.contains(&"mined_panic_flight_winner_g1_1"));
+    assert!(calm_pool.contains(&"mined_passive_panic_vacuum"));
     assert!(!calm_pool.contains(&"reversion_fade_5m_maker"));
     assert!(!calm_pool.contains(&"squeeze_fade_5m_maker"));
     assert!(!calm_pool.contains(&"elevated_dual_5m_maker"));
@@ -949,11 +949,11 @@ fn smart_route_micro_vol_pool_activates_elevated_and_panic_makers_without_macro_
     assert!(elev_pool.contains(&"mid_snapback_5m_maker"));
     assert!(elev_pool.contains(&"beta_diverge_5m_maker"));
     assert!(elev_pool.contains(&"obi_pressure_5m_maker"));
-    assert!(elev_pool.contains(&"btc_anchor_lag_5m_maker"));
     assert!(elev_pool.contains(&"ask_exhaustion_5m_maker"));
-    assert!(elev_pool.contains(&"elevated_4asset_vol_sync_maker"));
-    assert!(elev_pool.contains(&"panic_early_btc_eth_shock_maker"));
     assert!(elev_pool.contains(&"elevated_vol_breakout_maker"));
+    assert!(elev_pool.contains(&"mined_mid_spot_accel"));
+    assert!(elev_pool.contains(&"mined_panic_flight_winner_g1_1"));
+    assert!(elev_pool.contains(&"mined_passive_panic_vacuum"));
     assert!(!elev_pool.contains(&"vol_squeeze_5m_maker"));
     assert!(!elev_pool.contains(&"elevated_dual_5m_maker"));
     assert!(!elev_pool.contains(&"panic_lockin_5m_maker"));
@@ -968,11 +968,11 @@ fn smart_route_micro_vol_pool_activates_elevated_and_panic_makers_without_macro_
     assert!(normal_high_micro_pool.contains(&"mid_snapback_5m_maker"));
     assert!(normal_high_micro_pool.contains(&"beta_diverge_5m_maker"));
     assert!(normal_high_micro_pool.contains(&"obi_pressure_5m_maker"));
-    assert!(normal_high_micro_pool.contains(&"btc_anchor_lag_5m_maker"));
     assert!(normal_high_micro_pool.contains(&"ask_exhaustion_5m_maker"));
-    assert!(normal_high_micro_pool.contains(&"elevated_4asset_vol_sync_maker"));
-    assert!(normal_high_micro_pool.contains(&"panic_early_btc_eth_shock_maker"));
     assert!(normal_high_micro_pool.contains(&"elevated_vol_breakout_maker"));
+    assert!(normal_high_micro_pool.contains(&"mined_mid_spot_accel"));
+    assert!(normal_high_micro_pool.contains(&"mined_panic_flight_winner_g1_1"));
+    assert!(normal_high_micro_pool.contains(&"mined_passive_panic_vacuum"));
     assert!(!normal_high_micro_pool.contains(&"vol_squeeze_5m_maker"));
     assert!(!normal_high_micro_pool.contains(&"panic_rebound_5m_maker"));
     assert!(!normal_high_micro_pool.contains(&"panic_crush_5m_maker"));
