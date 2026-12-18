@@ -117,6 +117,7 @@ pub mod spot_panic;
 // to the `blitzkrieg-onchain-pull` crate. The kernel keeps only the
 // `--onchain-pull` CLI entry (main.rs) and the IPC pull jobs
 // (backtest_jobs.rs); both call into the crate.
+pub mod canonical_baseline;
 /// 环境差异排查探针（任务二 1-3）：SNTP 时钟偏差 / tick 断流 / spot 失效。
 /// 只观测：日志 + 计数器；NTP 网络任务仅生产 `server::run()` 启动。
 pub mod notify;

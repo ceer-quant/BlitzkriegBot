@@ -25,13 +25,65 @@ impl Core {
             let sqlite = crate::store::SqliteStore::open(&path_buf)
                 .map_err(|e| format!("account risk store open failed: {e}"))?;
             let db = sqlite.risk_db().clone();
-            self.install_risk_db(db)?;
             self.store = Some(std::sync::Arc::new(sqlite));
+            self.install_risk_db(db)?;
             return Ok(());
         }
         let db = crate::risk::account_store::AccountRiskDb::open(path_buf)
             .map_err(|e| format!("account risk store open failed: {e}"))?;
         self.install_risk_db(db)
+    }
+
+    /// Seed the embedded canonical deployment baseline once per version on
+    /// production server boot, then overlay the freshly seeded rows into memory.
+    pub fn apply_canonical_baseline_on_boot(&mut self) {
+        if self.replay_sched() {
+            return;
+        }
+        let (Some(store), Some(db)) = (self.store.as_deref(), self.account_risk_db.clone()) else {
+            return;
+        };
+        let default_id = crate::model::default_account_id();
+        let existing = match db.load_settings() {
+            Ok(s) => s,
+            Err(e) => {
+                tracing::warn!(
+                    target: "risk",
+                    account = %default_id,
+                    error = %e,
+                    "canonical deployment baseline skipped: failed to read account_settings"
+                );
+                return;
+            }
+        };
+        match crate::canonical_baseline::seed_canonical_baseline_into_store(
+            store,
+            existing.get(default_id.as_str()),
+            default_id.as_str(),
+        ) {
+            Ok(true) => {
+                tracing::info!(
+                    target: "risk",
+                    account = %default_id,
+                    "seeded canonical deployment baseline into account_settings"
+                );
+                if let Err(e) = self.overlay_account_settings_from_db(&db) {
+                    tracing::warn!(
+                        target: "risk",
+                        account = %default_id,
+                        error = %e,
+                        "canonical deployment baseline reload failed"
+                    );
+                }
+            }
+            Ok(false) => {}
+            Err(e) => tracing::warn!(
+                target: "risk",
+                account = %default_id,
+                error = %e,
+                "canonical deployment baseline seed failed — continuing with existing db settings"
+            ),
+        }
     }
 
     #[cfg(test)]
