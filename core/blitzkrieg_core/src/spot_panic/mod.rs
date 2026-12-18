@@ -721,12 +721,12 @@ impl SpotPanicGuard {
         self.eligible_pool_for_regime()
     }
 
-    /// Canonical asset-agnostic strategy pool routed by macro regime (#799):
-    /// Only the 4 empirically verified +EV, solid-win-rate Maker strategies
-    /// survive the full 24-strategy SQLite audit; all 20 pruned strategies stay
-    /// in `CANONICAL_MANAGED_STRATEGIES` so auto-routing actively disables them.
-    /// - `Normal` (Calm): `mid_snapback`, `beta_diverge`, `vol_squeeze`, `obi_pressure`.
-    /// - `Elevated` (High-Vol): drops `vol_squeeze`, keeps `mid_snapback`, `beta_diverge`, `obi_pressure`.
+    /// Canonical asset-agnostic strategy pool routed by macro regime (#799 / #803):
+    /// 6 empirically verified +EV, high-WR, near-zero-orthogonal Maker strategies
+    /// (4 SQLite-audit survivors + 2 Gamma-verified orthogonal alphas).
+    /// - `Normal` (Calm): `mid_snapback`, `beta_diverge`, `vol_squeeze`, `obi_pressure`,
+    ///   `btc_anchor_lag`, `ask_exhaustion`.
+    /// - `Elevated` (High-Vol): drops `vol_squeeze`, keeps the 5 high-vol compatible makers.
     /// - `Panic`: empty pool (fail-closed).
     /// - `Unsure`: empty pool (fail-closed).
     pub fn eligible_pool_for_regime(&self) -> Vec<&'static str> {
@@ -736,11 +736,15 @@ impl SpotPanicGuard {
                 "beta_diverge_5m_maker",
                 "vol_squeeze_5m_maker",
                 "obi_pressure_5m_maker",
+                "btc_anchor_lag_5m_maker",
+                "ask_exhaustion_5m_maker",
             ],
             SpotPanicLevel::Elevated => vec![
                 "mid_snapback_5m_maker",
                 "beta_diverge_5m_maker",
                 "obi_pressure_5m_maker",
+                "btc_anchor_lag_5m_maker",
+                "ask_exhaustion_5m_maker",
             ],
             // Fail-closed in macro Panic and Unsure: hold flat, never force negative-EV picks.
             SpotPanicLevel::Panic | SpotPanicLevel::Unsure => Vec::new(),
@@ -748,13 +752,14 @@ impl SpotPanicGuard {
     }
 
     /// Full universe of canonical built-in strategies managed by automatic regime routing.
-    /// After the full 24-strategy audit (#799 / #801), only the 4 verified +EV Maker
-    /// strategies remain in `user_layer/strategies_lua/`.
+    /// 6 verified +EV orthogonal Maker strategies in `user_layer/strategies_lua/` (#801 / #803).
     pub const CANONICAL_MANAGED_STRATEGIES: &'static [&'static str] = &[
         "mid_snapback_5m_maker",
         "beta_diverge_5m_maker",
         "vol_squeeze_5m_maker",
         "obi_pressure_5m_maker",
+        "btc_anchor_lag_5m_maker",
+        "ask_exhaustion_5m_maker",
     ];
 
     /// Full universe of canonical strategies managed by automatic regime routing.
@@ -971,13 +976,13 @@ impl SpotPanicGuard {
 
     /// Live Smart Routing pool combining macro `SpotPanicLevel`, 3-minute
     /// `effective_micro_vol_tier(now_ms)` (with 60s cooldown hysteresis), and
-    /// microstructure `MarketPattern` (#799):
+    /// microstructure `MarketPattern` (#799 / #803):
     /// - `Unsure` / `Panic`: strict macro fail-closed empty pool.
-    /// - `Normal` + Calm micro-vol + non-Trending: 4 verified +EV Maker survivors
-    ///   (`mid_snapback`, `beta_diverge`, `vol_squeeze`, `obi_pressure`), pattern-filtered.
+    /// - `Normal` + Calm micro-vol + non-Trending: 6 verified +EV orthogonal Makers
+    ///   (`mid_snapback`, `beta_diverge`, `vol_squeeze`, `obi_pressure`,
+    ///   `btc_anchor_lag`, `ask_exhaustion`), pattern-filtered.
     /// - `Elevated` OR high micro-vol (`>= 18 bps`) OR `Trending`: drops
-    ///   `vol_squeeze` and keeps `mid_snapback`, `beta_diverge`, `obi_pressure`,
-    ///   pattern-filtered.
+    ///   `vol_squeeze` and keeps the 5 high-vol compatible makers, pattern-filtered.
     pub fn smart_route_target_pool(&self, now_ms: i64) -> Vec<&'static str> {
         match self.level() {
             SpotPanicLevel::Unsure | SpotPanicLevel::Panic => self.eligible_pool_for_regime(),
@@ -995,6 +1000,8 @@ impl SpotPanicGuard {
                         "mid_snapback_5m_maker",
                         "beta_diverge_5m_maker",
                         "obi_pressure_5m_maker",
+                        "btc_anchor_lag_5m_maker",
+                        "ask_exhaustion_5m_maker",
                     ]
                 } else {
                     self.eligible_pool_for_regime()
