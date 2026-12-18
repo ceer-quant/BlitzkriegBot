@@ -1,4 +1,4 @@
--- mid_snapback_5m_maker — V-Snapback Inflection 5m: catches short-term spot exhaustion (20s move >= 5 bps reversing >= 2.5 bps in 5s) by crossing tight ask in 0.24-0.54 convexity zone.
+-- mid_snapback_5m_maker — V-Snapback Inflection 5m: catches genuine spot exhaustion (20s move >= 10 bps reversing >= 5 bps in 5s, confirmed by top-3 OBI >= 0.15) by crossing tight ask in 0.24-0.54 convexity zone.
 
 -- BEGIN common/decimal.lua
 -- common/decimal.lua — the ONE exact-decimal helper block for every Lua
@@ -164,7 +164,7 @@ end
 
 -- END common/decimal.lua
 -- THESIS DEATH DECLARATION
---   entry thesis : short-term spot exhaustion (>= 5 bps over 20s) inflecting back (>= 2.5 bps over 5s) in 0.24-0.54 zone
+--   entry thesis : spot exhaustion (>= 10 bps over 20s) inflecting back (>= 5 bps over 5s) with top-3 OBI >= 0.15 in 0.24-0.54 zone
 --   death cond 1 : snapback fails (15s spot <= -10 bps and 5s spot <= -3.5 bps against held leg)
 --   enforcement  : exits when inflection fails with >= 30s remaining; final 30s rides to 0%-fee settlement
 
@@ -366,8 +366,9 @@ function bk_evaluate()
     local max_px = num_param(params, "max_px", 0.54)
     local min_tl = int_param_num(params, "min_time_left", 45)
     local max_tl = int_param_num(params, "max_time_left", 245)
-    local min_r20 = num_param(params, "min_r20_bps", 5.0)
-    local min_snap = num_param(params, "min_snap_5s_bps", 2.5)
+    local min_r20 = num_param(params, "min_r20_bps", 10.0)
+    local min_snap = num_param(params, "min_snap_5s_bps", 5.0)
+    local min_obi = num_param(params, "min_obi", 0.15)
     local max_spread = num_param(params, "max_spread", 0.02)
     local assets_csv = str_param(params, "assets", "BTC,ETH,SOL,XRP")
     local direction = str_param(params, "direction", "BOTH")
@@ -397,7 +398,8 @@ function bk_evaluate()
                             local b = bk.book(tok)
                             if b ~= nil and b.fresh == true then
                                 local bb, ba = tonumber(b.best_bid), tonumber(b.best_ask)
-                                if bb ~= nil and ba ~= nil and ba >= min_px and ba <= max_px and bb > 0 and ba > bb and (ba - bb) <= max_spread then
+                                local obi, _ = top3_obi(b)
+                                if bb ~= nil and ba ~= nil and ba >= min_px and ba <= max_px and bb > 0 and ba > bb and (ba - bb) <= max_spread and obi >= min_obi then
                                     traded_cond[cid] = true
                                     out.entries[#out.entries + 1] = {
                                         token = tok,

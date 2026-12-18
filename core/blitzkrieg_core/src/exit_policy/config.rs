@@ -124,16 +124,15 @@ pub struct ExitConfig {
     /// this threshold. Disabled by default so late-round positions are never
     /// silently prevented from honoring `holder_stop_pct` / `stop_loss_pct`.
     pub stop_min_time_left_sec: i64,
-    /// Conditional stop-loss spread guard (default `0` = disabled): when `> 0`,
+    /// Conditional stop-loss spread guard (default `0.05`): when `> 0`,
     /// suppress protective `StopLoss` when the live two-sided book spread
-    /// (`best_ask - best_bid`) exceeds this dollar width. Disabled by default
-    /// because crashing binary books widen naturally while `max_bid_wick_pct`
-    /// already filters single-sided wick dislocation.
+    /// (`best_ask - best_bid`) exceeds this dollar width, avoiding blind
+    /// taker hedge sweeps into temporary thin-book liquidity vacuums.
     pub stop_max_spread: Decimal,
-    /// Conditional stop-loss thesis-death guard (default `false` = disabled):
-    /// when `true`, `Core::run_exit_checks` only admits `StopLoss` if live spot
-    /// momentum has moved against the position's direction. Disabled by default
-    /// so a lagging spot feed never silently vetoes an active stop-loss.
+    /// Conditional stop-loss thesis-death guard (default `true`): when `true`,
+    /// `Core::run_exit_checks` only admits `StopLoss` when live spot momentum
+    /// confirms movement against the position's direction (fails open if spot
+    /// telemetry is unavailable).
     pub stop_require_spot_flip: bool,
     /// Smart Synthetic Hedge Exit ("用对冲来止损", default `true` = enabled):
     /// when `true`, protective and profit-lock exits compare direct SELL on the
@@ -155,12 +154,12 @@ pub(super) const QUOTE_TRUST_SEC: i64 = 30;
 /// while a remembered price has no one standing behind it.
 pub(super) const BOOK_TRUST_SEC: i64 = QUOTE_TRUST_SEC * 2;
 
-/// Default percentage stop width for hold-to-settlement strategies (`35%`).
-/// Conditional stop-loss filters (`stop_min_time_left_sec`, `stop_max_spread`,
-/// `stop_require_spot_flip`) default to disabled so an active stop-loss is
-/// never silently vetoed during late-round crashes; operators can still tune
-/// `holder_stop_pct` or opt into any conditional guard hot via `risk.setExit`.
-pub const HOLDS_STOP_PCT: Decimal = dec!(35);
+/// Default percentage stop width for hold-to-settlement strategies (`45%`).
+/// Paired with `exit_grace_sec = 15`, `stop_max_spread = 0.05`, and
+/// `stop_require_spot_flip = true` to absorb 5m thin-book whipsaws without
+/// sacrificing downside containment; operators can tune any field hot via
+/// `risk.setExit`.
+pub const HOLDS_STOP_PCT: Decimal = dec!(45);
 
 /// Default unrealized profit (%) that arms hold-to-settlement Taker
 /// breakeven-lock protection (`0` = disabled by default: on cheap 5m binary
@@ -349,7 +348,7 @@ impl Default for ExitConfig {
             stagnant_profit_pct: dec!(5),
             stagnant_duration_sec: 30,
             depth_collapse_threshold_pct: dec!(60),
-            exit_grace_sec: 3,
+            exit_grace_sec: 15,
             maker_exits_for_tp_only: true,
             maker_first_exit_enabled: true,
             strategy_exit_maker_first: true,
@@ -359,8 +358,8 @@ impl Default for ExitConfig {
             exit_maker_timeout_ms: 250,
             max_book_age_sec: BOOK_TRUST_SEC,
             stop_min_time_left_sec: 0,
-            stop_max_spread: Decimal::ZERO,
-            stop_require_spot_flip: false,
+            stop_max_spread: dec!(0.05),
+            stop_require_spot_flip: true,
             // Default ON ("用对冲来止损"): protective and profit-lock exits compare
             // direct SELL against buying the opposite leg to lock `$1.00` settlement,
             // routing to whichever yields higher net proceeds (or hedging when bids
