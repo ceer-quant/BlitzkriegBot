@@ -313,8 +313,8 @@ watch(
 
 <template>
   <Card class="mb-3.5" dense>
-    <div class="flex flex-wrap items-start justify-between gap-3">
-      <div class="min-w-0 flex-1">
+    <div class="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-start sm:justify-between">
+      <div class="min-w-0 sm:flex-1">
         <div class="flex flex-wrap items-center gap-2">
           <Sparkles class="size-4 shrink-0 text-primary" />
           <span class="text-[14px] font-semibold tracking-tight">自动选择合适策略进行交易</span>
@@ -330,7 +330,7 @@ watch(
         </p>
       </div>
 
-      <div class="flex shrink-0 items-center gap-2.5">
+      <div class="flex shrink-0 items-center justify-between gap-2.5 sm:justify-start">
         <span class="text-[12px]" :class="loadError && !status ? 'text-down' : 'text-muted-fg'">
           {{ switchLabel }}
         </span>
@@ -343,15 +343,15 @@ watch(
       </div>
     </div>
 
-    <div class="mt-3 grid gap-3 lg:grid-cols-3">
+    <div class="mt-3 grid min-w-0 gap-3 lg:grid-cols-3">
       <!-- 信心指数与实时路由决策 -->
-      <div class="rounded-md border border-line bg-panel-2/60 p-3 lg:col-span-2">
-        <div class="flex items-center justify-between gap-2 text-[12px]">
-          <span class="inline-flex items-center gap-1.5 font-medium">
-            <Activity class="size-3.5 text-primary" />
-            市场信心指数（Confidence Index）
+      <div class="min-w-0 overflow-hidden rounded-md border border-line bg-panel-2/60 p-3 lg:col-span-2">
+        <div class="flex flex-wrap items-center justify-between gap-2 text-[12px]">
+          <span class="inline-flex min-w-0 items-center gap-1.5 font-medium">
+            <Activity class="size-3.5 shrink-0 text-primary" />
+            <span class="truncate">市场信心指数（Confidence Index）</span>
           </span>
-          <span class="num font-semibold">
+          <span class="num shrink-0 font-semibold">
             <template v-if="confidencePct !== null">
               <RollingNumber :value="confidencePct" /> / 100
             </template>
@@ -376,9 +376,9 @@ watch(
             class="mt-0.5 size-3.5 shrink-0 text-down"
           />
           <Zap v-else class="mt-0.5 size-3.5 shrink-0 text-primary" />
-          <div class="min-w-0">
+          <div class="min-w-0 flex-1 break-words">
             <div>{{ regimeMeta.summary }}</div>
-            <div v-if="status?.reason" class="mt-1 font-mono text-[11px] text-muted-fg">
+            <div v-if="status?.reason" class="mt-1 break-all font-mono text-[11px] text-muted-fg">
               触发依据：{{ status.reason }}
             </div>
           </div>
@@ -412,7 +412,7 @@ watch(
             v-for="name in recommendedStrategies"
             :key="name"
             variant="outline"
-            class="font-mono text-[11px]"
+            class="max-w-full break-all font-mono text-[11px]"
           >
             {{ name }}
           </Badge>
@@ -432,7 +432,7 @@ watch(
               v-for="item in filteredOrdinaryStrategies"
               :key="`${item.strategy}-${item.reason}`"
               variant="outline"
-              class="font-mono text-[11px]"
+              class="max-w-full break-all font-mono text-[11px]"
               :title="item.detail || item.reason"
             >
               {{ item.strategy }} · {{ item.label }}
@@ -448,7 +448,7 @@ watch(
             v-for="item in filteredOrdinaryStrategies"
             :key="`${item.strategy}-${item.reason}`"
             variant="outline"
-            class="font-mono text-[11px] text-muted-fg"
+            class="max-w-full break-all font-mono text-[11px] text-muted-fg"
             :title="item.detail || item.reason"
           >
             {{ item.strategy }} · {{ item.label }}
@@ -457,19 +457,19 @@ watch(
       </div>
 
       <!-- 影子榜：后台最强变体 -->
-      <div class="flex flex-col justify-between rounded-md border border-line bg-panel-2/60 p-3">
-        <div>
-          <div class="flex items-center justify-between gap-2">
+      <div class="flex min-w-0 flex-col justify-between overflow-hidden rounded-md border border-line bg-panel-2/60 p-3">
+        <div class="min-w-0">
+          <div class="flex flex-wrap items-center justify-between gap-2">
             <span class="text-[12px] font-medium">影子榜（后台最强变体）</span>
-            <Button variant="ghost" size="sm" @click="openEvolution">查看进化</Button>
+            <Button variant="ghost" size="sm" class="shrink-0" @click="openEvolution">查看进化</Button>
           </div>
-          <div v-if="topVariants.length" class="mt-2 space-y-1.5">
+          <div v-if="topVariants.length" class="mt-2 space-y-2">
             <div
               v-for="v in topVariants"
               :key="`${v.strategy}-${v.id}`"
-              class="flex items-center justify-between gap-2 text-[11px]"
+              class="flex min-w-0 flex-col gap-0.5 text-[11px] sm:flex-row sm:items-center sm:justify-between sm:gap-2"
             >
-              <span class="truncate font-mono text-fg" :title="`${v.strategy} · ${v.label}`">
+              <span class="min-w-0 truncate font-mono text-fg" :title="`${v.strategy} · ${v.label}`">
                 {{ v.strategy }}
                 <span class="text-faint-fg">({{ v.isBaseline ? '基线' : v.label }})</span>
               </span>

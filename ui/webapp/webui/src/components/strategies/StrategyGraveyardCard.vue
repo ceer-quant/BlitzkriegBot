@@ -236,8 +236,8 @@ watch(
 
 <template>
   <Card class="mb-3.5" dense>
-    <div class="flex flex-wrap items-center justify-between gap-3">
-      <div class="min-w-0 flex-1">
+    <div class="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
+      <div class="min-w-0 sm:flex-1">
         <div class="flex flex-wrap items-center gap-2">
           <Ban v-if="isEnabled" class="size-4 shrink-0 text-primary" />
           <ShieldOff v-else class="size-4 shrink-0 text-muted-fg" />
@@ -251,7 +251,7 @@ watch(
         </p>
       </div>
 
-      <div class="flex shrink-0 flex-wrap items-center gap-2.5">
+      <div class="flex shrink-0 flex-wrap items-center gap-2.5 sm:justify-end">
         <span class="text-[12px] text-muted-fg">{{ switchLabel }}</span>
         <Switch
           :model-value="isEnabled"
@@ -284,13 +284,13 @@ watch(
 
     <div v-if="expanded && status" class="mt-3 space-y-3 border-t border-line pt-3">
       <!-- 手动加入黑名单与一键清空 -->
-      <div class="flex flex-wrap items-center gap-2">
+      <div class="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
         <Select
           :model-value="selectedStrategy"
           :options="blacklistSelectOptions"
           size="sm"
           aria-label="选择要加入黑名单的策略"
-          class="min-w-[210px] flex-1 sm:max-w-[280px]"
+          class="w-full min-w-0 sm:min-w-[210px] sm:flex-1 sm:max-w-[280px]"
           :disabled="saving"
           @update:model-value="selectedStrategy = $event"
         />
@@ -298,7 +298,7 @@ watch(
           :model-value="manualReason"
           size="sm"
           placeholder="拉黑原因（可选，默认手动黑名单）"
-          class="min-w-[180px] flex-1 sm:max-w-[260px]"
+          class="w-full min-w-0 sm:min-w-[180px] sm:flex-1 sm:max-w-[260px]"
           :disabled="saving"
           @update:model-value="manualReason = $event"
         />
