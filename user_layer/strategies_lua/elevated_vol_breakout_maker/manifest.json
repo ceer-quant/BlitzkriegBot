@@ -1,0 +1,54 @@
+{
+  "name": "elevated_vol_breakout_maker",
+  "version": "0.1.0",
+  "api": "1.0",
+  "entry": "strategy.lua",
+  "sha256": "adb950f450448e780c80a9b3c45a68178792f7e14b3b28c12e717adbbaeb8e45",
+  "author": "BlitzkriegBot",
+  "description": "[Elevated Volatility (60-230s Left)] Elevated-volatility pure Maker (0.48-0.84) targeting high-vol breakouts (vol60 >= 18 bps, sr15 >= 10 bps, sr5 >= 3 bps, open >= 8 bps).",
+  "holds_to_settlement": true,
+  "entry_maker": true,
+  "gate_exemptions": {
+    "timing": true,
+    "momentum": true,
+    "timing_min_time_left_sec": 25
+  },
+  "tunables": {
+    "min_px": {
+      "type": "decimal",
+      "default": "0.48",
+      "min": "0.02",
+      "max": "0.95"
+    },
+    "max_px": {
+      "type": "decimal",
+      "default": "0.84",
+      "min": "0.05",
+      "max": "0.98"
+    },
+    "min_time_left": {
+      "type": "int",
+      "default": "60",
+      "min": "10",
+      "max": "280"
+    },
+    "max_time_left": {
+      "type": "int",
+      "default": "230",
+      "min": "30",
+      "max": "295"
+    },
+    "max_spread": {
+      "type": "decimal",
+      "default": "0.05",
+      "min": "0.01",
+      "max": "0.15"
+    },
+    "max_entries_per_round": {
+      "type": "int",
+      "default": "1",
+      "min": "1",
+      "max": "4"
+    }
+  }
+}
