@@ -371,7 +371,7 @@ function bk_evaluate()
                                 and bb > 0 and ba > bb
                             then
                                 local spread = ba - bb
-                                local entry_px = bb
+                                local entry_px = ba
                                 local dir_sign = is_up and 1.0 or -1.0
                                 if spread <= max_spread
                                     and entry_px >= min_px

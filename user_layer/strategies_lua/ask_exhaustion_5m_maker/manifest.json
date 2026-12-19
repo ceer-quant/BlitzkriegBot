@@ -3,11 +3,11 @@
   "version": "0.1.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "b8857920b649127262c81835fb1b9e8f23de38f88b94317305785923d54bf876",
+  "sha256": "b032f3355fee8f8d867d1123897a586af941908c0055d2b9b686d14e277ac4cc",
   "author": "BlitzkriegBot",
   "description": "L2 Thin-Ask Exhaustion & Queue Absorption 5m: enters 0.40-0.64 when top-3 ask depth depletes (<= 80) against solid bid support (>= 200, OBI 0.35..0.85) with confirming 10s/5s spot drift and tight spread (<= 0.02).",
   "holds_to_settlement": true,
-  "entry_maker": true,
+  "entry_maker": false,
   "gate_exemptions": {
     "timing": true,
     "momentum": true,

@@ -380,8 +380,8 @@ function bk_evaluate()
                                 if bb ~= nil and ba ~= nil and obi ~= nil and bb > 0 and ba > bb then
                                     local spread = ba - bb
                                     if spread <= max_spread
-                                        and bb >= min_px
-                                        and bb <= max_px
+                                        and ba >= min_px
+                                        and ba <= max_px
                                         and ad3 <= max_ask_depth
                                         and bd3 >= min_bid_depth
                                         and obi >= min_obi
@@ -389,7 +389,7 @@ function bk_evaluate()
                                     then
                                         local score = (bd3 / math.max(ad3, 1.0)) + obi * 10.0
                                         if best == nil or score > best.score then
-                                            best = { token = tok, price = fmt_px(bb), score = score }
+                                            best = { token = tok, price = fmt_px(ba), score = score }
                                         end
                                     end
                                 end
