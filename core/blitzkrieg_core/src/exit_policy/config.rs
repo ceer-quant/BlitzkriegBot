@@ -598,11 +598,15 @@ impl CounterConsensusExitMode {
 /// default `on` | `off`).
 ///
 /// Scales protective stop-loss width down for disproportionately heavy
-/// positions (`pos.cost_usd / recent_median_notional_usd`) without clipping
-/// 0%-fee profit-hedge Maker targets:
-/// - `< 1.5x` median notional: unchanged (light/normal positions keep full breathing room)
-/// - `1.5x .. < 2.2x` median notional: stop-loss capped at `50%`
-/// - `>= 2.2x` median notional: stop-loss capped at `35%`
+/// positions without clipping 0%-fee profit-hedge Maker targets. Combines two
+/// scale-invariant anchors (taking the tighter cap):
+/// 1. Relative rolling-median weight (`pos.cost_usd / recent_median_notional_usd`):
+///    - `1.5x .. < 2.2x` median notional: stop-loss capped at `50%`
+///    - `>= 2.2x` median notional: stop-loss capped at `35%`
+/// 2. Absolute account-equity anchor (immune to rolling-median drift when many
+///    orders are large; toggleable via `BK_HEAVY_POS_EQUITY_ANCHOR=off`):
+///    - `cost_usd / equity >= 2.0%` or `shares / equity >= 3.5%`: capped at `50%`
+///    - `cost_usd / equity >= 3.5%` or `shares / equity >= 5.0%`: capped at `35%`
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HeavyPositionStopMode {
     Off,
@@ -625,6 +629,20 @@ impl HeavyPositionStopMode {
         })
     }
 
+    pub fn equity_anchor_enabled() -> bool {
+        static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *ENABLED.get_or_init(|| {
+            !matches!(
+                std::env::var("BK_HEAVY_POS_EQUITY_ANCHOR")
+                    .unwrap_or_default()
+                    .trim()
+                    .to_ascii_lowercase()
+                    .as_str(),
+                "off" | "0" | "false"
+            )
+        })
+    }
+
     /// Tightened protective stop-loss cap (%) for a position whose notional
     /// weight relative to recent median order notional is `weight_ratio`.
     pub fn stop_cap_pct(self, weight_ratio: Decimal) -> Option<Decimal> {
@@ -640,5 +658,161 @@ impl HeavyPositionStopMode {
                 }
             }
         }
+    }
+
+    /// Tightened protective stop-loss cap (%) anchored directly to account
+    /// equity so rolling-median inflation cannot disable heavy-position stops.
+    pub fn equity_anchor_stop_cap_pct(
+        self,
+        cost_usd: Decimal,
+        shares: Decimal,
+        account_equity: Decimal,
+    ) -> Option<Decimal> {
+        if self == Self::Off
+            || !Self::equity_anchor_enabled()
+            || account_equity <= Decimal::ZERO
+            || cost_usd <= Decimal::ZERO
+        {
+            return None;
+        }
+        let cost_frac = cost_usd / account_equity;
+        let share_frac = shares / account_equity;
+        if cost_frac >= dec!(0.035) || share_frac >= dec!(0.05) {
+            Some(dec!(35))
+        } else if cost_frac >= dec!(0.020) || share_frac >= dec!(0.035) {
+            Some(dec!(50))
+        } else {
+            None
+        }
+    }
+}
+
+/// Binary risk/reward symmetry stop-loss cap (`BK_RISK_SYMMETRY_STOP_MODE`:
+/// default `on` (`1.0x`) | `1.25` | `off`).
+///
+/// For a binary contract bought at `entry_price`, maximum possible upside to
+/// `$1.00` settlement is `1 - entry_price`. Caps stop-loss width so per-share
+/// downside never grossly exceeds remaining upside (with a `20%` floor so
+/// high-price entries are not stopped out by 2-3c bid-ask noise):
+/// - `0.55` entry -> `81.8%` (does not clip `80%` default)
+/// - `0.64` entry -> `56.25%` (`1.0x`) / `70.31%` (`1.25x`)
+/// - `0.75` entry -> `33.33%` (`1.0x`) / `41.67%` (`1.25x`)
+/// - `0.80` entry -> `25.00%` (`1.0x`) / `31.25%` (`1.25x`)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RiskSymmetryStopMode {
+    Off,
+    Symmetric1x,
+    Symmetric125x,
+}
+
+impl RiskSymmetryStopMode {
+    pub fn active() -> Self {
+        static MODE: std::sync::OnceLock<RiskSymmetryStopMode> = std::sync::OnceLock::new();
+        *MODE.get_or_init(|| {
+            match std::env::var("BK_RISK_SYMMETRY_STOP_MODE")
+                .unwrap_or_default()
+                .trim()
+                .to_ascii_lowercase()
+                .as_str()
+            {
+                "off" | "0" | "false" => Self::Off,
+                "1.25" | "1.25x" | "wide" => Self::Symmetric125x,
+                _ => Self::Symmetric1x,
+            }
+        })
+    }
+
+    pub fn stop_cap_pct(self, entry_price: Decimal) -> Option<Decimal> {
+        let mult = match self {
+            Self::Off => return None,
+            Self::Symmetric1x => dec!(1.0),
+            Self::Symmetric125x => dec!(1.25),
+        };
+        if entry_price <= Decimal::ZERO || entry_price >= Decimal::ONE {
+            return None;
+        }
+        let upside = Decimal::ONE - entry_price;
+        let raw_pct = ((upside / entry_price) * Decimal::ONE_HUNDRED * mult).round_dp(2);
+        Some(raw_pct.max(dec!(20)))
+    }
+}
+
+#[cfg(test)]
+mod risk_symmetry_and_equity_anchor_tests {
+    use super::*;
+
+    #[test]
+    fn heavy_position_equity_anchor_tiers_trigger_by_cost_or_shares() {
+        let mode = HeavyPositionStopMode::Tiered;
+        // Tier 1 (>= 3.5% cost or >= 5.0% shares) -> 35% cap
+        assert_eq!(
+            mode.equity_anchor_stop_cap_pct(dec!(35), dec!(40), dec!(1000)),
+            Some(dec!(35))
+        );
+        assert_eq!(
+            mode.equity_anchor_stop_cap_pct(dec!(25), dec!(50), dec!(1000)),
+            Some(dec!(35))
+        );
+        // Tier 2 (>= 2.0% cost or >= 3.5% shares) -> 50% cap
+        assert_eq!(
+            mode.equity_anchor_stop_cap_pct(dec!(20), dec!(25), dec!(1000)),
+            Some(dec!(50))
+        );
+        assert_eq!(
+            mode.equity_anchor_stop_cap_pct(dec!(15), dec!(35), dec!(1000)),
+            Some(dec!(50))
+        );
+        // Below thresholds -> None
+        assert_eq!(
+            mode.equity_anchor_stop_cap_pct(dec!(19.99), dec!(34.99), dec!(1000)),
+            None
+        );
+        // Off / invalid inputs -> None
+        assert_eq!(
+            HeavyPositionStopMode::Off.equity_anchor_stop_cap_pct(dec!(60), dec!(94), dec!(1000)),
+            None
+        );
+        assert_eq!(
+            mode.equity_anchor_stop_cap_pct(dec!(60), dec!(94), dec!(0)),
+            None
+        );
+    }
+
+    #[test]
+    fn risk_symmetry_stop_cap_bounds_high_price_downside_with_20pct_floor() {
+        assert_eq!(RiskSymmetryStopMode::Off.stop_cap_pct(dec!(0.75)), None);
+        assert_eq!(
+            RiskSymmetryStopMode::Symmetric1x.stop_cap_pct(dec!(0.50)),
+            Some(dec!(100))
+        );
+        assert_eq!(
+            RiskSymmetryStopMode::Symmetric1x.stop_cap_pct(dec!(0.64)),
+            Some(dec!(56.25))
+        );
+        assert_eq!(
+            RiskSymmetryStopMode::Symmetric1x.stop_cap_pct(dec!(0.75)),
+            Some(dec!(33.33))
+        );
+        assert_eq!(
+            RiskSymmetryStopMode::Symmetric1x.stop_cap_pct(dec!(0.80)),
+            Some(dec!(25))
+        );
+        // Floor at 20% for very high prices (0.90 raw upside = 11.11%)
+        assert_eq!(
+            RiskSymmetryStopMode::Symmetric1x.stop_cap_pct(dec!(0.90)),
+            Some(dec!(20))
+        );
+        assert_eq!(
+            RiskSymmetryStopMode::Symmetric125x.stop_cap_pct(dec!(0.64)),
+            Some(dec!(70.31))
+        );
+        assert_eq!(
+            RiskSymmetryStopMode::Symmetric1x.stop_cap_pct(dec!(0)),
+            None
+        );
+        assert_eq!(
+            RiskSymmetryStopMode::Symmetric1x.stop_cap_pct(dec!(1)),
+            None
+        );
     }
 }

@@ -2155,11 +2155,11 @@ impl Core {
                 kelly_scale = kelly_scale.min(Decimal::ONE);
             }
             // Preserve per-trade profit on Smart-Routed high-confidence trades
-            // (`price > 0.60`) with confirmed positive Kelly edge (`kelly_scale >= 1.0`),
-            // while keeping the bilateral variance-zone throttle intact for `<= 0.60`.
+            // (`price > 0.70`) with confirmed positive Kelly edge (`kelly_scale >= 1.0`),
+            // while keeping the mid-high variance-zone throttle intact for `<= 0.70`.
             if self.spot_panic_guard.auto_route_enabled()
                 && kelly_scale >= Decimal::ONE
-                && req.price > rust_decimal_macros::dec!(0.60)
+                && req.price > rust_decimal_macros::dec!(0.70)
             {
                 let floor = if req.price <= crate::spot_panic::SMART_ROUTE_EARLY_HIGH_PRICE_CAP {
                     rust_decimal_macros::dec!(0.75)
@@ -2251,20 +2251,20 @@ impl Core {
         true
     }
 
-    /// When `hedge_exit_enabled` is active on an account, a cheap binary entry
-    /// (e.g. `$0.30`) can later require buying the opposite leg at `$0.75-$0.85`
-    /// to lock a `$1.00` complete set. Cap opening share size so the worst-case
-    /// complete-set notional (`shares * $1.00`) stays coupled to the configured
-    /// `size_pct` (`min(8%, max(2.0 * size_pct, 4%))`, or `8%` in fixed-USD mode),
-    /// preventing inverse-price share inflation (`budget / price`) from turning
-    /// a single `0.40-0.55` entry into a 10% complete-set tail loss.
+    /// When `hedge_exit_enabled` is active on an account, a binary entry can
+    /// later require buying the opposite leg to lock a `$1.00` complete set.
+    /// Cap opening share size so the worst-case complete-set notional
+    /// (`shares * $1.00`) stays coupled to the configured `size_pct`
+    /// (`min(4%, max(2.0 * size_pct, 2%))`, or `4%` in fixed-USD mode),
+    /// preventing inverse-price share inflation (`budget / price`) and
+    /// high-price oversized bets from producing asymmetric tail losses.
     pub(crate) fn clamp_hedge_pair_share_cap(
         &self,
         req: &mut crate::model::OrderRequest,
         strategy_name: &str,
     ) {
-        const HEDGE_PAIR_MAX_EQUITY_FRAC: Decimal = rust_decimal_macros::dec!(0.08);
-        const HEDGE_PAIR_MIN_EQUITY_FRAC: Decimal = rust_decimal_macros::dec!(0.04);
+        const HEDGE_PAIR_MAX_EQUITY_FRAC: Decimal = rust_decimal_macros::dec!(0.04);
+        const HEDGE_PAIR_MIN_EQUITY_FRAC: Decimal = rust_decimal_macros::dec!(0.02);
         const HEDGE_PAIR_SIZE_PCT_MULTIPLIER: Decimal = rust_decimal_macros::dec!(2.0);
 
         if !self.config.auto_exits_enabled
@@ -3174,7 +3174,7 @@ mod startup_warmup_tests {
 
         // Cheap $0.30 entry requesting 100 shares ($30 entry notional, $100 worst-case
         // complete-set notional = 20% of $500 equity) with fixed-USD mode (no engine
-        // size_pct) clamps to 40 shares (8% hard complete-set cap on $500 equity).
+        // size_pct) clamps to 20 shares (4% hard complete-set cap on $500 equity).
         let mut req = OrderRequest {
             strategy: "reversion_fade_5m_maker".into(),
             asset: "BTC".into(),
@@ -3190,25 +3190,25 @@ mod startup_warmup_tests {
             account_id: default_account_id(),
         };
         core.clamp_hedge_pair_share_cap(&mut req, "reversion_fade_5m_maker");
-        assert_eq!(req.size, dec!(40));
+        assert_eq!(req.size, dec!(20));
 
-        // When proportional sizing is attached at size_pct = 2%, complete-set cap
-        // couples to 2.0 * 2% = 4% of $500 = 20 shares.
+        // When proportional sizing is attached at size_pct = 1%, complete-set cap
+        // couples to 2.0 * 1% = 2% of $500 = 10 shares.
         core.engine = Some(crate::engine::Engine::new(crate::engine::EngineConfig {
-            size_pct: dec!(2),
+            size_pct: dec!(1),
             ..Default::default()
         }));
         req.size = dec!(100);
         core.clamp_hedge_pair_share_cap(&mut req, "reversion_fade_5m_maker");
-        assert_eq!(req.size, dec!(20));
+        assert_eq!(req.size, dec!(10));
 
-        // High size_pct (e.g. 10%) still hard-caps complete-set shares at 8% ($40 on $500).
+        // High size_pct (e.g. 10%) still hard-caps complete-set shares at 4% ($20 on $500).
         if let Some(eng) = core.engine.as_mut() {
             eng.set_size_pct(dec!(10));
         }
         req.size = dec!(100);
         core.clamp_hedge_pair_share_cap(&mut req, "reversion_fade_5m_maker");
-        assert_eq!(req.size, dec!(40));
+        assert_eq!(req.size, dec!(20));
 
         // When auto_exits_enabled is false, hedge-exit cannot fire so share size is untouched.
         core.config.auto_exits_enabled = false;
@@ -3269,11 +3269,11 @@ mod startup_warmup_tests {
             true,
             now_ms
         ));
-        // Even with default kelly_scale = 1.0, <=0.60 must stay at 0.45x (212 * 0.45 = 95.40),
-        // then hedge-pair cap (8% of $1020 = 81.60) clamps it further to <= $39.17 notional.
+        // Even with default kelly_scale = 1.0, <=0.70 must stay at 0.45x (212 * 0.45 = 95.40),
+        // then hedge-pair cap (4% of $1020 = 40.80) clamps it further to <= $19.58 notional.
         assert_eq!(coinflip.size, dec!(95.4));
         core.clamp_hedge_pair_share_cap(&mut coinflip, "elevated_vol_breakout_maker");
-        assert_eq!(coinflip.size, dec!(81.6));
+        assert_eq!(coinflip.size, dec!(40.8));
 
         let mut high_conf = OrderRequest {
             strategy: "elevated_vol_breakout_maker".into(),
