@@ -27,9 +27,18 @@ pub const LOW_SPEC_MAX_CORES: usize = 2;
 /// Threshold: hosts with `<= 4096` MiB physical RAM trigger `LowSpec` in `auto` mode.
 pub const LOW_SPEC_MAX_RAM_MB: u64 = 4096;
 
-/// Housekeeping tick floor (ms) under `LowSpec` (`eval_notify` still wakes
-/// `engine_evaluate` immediately on every book/spot arrival with zero delay).
-pub const LOW_SPEC_MIN_TICK_MS: u64 = 100;
+/// Trading hot-path invariants shared by BOTH `Standard` and `LowSpec`.
+/// Low-spec compatibility MUST shed only non-trading observability/UI overhead
+/// and NEVER throttle orderbook ingestion, strategy evaluation, or maintenance
+/// cadence compared to `Standard`.
+pub const STANDARD_HOUSEKEEPING_TICK_MS: u64 = 10;
+pub const STANDARD_BOOK_COALESCE_MS: u64 = 20;
+pub const STANDARD_EVAL_MIN_INTERVAL_MS: u64 = 20;
+
+/// Legacy alias retained for callers importing `LOW_SPEC_MIN_TICK_MS`; pinned
+/// to `STANDARD_HOUSEKEEPING_TICK_MS` so `LowSpec` never degrades trading tick
+/// precision relative to `Standard`.
+pub const LOW_SPEC_MIN_TICK_MS: u64 = STANDARD_HOUSEKEEPING_TICK_MS;
 
 /// Periodic 3-way accounting audit cadence (sec) under `LowSpec` (vs 30s default).
 pub const LOW_SPEC_AUDIT_INTERVAL_SEC: i64 = 60;
@@ -98,19 +107,20 @@ impl PerformanceConfig {
             ui_polling_interval_ms: 100,
             log_level: "info".to_string(),
             max_db_connections: 4,
-            housekeeping_tick_ms: 10,
+            housekeeping_tick_ms: STANDARD_HOUSEKEEPING_TICK_MS,
             audit_interval_sec: 30,
             max_blocking_threads: STANDARD_MAX_BLOCKING_THREADS,
-            book_coalesce_ms: 20,
-            eval_min_interval_ms: 20,
+            book_coalesce_ms: STANDARD_BOOK_COALESCE_MS,
+            eval_min_interval_ms: STANDARD_EVAL_MIN_INTERVAL_MS,
             outbound_queue_cap: 1024,
             only_active_warm_families: false,
         }
     }
 
     /// Low-spec VPS profile (<= 2 vCPU or <= 4 GB RAM): sheds heavy non-trading
-    /// overhead while keeping trading execution, exits, risk gates, and ledger
-    /// durability 100% equivalent to `Standard`.
+    /// overhead while keeping trading execution, book ingestion, evaluation
+    /// cadence, exits, risk gates, and ledger durability 100% equivalent to
+    /// `Standard`.
     pub fn low_spec() -> Self {
         Self {
             enable_shadow_engine: false,
@@ -121,11 +131,11 @@ impl PerformanceConfig {
             ui_polling_interval_ms: LOW_SPEC_UI_POLLING_INTERVAL_MS,
             log_level: "warn".to_string(),
             max_db_connections: 2,
-            housekeeping_tick_ms: LOW_SPEC_MIN_TICK_MS,
+            housekeeping_tick_ms: STANDARD_HOUSEKEEPING_TICK_MS,
             audit_interval_sec: LOW_SPEC_AUDIT_INTERVAL_SEC,
             max_blocking_threads: LOW_SPEC_MAX_BLOCKING_THREADS,
-            book_coalesce_ms: 80,
-            eval_min_interval_ms: 100,
+            book_coalesce_ms: STANDARD_BOOK_COALESCE_MS,
+            eval_min_interval_ms: STANDARD_EVAL_MIN_INTERVAL_MS,
             outbound_queue_cap: 256,
             only_active_warm_families: true,
         }
@@ -496,8 +506,9 @@ max_db_connections = 6
         assert_eq!(eff_low.log_level, "warn");
         assert_eq!(eff_low.max_db_connections, 2);
         assert_eq!(eff_low.max_blocking_threads, LOW_SPEC_MAX_BLOCKING_THREADS);
-        assert_eq!(eff_low.book_coalesce_ms, 80);
-        assert_eq!(eff_low.eval_min_interval_ms, 100);
+        assert_eq!(eff_low.housekeeping_tick_ms, STANDARD_HOUSEKEEPING_TICK_MS);
+        assert_eq!(eff_low.book_coalesce_ms, STANDARD_BOOK_COALESCE_MS);
+        assert_eq!(eff_low.eval_min_interval_ms, STANDARD_EVAL_MIN_INTERVAL_MS);
         assert_eq!(eff_low.outbound_queue_cap, 256);
         assert!(eff_low.only_active_warm_families);
 
@@ -515,9 +526,28 @@ max_db_connections = 6
         assert_eq!(eff_std.ui_polling_interval_ms, 2500);
         assert_eq!(eff_std.log_level, "debug");
         assert_eq!(eff_std.max_db_connections, 6);
-        assert_eq!(eff_std.book_coalesce_ms, 20);
-        assert_eq!(eff_std.eval_min_interval_ms, 20);
+        assert_eq!(eff_std.housekeeping_tick_ms, STANDARD_HOUSEKEEPING_TICK_MS);
+        assert_eq!(eff_std.book_coalesce_ms, STANDARD_BOOK_COALESCE_MS);
+        assert_eq!(eff_std.eval_min_interval_ms, STANDARD_EVAL_MIN_INTERVAL_MS);
         assert_eq!(eff_std.outbound_queue_cap, 1024);
         assert!(!eff_std.only_active_warm_families);
+    }
+
+    #[test]
+    fn low_spec_preserves_trading_hot_path_parity_with_standard() {
+        let low = PerformanceConfig::low_spec();
+        let std = PerformanceConfig::standard();
+        assert_eq!(
+            low.book_coalesce_ms, std.book_coalesce_ms,
+            "LowSpec must never delay orderbook ingestion relative to Standard"
+        );
+        assert_eq!(
+            low.eval_min_interval_ms, std.eval_min_interval_ms,
+            "LowSpec must never throttle strategy evaluation relative to Standard"
+        );
+        assert_eq!(
+            low.housekeeping_tick_ms, std.housekeeping_tick_ms,
+            "LowSpec must never slow trading housekeeping/exit cadence relative to Standard"
+        );
     }
 }
