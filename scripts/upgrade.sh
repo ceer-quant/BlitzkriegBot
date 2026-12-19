@@ -213,10 +213,17 @@ rotate_run_log() {
   : > "$RUN_LOG"
 }
 
-# Check whether Node.js supports --experimental-strip-types (Node 22.6+),
-# required by WebUI check:all gates.
+# Check whether Node.js + npm meet the project minimum (Node 22.6+ with
+# --experimental-strip-types, required by Vite 7 and WebUI check:all gates).
 node_ready() {
-  command -v node >/dev/null 2>&1 && node --experimental-strip-types -e '' >/dev/null 2>&1
+  command -v node >/dev/null 2>&1 || return 1
+  command -v npm >/dev/null 2>&1 || return 1
+  _nm=$(node -v 2>/dev/null | sed -E 's/^v([0-9]+).*/\1/')
+  case "$_nm" in
+    ''|*[!0-9]*) return 1 ;;
+  esac
+  [ "$_nm" -ge 22 ] || return 1
+  node --experimental-strip-types -e '' >/dev/null 2>&1
 }
 
 # Automatically ensure Node.js 22+ is available when WebUI is in the upgrade
@@ -226,7 +233,7 @@ ensure_node_env() {
     return 0
   fi
   cur_node=$(node -v 2>/dev/null || echo 'missing')
-  echo "node env: current Node.js ($cur_node) lacks --experimental-strip-types (requires Node 22.6+)"
+  echo "node env: current Node.js ($cur_node) does not meet requirement (requires Node 22.6+ with npm)"
 
   # 1. Try existing nvm installation first.
   if [ -s "${NVM_DIR:-$HOME/.nvm}/nvm.sh" ]; then
@@ -235,6 +242,7 @@ ensure_node_env() {
     if ! nvm use 22 >/dev/null 2>&1; then
       nvm install 22 >/dev/null 2>&1 && nvm alias default 22 >/dev/null 2>&1 && nvm use 22 >/dev/null 2>&1 || true
     fi
+    hash -r 2>/dev/null || true
     if node_ready; then
       echo "node env: ready ($(node -v))"
       return 0
@@ -245,35 +253,46 @@ ensure_node_env() {
     die "Node.js 22.6+ is required for WebUI build/gates (current: $cur_node); upgrade Node.js to 22 LTS or rerun without BLITZKRIEG_UPGRADE_AUTO_ENV=0"
   fi
 
-  # 2. Auto-upgrade Node.js to 22 LTS using platform package manager.
+  # 2. Auto-upgrade Node.js to 22 LTS using platform package manager, removing
+  # conflicting old distro packages (e.g. Ubuntu's nodejs 18 + npm) first.
   os_name=$(uname -s)
   if [ "$os_name" = "Linux" ]; then
     if [ "$(id -u)" -eq 0 ]; then
       if command -v apt-get >/dev/null 2>&1; then
-        echo "node env: installing Node.js 22 LTS via NodeSource (apt-get)"
+        echo "node env: removing old distro nodejs/npm and installing Node.js 22 LTS via NodeSource (apt-get)"
+        apt-get remove -y nodejs npm nodejs-doc libnode-dev >/dev/null 2>&1 || true
+        apt-get autoremove -y >/dev/null 2>&1 || true
+        apt-get update -y && apt-get install -y ca-certificates curl gnupg || true
         curl -fsSL https://deb.nodesource.com/setup_22.x | bash - && apt-get install -y nodejs || true
       elif command -v dnf >/dev/null 2>&1; then
-        echo "node env: installing Node.js 22 LTS via NodeSource (dnf)"
+        echo "node env: removing old distro nodejs/npm and installing Node.js 22 LTS via NodeSource (dnf)"
+        dnf remove -y nodejs npm >/dev/null 2>&1 || true
         curl -fsSL https://rpm.nodesource.com/setup_22.x | bash - && dnf install -y nodejs || true
       elif command -v yum >/dev/null 2>&1; then
-        echo "node env: installing Node.js 22 LTS via NodeSource (yum)"
+        echo "node env: removing old distro nodejs/npm and installing Node.js 22 LTS via NodeSource (yum)"
+        yum remove -y nodejs npm >/dev/null 2>&1 || true
         curl -fsSL https://rpm.nodesource.com/setup_22.x | bash - && yum install -y nodejs || true
       fi
     elif command -v sudo >/dev/null 2>&1 && sudo -n true >/dev/null 2>&1; then
       if command -v apt-get >/dev/null 2>&1; then
-        echo "node env: installing Node.js 22 LTS via NodeSource (sudo apt-get)"
+        echo "node env: removing old distro nodejs/npm and installing Node.js 22 LTS via NodeSource (sudo apt-get)"
+        sudo apt-get remove -y nodejs npm nodejs-doc libnode-dev >/dev/null 2>&1 || true
+        sudo apt-get autoremove -y >/dev/null 2>&1 || true
+        sudo apt-get update -y && sudo apt-get install -y ca-certificates curl gnupg || true
         curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash - && sudo apt-get install -y nodejs || true
       elif command -v dnf >/dev/null 2>&1; then
-        echo "node env: installing Node.js 22 LTS via NodeSource (sudo dnf)"
+        echo "node env: removing old distro nodejs/npm and installing Node.js 22 LTS via NodeSource (sudo dnf)"
+        sudo dnf remove -y nodejs npm >/dev/null 2>&1 || true
         curl -fsSL https://rpm.nodesource.com/setup_22.x | sudo -E bash - && sudo dnf install -y nodejs || true
       elif command -v yum >/dev/null 2>&1; then
-        echo "node env: installing Node.js 22 LTS via NodeSource (sudo yum)"
+        echo "node env: removing old distro nodejs/npm and installing Node.js 22 LTS via NodeSource (sudo yum)"
+        sudo yum remove -y nodejs npm >/dev/null 2>&1 || true
         curl -fsSL https://rpm.nodesource.com/setup_22.x | sudo -E bash - && sudo yum install -y nodejs || true
       fi
     fi
   elif [ "$os_name" = "Darwin" ] && command -v brew >/dev/null 2>&1; then
     echo "node env: installing Node.js 22 via Homebrew"
-    brew install node@22 || true
+    brew install node@22 || brew upgrade node@22 || true
     brew_node_prefix=$(brew --prefix node@22 2>/dev/null || true)
     if [ -n "$brew_node_prefix" ] && [ -d "$brew_node_prefix/bin" ]; then
       PATH="$brew_node_prefix/bin:$PATH"
@@ -282,8 +301,15 @@ ensure_node_env() {
   fi
 
   hash -r 2>/dev/null || true
+  if ! node_ready && [ -x /usr/bin/node ] && [ -x /usr/bin/npm ] && /usr/bin/node --experimental-strip-types -e '' >/dev/null 2>&1; then
+    echo "node env: preferring /usr/bin/node over shadowed $(command -v node 2>/dev/null || echo unknown)"
+    PATH="/usr/bin:$PATH"
+    export PATH
+    hash -r 2>/dev/null || true
+  fi
+
   if node_ready; then
-    echo "node env: upgraded and ready ($(node -v))"
+    echo "node env: upgraded and ready ($(node -v), npm $(npm -v))"
     return 0
   fi
 

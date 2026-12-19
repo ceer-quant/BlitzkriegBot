@@ -150,6 +150,17 @@ run_priv() {
   fi
 }
 
+run_priv_env() {
+  if [ "$(id -u)" -eq 0 ]; then
+    "$@"
+  elif command -v sudo >/dev/null 2>&1; then
+    sudo -E "$@"
+  else
+    err "需要 root 或 sudo 权限执行: $*"
+    return 1
+  fi
+}
+
 detect_pkg_mgr() {
   if command -v apt-get >/dev/null 2>&1; then
     echo "apt"
@@ -480,42 +491,117 @@ if [ "$INSTALL_MODE" = "source" ]; then
     fi
   fi
 
-  # Node.js 检查与安装/更新（建议 >= 20）
-  NEED_NODE=0
-  if ! command -v node >/dev/null 2>&1 || ! command -v npm >/dev/null 2>&1; then
-    NEED_NODE=1
-    warn "未检测到 Node.js / npm（构建 Vue WebUI 需要 Node.js 20+）。"
-  else
-    node_major="$(node -v | sed -E 's/^v([0-9]+).*/\1/')"
-    if [ "${node_major:-0}" -lt 20 ]; then
-      NEED_NODE=1
-      warn "当前 Node.js 版本过低 ($(node -v))，建议升级至 20+。"
-    else
-      ok "检测到 Node.js: $(node -v)"
-    fi
-  fi
+  # Node.js 检查与强制自动升级/重装（项目需要 Node.js 22.6+，支持 --experimental-strip-types 与 Vite 7）
+  node_is_ready() {
+    command -v node >/dev/null 2>&1 || return 1
+    command -v npm >/dev/null 2>&1 || return 1
+    local node_major
+    node_major="$(node -v 2>/dev/null | sed -E 's/^v([0-9]+).*/\1/')"
+    case "$node_major" in
+      ''|*[!0-9]*) return 1 ;;
+    esac
+    [ "$node_major" -ge 22 ] || return 1
+    node --experimental-strip-types -e '' >/dev/null 2>&1
+  }
 
-  if [ "$NEED_NODE" -eq 1 ]; then
-    if ask_yes_no "是否自动安装/更新 Node.js？" "Y"; then
-      mgr="$(detect_pkg_mgr)"
-      case "$mgr" in
-        brew)
-          brew install node || brew upgrade node
-          ;;
-        apt|dnf|yum|pacman|apk)
-          install_sys_packages nodejs npm
-          ;;
-        *)
-          err "无法自动安装 Node.js，请手动安装 Node.js 20+ 后重试。"
-          exit 1
-          ;;
-      esac
-      ok "Node.js 已就绪: $(node -v)"
+  ensure_latest_node() {
+    if node_is_ready; then
+      ok "检测到 Node.js: $(node -v) (npm $(npm -v))"
+      return 0
+    fi
+
+    local cur_node
+    cur_node="$(node -v 2>/dev/null || echo '未安装')"
+    warn "当前 Node.js 版本不满足要求 (${cur_node})，项目构建需要 Node.js 22.6+ (LTS)，正在自动升级/重装最新 Node.js 22 LTS..."
+
+    # 1. 若已安装 nvm，优先通过 nvm 安装并切换到 Node 22 LTS
+    if [ -s "${NVM_DIR:-$HOME/.nvm}/nvm.sh" ]; then
+      info "检测到 nvm，正在通过 nvm 安装并切换至 Node.js 22 LTS..."
+      set +u
+      # shellcheck disable=SC1091
+      . "${NVM_DIR:-$HOME/.nvm}/nvm.sh"
+      nvm install 22 || true
+      nvm alias default 22 || true
+      nvm use 22 || true
+      set -u
+      hash -r 2>/dev/null || true
+      if node_is_ready; then
+        ok "Node.js 已就绪: $(node -v) (npm $(npm -v))"
+        return 0
+      fi
+    fi
+
+    # 2. 按系统包管理器卸载旧版冲突包并安装最新 Node.js 22 LTS
+    local mgr
+    mgr="$(detect_pkg_mgr)"
+    case "$mgr" in
+      apt)
+        info "正在清理系统旧版 Node.js / npm 发行版包（防止与 NodeSource 冲突或残留 v18）..."
+        run_priv apt-get remove -y nodejs npm nodejs-doc libnode-dev 2>/dev/null || true
+        run_priv apt-get autoremove -y 2>/dev/null || true
+        run_priv apt-get update -y
+        run_priv apt-get install -y ca-certificates curl gnupg
+        info "正在配置 NodeSource 22.x 仓库并安装最新 Node.js 22 LTS..."
+        curl -fsSL https://deb.nodesource.com/setup_22.x | run_priv_env bash -
+        run_priv apt-get install -y nodejs
+        ;;
+      dnf)
+        info "正在清理系统旧版 Node.js / npm 发行版包..."
+        run_priv dnf remove -y nodejs npm 2>/dev/null || true
+        info "正在配置 NodeSource 22.x 仓库并安装最新 Node.js 22 LTS..."
+        curl -fsSL https://rpm.nodesource.com/setup_22.x | run_priv_env bash -
+        run_priv dnf install -y nodejs
+        ;;
+      yum)
+        info "正在清理系统旧版 Node.js / npm 发行版包..."
+        run_priv yum remove -y nodejs npm 2>/dev/null || true
+        info "正在配置 NodeSource 22.x 仓库并安装最新 Node.js 22 LTS..."
+        curl -fsSL https://rpm.nodesource.com/setup_22.x | run_priv_env bash -
+        run_priv yum install -y nodejs
+        ;;
+      brew)
+        info "正在通过 Homebrew 安装/升级最新 Node.js..."
+        brew install node || brew upgrade node || true
+        hash -r 2>/dev/null || true
+        if ! node_is_ready; then
+          brew install node@22 || brew upgrade node@22 || true
+          local brew_node_prefix
+          brew_node_prefix="$(brew --prefix node@22 2>/dev/null || true)"
+          if [ -n "$brew_node_prefix" ] && [ -d "$brew_node_prefix/bin" ]; then
+            export PATH="${brew_node_prefix}/bin:${PATH}"
+          fi
+        fi
+        ;;
+      pacman)
+        run_priv pacman -Sy --noconfirm nodejs npm
+        ;;
+      apk)
+        run_priv apk add --no-cache nodejs npm
+        ;;
+      *)
+        err "未能识别包管理器，无法自动安装 Node.js 22 LTS，请手动安装 Node.js 22.6+ 后重试。"
+        exit 1
+        ;;
+    esac
+
+    hash -r 2>/dev/null || true
+    # 若 /usr/local/bin 等路径残留旧版 node 遮蔽了系统新装的 /usr/bin/node，优先切到 /usr/bin
+    if ! node_is_ready && [ -x /usr/bin/node ] && [ -x /usr/bin/npm ] && /usr/bin/node --experimental-strip-types -e '' >/dev/null 2>&1; then
+      warn "检测到 PATH 中存在旧版 Node.js ($(command -v node 2>/dev/null || echo unknown))，当前会话优先使用 /usr/bin/node。"
+      export PATH="/usr/bin:${PATH}"
+      hash -r 2>/dev/null || true
+    fi
+
+    if node_is_ready; then
+      ok "Node.js 已就绪: $(node -v) (npm $(npm -v))"
     else
-      err "缺少 Node.js 无法构建 WebUI。"
+      err "Node.js 自动升级/重装后版本仍不满足要求（当前: $(node -v 2>/dev/null || echo '未安装')，需要 >= 22.6 且包含 npm）。"
+      err "请手动清理旧版 Node.js 并安装 Node.js 22 LTS 后重试：https://nodejs.org/"
       exit 1
     fi
-  fi
+  }
+
+  ensure_latest_node
 
   # 准备源码目录
   if [ "$IN_SOURCE_REPO" -eq 1 ]; then
