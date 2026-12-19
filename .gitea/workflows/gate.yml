@@ -67,12 +67,14 @@ jobs:
       # core gates (real) 需要 target/release/blitzkrieg-core 二进制，属于全量构建，
       # 不在本轻量门禁范围内；由 bk-ship.sh 的干净 worktree CI 门负责。
 
-      - name: file-size + secret-scan
+      - name: file-size + strategy-ref + secret-scan
         if: success()
         run: |
           set -euo pipefail
           node scripts/file-size-check.mjs --self-test
           node scripts/file-size-check.mjs
+          node scripts/strategy-ref-check.mjs --self-test
+          node scripts/strategy-ref-check.mjs
           bash scripts/secret-scan.sh
 
       - name: cargo fmt
