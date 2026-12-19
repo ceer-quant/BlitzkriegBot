@@ -242,43 +242,38 @@ fn expiring_round_tokens_are_exempt_from_bid_depth_vacuum() {
 }
 
 #[test]
-fn managed_strategies_pool_reaches_11_without_duplicates() {
+fn managed_strategies_pool_reaches_7_without_duplicates() {
     let mut g = SpotPanicGuard::default();
     let managed = g.managed_strategies();
     assert_eq!(
         managed.len(),
-        11,
-        "managed_strategies should contain 11 canonical verified +EV orthogonal Maker strategies"
+        7,
+        "managed_strategies should contain 7 canonical verified +EV orthogonal Maker strategies"
     );
     let unique: HashSet<&str> = managed.iter().copied().collect();
     assert_eq!(
         unique.len(),
-        11,
+        7,
         "managed_strategies must not contain duplicates"
     );
-    assert!(unique.contains("mid_snapback_5m_maker"));
+    assert!(unique.contains("vol_squeeze_5m_maker"));
+    assert!(unique.contains("obi_pressure_5m_maker"));
     assert!(unique.contains("ask_exhaustion_5m_maker"));
     assert!(unique.contains("elevated_vol_breakout_maker"));
     assert!(unique.contains("elevated_range_expand_maker"));
-    assert!(unique.contains("elevated_sol_eth_open_vol_maker"));
-    assert!(unique.contains("mined_mid_spot_accel"));
     assert!(unique.contains("mined_panic_flight_winner_g1_1"));
     assert!(unique.contains("mined_passive_panic_vacuum"));
     assert!(!unique.contains("passive_market_maker"));
 
-    // Normal regime: 11 verified +EV, high-WR orthogonal Maker strategies.
-    assert_eq!(g.recommended_strategies().len(), 11);
-    assert_eq!(g.eligible_pool_for_regime().len(), 11);
+    // Normal regime: 7 verified +EV, high-WR orthogonal Maker strategies.
+    assert_eq!(g.recommended_strategies().len(), 7);
+    assert_eq!(g.eligible_pool_for_regime().len(), 7);
     for survivor in [
-        "mid_snapback_5m_maker",
-        "beta_diverge_5m_maker",
         "vol_squeeze_5m_maker",
         "obi_pressure_5m_maker",
         "ask_exhaustion_5m_maker",
         "elevated_vol_breakout_maker",
         "elevated_range_expand_maker",
-        "elevated_sol_eth_open_vol_maker",
-        "mined_mid_spot_accel",
         "mined_panic_flight_winner_g1_1",
         "mined_passive_panic_vacuum",
     ] {
@@ -286,6 +281,10 @@ fn managed_strategies_pool_reaches_11_without_duplicates() {
     }
     for pruned in [
         "passive_market_maker",
+        "mid_snapback_5m_maker",
+        "beta_diverge_5m_maker",
+        "elevated_sol_eth_open_vol_maker",
+        "mined_mid_spot_accel",
         "reversion_fade_5m_maker",
         "pair_passive_5m_maker",
         "pair_mid_5m_maker",
@@ -313,13 +312,13 @@ fn managed_strategies_pool_reaches_11_without_duplicates() {
         );
     }
 
-    // Elevated regime (> 2.5% 1h move without panic drop): 10 high-vol survivors (drops vol_squeeze)
+    // Elevated regime (> 2.5% 1h move without panic drop): 6 high-vol survivors (drops vol_squeeze)
     let t0 = 1_700_000_000_000i64;
     g.on_spot("BTC", dec!(60000), t0);
     g.on_spot("BTC", dec!(61600), t0 + 120_000);
     assert_eq!(g.level(), SpotPanicLevel::Elevated);
-    assert_eq!(g.recommended_strategies().len(), 10);
-    assert_eq!(g.eligible_pool_for_regime().len(), 10);
+    assert_eq!(g.recommended_strategies().len(), 6);
+    assert_eq!(g.eligible_pool_for_regime().len(), 6);
     assert!(
         !g.eligible_pool_for_regime()
             .contains(&"vol_squeeze_5m_maker")
@@ -942,24 +941,24 @@ fn smart_route_micro_vol_pool_activates_elevated_and_panic_makers_without_macro_
     assert_eq!(g.micro_vol_tier(t0 + 30_000), MicroVolTier::Calm);
     assert!(!g.take_micro_vol_tier_changed());
     let calm_pool = g.smart_route_target_pool(t0 + 30_000);
-    assert!(calm_pool.contains(&"mid_snapback_5m_maker"));
-    assert!(calm_pool.contains(&"beta_diverge_5m_maker"));
     assert!(calm_pool.contains(&"vol_squeeze_5m_maker"));
     assert!(calm_pool.contains(&"obi_pressure_5m_maker"));
     assert!(calm_pool.contains(&"ask_exhaustion_5m_maker"));
     assert!(calm_pool.contains(&"elevated_vol_breakout_maker"));
     assert!(calm_pool.contains(&"elevated_range_expand_maker"));
-    assert!(calm_pool.contains(&"elevated_sol_eth_open_vol_maker"));
-    assert!(calm_pool.contains(&"mined_mid_spot_accel"));
     assert!(calm_pool.contains(&"mined_panic_flight_winner_g1_1"));
     assert!(calm_pool.contains(&"mined_passive_panic_vacuum"));
+    assert!(!calm_pool.contains(&"mid_snapback_5m_maker"));
+    assert!(!calm_pool.contains(&"beta_diverge_5m_maker"));
+    assert!(!calm_pool.contains(&"elevated_sol_eth_open_vol_maker"));
+    assert!(!calm_pool.contains(&"mined_mid_spot_accel"));
     assert!(!calm_pool.contains(&"reversion_fade_5m_maker"));
     assert!(!calm_pool.contains(&"squeeze_fade_5m_maker"));
     assert!(!calm_pool.contains(&"elevated_dual_5m_maker"));
 
     // 22 bps 3m range (>= 18 bps micro-vol, below macro 100 bps Elevated threshold):
     // immediately raises edge-triggered micro-vol transition, drops vol_squeeze_5m_maker
-    // and keeps the 10 high-vol survivors.
+    // and keeps the 6 high-vol survivors.
     g.on_spot("BTC", dec!(60132), t0 + 60_000);
     assert_eq!(g.level(), SpotPanicLevel::Normal);
     assert_eq!(g.micro_vol_tier(t0 + 60_000), MicroVolTier::Elevated);
@@ -969,35 +968,31 @@ fn smart_route_micro_vol_pool_activates_elevated_and_panic_makers_without_macro_
     );
     assert!(!g.take_micro_vol_tier_changed());
     let elev_pool = g.smart_route_target_pool(t0 + 60_000);
-    assert!(elev_pool.contains(&"mid_snapback_5m_maker"));
-    assert!(elev_pool.contains(&"beta_diverge_5m_maker"));
     assert!(elev_pool.contains(&"obi_pressure_5m_maker"));
     assert!(elev_pool.contains(&"ask_exhaustion_5m_maker"));
     assert!(elev_pool.contains(&"elevated_vol_breakout_maker"));
     assert!(elev_pool.contains(&"elevated_range_expand_maker"));
-    assert!(elev_pool.contains(&"elevated_sol_eth_open_vol_maker"));
-    assert!(elev_pool.contains(&"mined_mid_spot_accel"));
     assert!(elev_pool.contains(&"mined_panic_flight_winner_g1_1"));
     assert!(elev_pool.contains(&"mined_passive_panic_vacuum"));
     assert!(!elev_pool.contains(&"vol_squeeze_5m_maker"));
+    assert!(!elev_pool.contains(&"mid_snapback_5m_maker"));
+    assert!(!elev_pool.contains(&"beta_diverge_5m_maker"));
+    assert!(!elev_pool.contains(&"elevated_sol_eth_open_vol_maker"));
+    assert!(!elev_pool.contains(&"mined_mid_spot_accel"));
     assert!(!elev_pool.contains(&"elevated_dual_5m_maker"));
     assert!(!elev_pool.contains(&"panic_lockin_5m_maker"));
 
     // 32 bps 3m range (>= 28 bps micro-vol, still below macro 200 bps Panic crash):
-    // stays in 10-survivor High-Vol pool without injecting pruned panic_* or elevated_* makers.
+    // stays in 6-survivor High-Vol pool without injecting pruned panic_* or elevated_* makers.
     g.on_spot("BTC", dec!(60192), t0 + 90_000);
     assert_eq!(g.level(), SpotPanicLevel::Normal);
     assert_eq!(g.micro_vol_tier(t0 + 90_000), MicroVolTier::Panic);
     assert!(!g.take_micro_vol_tier_changed());
     let normal_high_micro_pool = g.smart_route_target_pool(t0 + 90_000);
-    assert!(normal_high_micro_pool.contains(&"mid_snapback_5m_maker"));
-    assert!(normal_high_micro_pool.contains(&"beta_diverge_5m_maker"));
     assert!(normal_high_micro_pool.contains(&"obi_pressure_5m_maker"));
     assert!(normal_high_micro_pool.contains(&"ask_exhaustion_5m_maker"));
     assert!(normal_high_micro_pool.contains(&"elevated_vol_breakout_maker"));
     assert!(normal_high_micro_pool.contains(&"elevated_range_expand_maker"));
-    assert!(normal_high_micro_pool.contains(&"elevated_sol_eth_open_vol_maker"));
-    assert!(normal_high_micro_pool.contains(&"mined_mid_spot_accel"));
     assert!(normal_high_micro_pool.contains(&"mined_panic_flight_winner_g1_1"));
     assert!(normal_high_micro_pool.contains(&"mined_passive_panic_vacuum"));
     assert!(!normal_high_micro_pool.contains(&"vol_squeeze_5m_maker"));
@@ -1025,7 +1020,7 @@ fn smart_route_micro_vol_pool_activates_elevated_and_panic_makers_without_macro_
     );
     let recovered_pool = g.smart_route_target_pool(t_recovered);
     assert!(recovered_pool.contains(&"vol_squeeze_5m_maker"));
-    assert!(recovered_pool.contains(&"mid_snapback_5m_maker"));
+    assert!(recovered_pool.contains(&"ask_exhaustion_5m_maker"));
     assert!(!recovered_pool.contains(&"reversion_fade_5m_maker"));
 }
 
@@ -1229,8 +1224,8 @@ fn market_pattern_recognition_classifies_all_microstructures_and_enforces_dwell(
     assert!(!trend_pool.contains(&"vol_squeeze_5m_maker"));
     assert!(!trend_pool.contains(&"reversion_fade_5m_maker"));
     assert!(!trend_pool.contains(&"pair_tight_5m_maker"));
-    assert!(trend_pool.contains(&"mid_snapback_5m_maker"));
-    assert!(trend_pool.contains(&"beta_diverge_5m_maker"));
+    assert!(trend_pool.contains(&"ask_exhaustion_5m_maker"));
+    assert!(trend_pool.contains(&"elevated_vol_breakout_maker"));
     assert!(trend_pool.contains(&"obi_pressure_5m_maker"));
 
     // 2. Defensive preemption: ChopWhipsaw (>=2 round-open flips + low ER < 0.30)
@@ -1251,15 +1246,15 @@ fn market_pattern_recognition_classifies_all_microstructures_and_enforces_dwell(
     g_trend.tick(t_chop);
     assert_eq!(g_trend.market_pattern(), MarketPattern::ChopWhipsaw);
     let chop_pool = g_trend.smart_route_target_pool(t_chop);
-    assert!(chop_pool.contains(&"mid_snapback_5m_maker"));
-    assert!(chop_pool.contains(&"beta_diverge_5m_maker"));
+    assert!(chop_pool.contains(&"ask_exhaustion_5m_maker"));
+    assert!(chop_pool.contains(&"elevated_vol_breakout_maker"));
     assert!(chop_pool.contains(&"vol_squeeze_5m_maker"));
     assert!(chop_pool.contains(&"obi_pressure_5m_maker"));
     assert!(!chop_pool.contains(&"reversion_fade_5m_maker"));
     assert!(!chop_pool.contains(&"pair_tight_5m_maker"));
 
     // 3. Divergence: BTC rises +12 bps while ETH/XRP drop -12 bps (calm micro-vol < 18 bps)
-    //    -> keeps full 4-survivor pool including beta_diverge_5m_maker.
+    //    -> keeps surviving canonical pool.
     let mut g_div = SpotPanicGuard::default();
     let t_div0 = base_slot_ms;
     for step in 0..=6 {
@@ -1274,8 +1269,8 @@ fn market_pattern_recognition_classifies_all_microstructures_and_enforces_dwell(
     g_div.tick(t_div);
     assert_eq!(g_div.market_pattern(), MarketPattern::Divergence);
     let div_pool = g_div.smart_route_target_pool(t_div);
-    assert!(div_pool.contains(&"beta_diverge_5m_maker"));
-    assert!(div_pool.contains(&"mid_snapback_5m_maker"));
+    assert!(div_pool.contains(&"ask_exhaustion_5m_maker"));
+    assert!(div_pool.contains(&"elevated_vol_breakout_maker"));
     assert!(div_pool.contains(&"obi_pressure_5m_maker"));
     assert!(!div_pool.contains(&"reversion_fade_5m_maker"));
     assert!(!div_pool.contains(&"elevated_agree_5m_maker"));
@@ -1300,8 +1295,8 @@ fn market_pattern_recognition_classifies_all_microstructures_and_enforces_dwell(
     assert_eq!(g_sq.market_pattern(), MarketPattern::VolSqueeze);
     let sq_pool = g_sq.smart_route_target_pool(t_sq);
     assert!(sq_pool.contains(&"vol_squeeze_5m_maker"));
-    assert!(sq_pool.contains(&"mid_snapback_5m_maker"));
-    assert!(sq_pool.contains(&"beta_diverge_5m_maker"));
+    assert!(sq_pool.contains(&"ask_exhaustion_5m_maker"));
+    assert!(sq_pool.contains(&"elevated_vol_breakout_maker"));
     assert!(sq_pool.contains(&"obi_pressure_5m_maker"));
     assert!(!sq_pool.contains(&"reversion_fade_5m_maker"));
 

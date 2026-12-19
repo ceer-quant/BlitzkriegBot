@@ -284,7 +284,7 @@ sizing_echo[0]=order sizing: per-entry budget absolute size_usd (default; --size
 sizing_echo[1]=per-order bounds in force: absolute cap $100, plus NO equity-relative cap (relative cap ON: an over-cap order is REJECTED, never truncated, and closing intents are exempt)\n\
 sizing_echo[2]=per-order bounds in force: this account has NO bound as a share of itself — one order may commit the whole of `max_shares × max_price` (10 shares × 1.00 = 10.00 USD by default, 208% of a 4.8 USDC book). Pass --max-order-notional-pct <pct> or run `node scripts/risk-sizing-check.mjs` to see the number\n\
 auto_exits=true\n\
-max_positions=2\n\
+max_positions=4\n\
 max_positions_per_asset=None\n\
 execution_policy=None\n\
 daily_loss_usd=0\n\
@@ -527,7 +527,7 @@ fn snapshot_single_flag_moves_exactly_its_own_lines() {
         ]
     );
     assert_eq!(moved(&d, "readonly"), ("false", "true"));
-    assert_eq!(moved(&d, "max_positions"), ("2", "5"));
+    assert_eq!(moved(&d, "max_positions"), ("4", "5"));
     assert_eq!(moved(&d, "exit_force_sec"), ("0", "120"));
     // The explicit value is announced in the report — the report is the
     // only other thing this argv may touch.

@@ -6,7 +6,7 @@
   "meta": {
     "description": "Volatility Compression-to-Expansion Squeeze Breakout 5m: enters 0.48-0.74 when prior 40s spot range coils <= 7 bps and latest 5s breaks out >= 5 bps beyond the compression band.",
     "holds_to_settlement": true,
-    "entry_maker": false,
+    "entry_maker": true,
     "once_per_round": false,
     "thesis_death": true
   },

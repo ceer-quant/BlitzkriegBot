@@ -892,6 +892,9 @@ impl Core {
         // reading this used to carry was retired: per-account assignments
         // are the only truth, the default account included).
         let kept_exits_only = self.rebuild_account_scopes(id, &requested, &held);
+        for name in &new_names {
+            self.lifecycle_registry.admit(name);
+        }
         tracing::info!(
             target: "risk",
             actor = %actor,

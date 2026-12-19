@@ -3,11 +3,11 @@
   "version": "0.1.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "2b82c02dfb48087f9b63f895b1b1a47caca200526994a9225832c5ad236a693e",
+  "sha256": "d12dd941e7db55de431a42c674b11d58f81321b28f09e90a1263a04c58a7aaa6",
   "author": "BlitzkriegBot",
   "description": "Volatility Compression-to-Expansion Squeeze Breakout 5m: enters 0.48-0.74 when prior 40s spot range coils <= 7 bps and latest 5s breaks out >= 5 bps past the coil band with tight spread and non-hostile L2 OBI.",
   "holds_to_settlement": true,
-  "entry_maker": false,
+  "entry_maker": true,
   "gate_exemptions": {
     "timing": true,
     "momentum": true,

@@ -219,7 +219,7 @@ impl Default for PositionConfig {
             cli_exit_force_exit_sec: None,
             cli_exit_trailing_min_high_pct: None,
             cli_exit_min_trail_pct: None,
-            max_positions: 2,
+            max_positions: 4,
             account_max_positions: std::collections::HashMap::new(),
             // #363: the historical one-per-asset gate, now a number.
             max_positions_per_asset: 1,

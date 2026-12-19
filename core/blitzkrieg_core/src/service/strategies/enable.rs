@@ -560,6 +560,25 @@ impl Core {
             base_pool
         };
 
+        // Dynamic `mined_*` auto-routing: any installed, venue-compatible,
+        // non-MarketMaking `mined_*` Lua package (excluding empirically pruned
+        // `mined_mid_spot_accel`) joins the active Normal/Elevated target pool
+        // automatically (entering Probation at 0.25x via `lifecycle_registry`
+        // and still subject to the graveyard & toxic-pause filters below).
+        let is_unsure = self.spot_panic_guard.is_unsure();
+        if !is_unsure && !cliff_sleeping && !self.spot_panic_guard.is_panic() {
+            for strat in &all_installed {
+                if crate::lifecycle_gate::is_mined_strategy(strat)
+                    && strat != "mined_mid_spot_accel"
+                    && !is_market_making(strat)
+                    && self.compatibility_refusal(strat).is_none()
+                    && !target.iter().any(|t| t == strat)
+                {
+                    target.push(strat.clone());
+                }
+            }
+        }
+
         // Statistical +EV promotion (24h window):
         // - Prefers `is_baseline` shadow evolution variants when Shadow Evolution
         //   is enabled and has active samples; automatically falls back to live
@@ -572,7 +591,6 @@ impl Core {
         // - Negative-EV strategy retirement/blocking is owned exclusively by the
         //   Strategy Graveyard (`lifecycle_registry`), so Auto-Route never applies
         //   a duplicate 24h `-EV` demotion filter.
-        let is_unsure = self.spot_panic_guard.is_unsure();
         let mut all_filtered_out = false;
         if !is_unsure && !cliff_sleeping {
             const ROUTING_EV_WINDOW_SECS: i64 = 86_400;
@@ -998,10 +1016,14 @@ mod auto_route_tests {
         {
             let engine = core.engine.as_mut().expect("engine installed");
             for name in [
-                "mid_snapback_5m_maker",
-                "beta_diverge_5m_maker",
+                "ask_exhaustion_5m_maker",
+                "elevated_vol_breakout_maker",
                 "vol_squeeze_5m_maker",
                 "obi_pressure_5m_maker",
+                "mid_snapback_5m_maker",
+                "beta_diverge_5m_maker",
+                "mined_mid_spot_accel",
+                "mined_custom_test_maker",
                 "reversion_fade_5m_maker",
                 "elevated_mom_5m_maker",
                 "pair_tight_5m_maker",
@@ -1022,16 +1044,20 @@ mod auto_route_tests {
         }
 
         let t0 = 1_700_000_000_000i64;
-        // Normal regime: enables the 4 verified +EV Maker survivors,
-        // disables all pruned strategies & twap_sniper, and leaves cross_venue_arb untouched.
+        // Normal regime: enables verified +EV Maker survivors + dynamically routed mined_*,
+        // disables pruned losers & twap_sniper, and leaves cross_venue_arb untouched.
         let r1 = core.apply_auto_strategy_routing("test", t0);
         assert!(r1.applied);
         assert_eq!(r1.regime, "normal_confidence");
         let en1 = core.enabled_strategy_names();
-        assert!(en1.contains(&"mid_snapback_5m_maker".to_string()));
-        assert!(en1.contains(&"beta_diverge_5m_maker".to_string()));
+        assert!(en1.contains(&"ask_exhaustion_5m_maker".to_string()));
+        assert!(en1.contains(&"elevated_vol_breakout_maker".to_string()));
         assert!(en1.contains(&"vol_squeeze_5m_maker".to_string()));
         assert!(en1.contains(&"obi_pressure_5m_maker".to_string()));
+        assert!(en1.contains(&"mined_custom_test_maker".to_string()));
+        assert!(!en1.contains(&"mid_snapback_5m_maker".to_string()));
+        assert!(!en1.contains(&"beta_diverge_5m_maker".to_string()));
+        assert!(!en1.contains(&"mined_mid_spot_accel".to_string()));
         assert!(!en1.contains(&"reversion_fade_5m_maker".to_string()));
         assert!(!en1.contains(&"pair_tight_5m_maker".to_string()));
         assert!(!en1.contains(&"elevated_mom_5m_maker".to_string()));
@@ -1046,10 +1072,11 @@ mod auto_route_tests {
             .on_spot("BTC", dec!(58500), t0 + 1_000);
         core.tick(t0 + 1_000).expect("tick");
         let en2 = core.enabled_strategy_names();
-        assert!(!en2.contains(&"mid_snapback_5m_maker".to_string()));
-        assert!(!en2.contains(&"beta_diverge_5m_maker".to_string()));
+        assert!(!en2.contains(&"ask_exhaustion_5m_maker".to_string()));
+        assert!(!en2.contains(&"elevated_vol_breakout_maker".to_string()));
         assert!(!en2.contains(&"vol_squeeze_5m_maker".to_string()));
         assert!(!en2.contains(&"obi_pressure_5m_maker".to_string()));
+        assert!(!en2.contains(&"mined_custom_test_maker".to_string()));
         assert!(!en2.contains(&"panic_dual_5m_maker".to_string()));
         assert!(!en2.contains(&"pair_tight_5m_maker".to_string()));
         assert!(!en2.contains(&"twap_sniper".to_string()));
@@ -1066,9 +1093,10 @@ mod auto_route_tests {
             "should hold Elevated while 1h drawdown remains >= 2%"
         );
         let en_elev = core.enabled_strategy_names();
-        assert!(en_elev.contains(&"mid_snapback_5m_maker".to_string()));
-        assert!(en_elev.contains(&"beta_diverge_5m_maker".to_string()));
+        assert!(en_elev.contains(&"ask_exhaustion_5m_maker".to_string()));
+        assert!(en_elev.contains(&"elevated_vol_breakout_maker".to_string()));
         assert!(en_elev.contains(&"obi_pressure_5m_maker".to_string()));
+        assert!(en_elev.contains(&"mined_custom_test_maker".to_string()));
         assert!(!en_elev.contains(&"vol_squeeze_5m_maker".to_string()));
 
         // Once the 1h window cools (>3600s), feed a fresh flat spot tick and tick -> recovers back to Normal!
@@ -1076,10 +1104,11 @@ mod auto_route_tests {
             .on_spot("BTC", dec!(58500), t0 + 3_662_000);
         core.tick(t0 + 3_662_000).expect("tick");
         let en3 = core.enabled_strategy_names();
-        assert!(en3.contains(&"mid_snapback_5m_maker".to_string()));
-        assert!(en3.contains(&"beta_diverge_5m_maker".to_string()));
+        assert!(en3.contains(&"ask_exhaustion_5m_maker".to_string()));
+        assert!(en3.contains(&"elevated_vol_breakout_maker".to_string()));
         assert!(en3.contains(&"vol_squeeze_5m_maker".to_string()));
         assert!(en3.contains(&"obi_pressure_5m_maker".to_string()));
+        assert!(en3.contains(&"mined_custom_test_maker".to_string()));
         assert!(!en3.contains(&"reversion_fade_5m_maker".to_string()));
         assert!(!en3.contains(&"panic_dual_5m_maker".to_string()));
         assert!(!en3.contains(&"twap_sniper".to_string()));
@@ -1089,10 +1118,11 @@ mod auto_route_tests {
         core.tick(t0 + 3_730_000).expect("tick stale -> unsure");
         assert_eq!(core.spot_panic_guard.regime_wire_name(), "unsure");
         let en4 = core.enabled_strategy_names();
-        assert!(!en4.contains(&"mid_snapback_5m_maker".to_string()));
-        assert!(!en4.contains(&"beta_diverge_5m_maker".to_string()));
+        assert!(!en4.contains(&"ask_exhaustion_5m_maker".to_string()));
+        assert!(!en4.contains(&"elevated_vol_breakout_maker".to_string()));
         assert!(!en4.contains(&"vol_squeeze_5m_maker".to_string()));
         assert!(!en4.contains(&"obi_pressure_5m_maker".to_string()));
+        assert!(!en4.contains(&"mined_custom_test_maker".to_string()));
         assert!(en4.contains(&"cross_venue_arb".to_string()));
     }
 
@@ -1108,10 +1138,14 @@ mod auto_route_tests {
         {
             let engine = core.engine.as_mut().expect("engine installed");
             for name in [
-                "mid_snapback_5m_maker",
-                "beta_diverge_5m_maker",
+                "ask_exhaustion_5m_maker",
+                "elevated_vol_breakout_maker",
                 "vol_squeeze_5m_maker",
                 "obi_pressure_5m_maker",
+                "mid_snapback_5m_maker",
+                "beta_diverge_5m_maker",
+                "mined_mid_spot_accel",
+                "mined_custom_test_maker",
                 "trend_pullback_5m_maker",
                 "late_drift_5m_maker",
                 "elevated_agree_5m_maker",
@@ -1134,10 +1168,14 @@ mod auto_route_tests {
         let preview_normal = core.preview_auto_route_targets(t0);
         let applied_normal = core.apply_auto_strategy_routing("test", t0);
         assert_eq!(preview_normal, applied_normal.target_strategies);
-        assert!(preview_normal.contains(&"mid_snapback_5m_maker".to_string()));
-        assert!(preview_normal.contains(&"beta_diverge_5m_maker".to_string()));
+        assert!(preview_normal.contains(&"ask_exhaustion_5m_maker".to_string()));
+        assert!(preview_normal.contains(&"elevated_vol_breakout_maker".to_string()));
         assert!(preview_normal.contains(&"vol_squeeze_5m_maker".to_string()));
         assert!(preview_normal.contains(&"obi_pressure_5m_maker".to_string()));
+        assert!(preview_normal.contains(&"mined_custom_test_maker".to_string()));
+        assert!(!preview_normal.contains(&"mid_snapback_5m_maker".to_string()));
+        assert!(!preview_normal.contains(&"beta_diverge_5m_maker".to_string()));
+        assert!(!preview_normal.contains(&"mined_mid_spot_accel".to_string()));
         assert!(!preview_normal.contains(&"reversion_fade_5m_maker".to_string()));
         assert!(!preview_normal.contains(&"pair_tight_5m_maker".to_string()));
         assert!(!preview_normal.contains(&"passive_market_maker".to_string()));
@@ -1154,9 +1192,10 @@ mod auto_route_tests {
         let preview_elev = core.preview_auto_route_targets(t0 + 5_000);
         let applied_elev = core.apply_auto_strategy_routing("test", t0 + 5_000);
         assert_eq!(preview_elev, applied_elev.target_strategies);
-        assert!(preview_elev.contains(&"mid_snapback_5m_maker".to_string()));
-        assert!(preview_elev.contains(&"beta_diverge_5m_maker".to_string()));
+        assert!(preview_elev.contains(&"ask_exhaustion_5m_maker".to_string()));
+        assert!(preview_elev.contains(&"elevated_vol_breakout_maker".to_string()));
         assert!(preview_elev.contains(&"obi_pressure_5m_maker".to_string()));
+        assert!(preview_elev.contains(&"mined_custom_test_maker".to_string()));
         assert!(!preview_elev.contains(&"vol_squeeze_5m_maker".to_string()));
         assert!(!preview_elev.contains(&"passive_market_maker".to_string()));
         assert!(!preview_elev.contains(&"elevated_dual_5m_maker".to_string()));
@@ -1182,7 +1221,7 @@ mod auto_route_tests {
 
         let manifest_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         let strategies_root = manifest_dir.join("../../user_layer/strategies_lua");
-        let normal_dir = strategies_root.join("mid_snapback_5m_maker");
+        let normal_dir = strategies_root.join("ask_exhaustion_5m_maker");
         let alt_dir = strategies_root.join("obi_pressure_5m_maker");
         assert!(
             normal_dir.is_dir() && alt_dir.is_dir(),
@@ -1213,16 +1252,16 @@ mod auto_route_tests {
         );
 
         let default_id = AccountId::from("default");
-        // 1. Switch to alt-only: drops `mid_snapback_5m_maker` and rewires overrides.
+        // 1. Switch to alt-only: drops `ask_exhaustion_5m_maker` and rewires overrides.
         core.rebuild_account_scopes(&default_id, &["obi_pressure_5m_maker".to_string()], &[]);
-        // 2. Recover to `mid_snapback_5m_maker`: re-instantiates from disk;
+        // 2. Recover to `ask_exhaustion_5m_maker`: re-instantiates from disk;
         //    `rebuild_account_scopes` MUST rewire `holder_stop_overrides`.
-        core.rebuild_account_scopes(&default_id, &["mid_snapback_5m_maker".to_string()], &[]);
+        core.rebuild_account_scopes(&default_id, &["ask_exhaustion_5m_maker".to_string()], &[]);
 
         let t0 = 1_796_467_600_000i64;
         let pos = core.positions.open(
             OpenParams {
-                strategy: "mid_snapback_5m_maker".to_string(),
+                strategy: "ask_exhaustion_5m_maker".to_string(),
                 asset: "ETH".to_string(),
                 direction: SignalDirection::Up,
                 token_id: "tok-eth-up".to_string(),
@@ -1298,7 +1337,7 @@ mod auto_route_tests {
         cfg.install_engine(&mut core).expect("engine install");
         {
             let engine = core.engine.as_mut().expect("engine installed");
-            for name in ["mid_snapback_5m_maker", "obi_pressure_5m_maker"] {
+            for name in ["ask_exhaustion_5m_maker", "obi_pressure_5m_maker"] {
                 engine
                     .register_user_strategy(Box::new(DummyStrategy { name }), "test".to_string())
                     .expect("register strategy");
@@ -1352,7 +1391,7 @@ mod auto_route_tests {
         assert!(
             preview
                 .target_strategies
-                .contains(&"mid_snapback_5m_maker".to_string())
+                .contains(&"ask_exhaustion_5m_maker".to_string())
         );
         assert!(
             preview
@@ -1433,7 +1472,7 @@ mod auto_route_tests {
         cfg.install_engine(&mut core).expect("engine install");
         {
             let engine = core.engine.as_mut().expect("engine installed");
-            for name in ["mid_snapback_5m_maker", "obi_pressure_5m_maker"] {
+            for name in ["ask_exhaustion_5m_maker", "obi_pressure_5m_maker"] {
                 engine
                     .register_user_strategy(Box::new(DummyStrategy { name }), "test".to_string())
                     .expect("register strategy");
@@ -1441,7 +1480,7 @@ mod auto_route_tests {
         }
         let t0 = 1_700_000_000_000_i64;
         core.lifecycle_registry.set_operator_override(
-            "mid_snapback_5m_maker",
+            "ask_exhaustion_5m_maker",
             crate::lifecycle_gate::OperatorGateOverride {
                 force_retire: true,
                 reason: Some("test_retired".to_string()),
@@ -1449,18 +1488,16 @@ mod auto_route_tests {
             },
         );
         core.lifecycle_registry
-            .evaluate_and_apply("mid_snapback_5m_maker", &[], t0);
+            .evaluate_and_apply("ask_exhaustion_5m_maker", &[], t0);
         core.toxic_paused_until_ms
             .insert("obi_pressure_5m_maker".to_string(), t0 + 45_000);
 
         let preview = core.preview_auto_route(t0);
         assert!(preview.target_strategies.is_empty());
         assert!(preview.all_filtered_out);
-        assert!(
-            preview.filtered_strategies.iter().any(|f| {
-                f.strategy == "mid_snapback_5m_maker" && f.reason == "lifecycle_retired"
-            })
-        );
+        assert!(preview.filtered_strategies.iter().any(|f| {
+            f.strategy == "ask_exhaustion_5m_maker" && f.reason == "lifecycle_retired"
+        }));
         assert!(
             preview
                 .filtered_strategies
@@ -1516,7 +1553,7 @@ mod auto_route_tests {
         assert!(
             preview2
                 .target_strategies
-                .contains(&"mid_snapback_5m_maker".to_string())
+                .contains(&"ask_exhaustion_5m_maker".to_string())
         );
         assert!(
             preview2
