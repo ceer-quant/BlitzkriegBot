@@ -241,6 +241,28 @@ impl PositionManager {
     /// The interval branch reuses the legacy tail VERBATIM through
     /// `finish_exit_tick` (the push/report section below it); only the state
     /// update differs (`update_exit_state_interval_2x`).
+    /// Rolling median notional (`cost_usd`) across the last 30 closed positions
+    /// plus currently open positions, used by [`crate::exit_policy::HeavyPositionStopMode`]
+    /// to classify heavy vs. light positions in a scale-invariant way.
+    pub fn recent_median_notional_usd(&self) -> Option<Decimal> {
+        let mut samples: Vec<Decimal> = Vec::with_capacity(32);
+        for c in self.closed.iter().rev().take(30) {
+            if c.cost_usd > Decimal::ZERO {
+                samples.push(c.cost_usd);
+            }
+        }
+        for o in &self.open {
+            if o.cost_usd > Decimal::ZERO {
+                samples.push(o.cost_usd);
+            }
+        }
+        if samples.len() < 3 {
+            return None;
+        }
+        samples.sort();
+        Some(samples[samples.len() / 2])
+    }
+
     fn check_exits_inner(
         &mut self,
         books: &dyn Fn(&str) -> Option<BookView>,
@@ -250,6 +272,12 @@ impl PositionManager {
         _dirty_tokens: &std::collections::HashSet<String>,
     ) -> Vec<ExitRequest> {
         let global = self.config.exit.clone();
+        let heavy_mode = crate::exit_policy::HeavyPositionStopMode::active();
+        let base_notional = if heavy_mode != crate::exit_policy::HeavyPositionStopMode::Off {
+            self.recent_median_notional_usd()
+        } else {
+            None
+        };
         let mut out = Vec::new();
         let mut withheld: Vec<SuppressedStopEvent> = Vec::new();
         for pos in self.open.iter_mut() {
@@ -274,6 +302,24 @@ impl PositionManager {
             {
                 cfg.min_time_left_sec =
                     (cfg.min_time_left_sec * pos.round_duration_sec / 900).max(1);
+            }
+            if let Some(base) = base_notional
+                && base > Decimal::ZERO
+                && pos.cost_usd > Decimal::ZERO
+                && let Some(cap) = heavy_mode.stop_cap_pct(pos.cost_usd / base)
+            {
+                if cfg.holder_stop_pct > Decimal::ZERO {
+                    cfg.holder_stop_pct = cfg.holder_stop_pct.min(cap);
+                }
+                if cfg.stop_loss_pct > Decimal::ZERO {
+                    cfg.stop_loss_pct = cfg.stop_loss_pct.min(cap);
+                }
+                if cfg.stop_min_pct > Decimal::ZERO {
+                    cfg.stop_min_pct = cfg.stop_min_pct.min(cap);
+                }
+                if cfg.tight_stop_pct > Decimal::ZERO {
+                    cfg.tight_stop_pct = cfg.tight_stop_pct.min(cap);
+                }
             }
             // The strategy's own trailing declaration rides ON TOP of the
             // kernel-wide config for THIS position's verdict; every other knob
@@ -758,5 +804,160 @@ impl PositionManager {
     /// How many suppressed stops have been reported in this process (panel counter).
     pub fn suppressed_stop_count(&self) -> u64 {
         self.suppressed_stop_count
+    }
+}
+
+#[cfg(test)]
+mod heavy_position_stop_tests {
+    use super::*;
+    use crate::exit_policy::HeavyPositionStopMode;
+    use rust_decimal_macros::dec;
+
+    fn open_holder(
+        pm: &mut PositionManager,
+        asset: &str,
+        entry_price: Decimal,
+        shares: Decimal,
+        now_ms: i64,
+    ) -> OpenPosition {
+        let mut p = super::tests::params(asset, SignalDirection::Up, entry_price);
+        p.strategy = "holder".into();
+        let pos = pm.open(p, now_ms);
+        pm.apply_entry_fill(
+            &pos.id,
+            shares,
+            entry_price,
+            Decimal::ZERO,
+            OrderRole::Maker,
+        )
+        .unwrap()
+    }
+
+    fn book_for(token: &str, bid: Decimal, ask: Decimal, ts: i64) -> BookView {
+        BookView::from_snapshot(&OrderbookSnapshot::from_levels(
+            token.to_string(),
+            vec![(bid, dec!(100))],
+            vec![(ask, dec!(100))],
+            ts,
+        ))
+    }
+
+    #[test]
+    fn heavy_position_stop_mode_tier_boundaries() {
+        assert_eq!(HeavyPositionStopMode::Off.stop_cap_pct(dec!(1.0)), None);
+        assert_eq!(HeavyPositionStopMode::Off.stop_cap_pct(dec!(1.5)), None);
+        assert_eq!(HeavyPositionStopMode::Off.stop_cap_pct(dec!(3.0)), None);
+
+        assert_eq!(HeavyPositionStopMode::Tiered.stop_cap_pct(dec!(1.0)), None);
+        assert_eq!(HeavyPositionStopMode::Tiered.stop_cap_pct(dec!(1.49)), None);
+        assert_eq!(
+            HeavyPositionStopMode::Tiered.stop_cap_pct(dec!(1.5)),
+            Some(dec!(50))
+        );
+        assert_eq!(
+            HeavyPositionStopMode::Tiered.stop_cap_pct(dec!(2.19)),
+            Some(dec!(50))
+        );
+        assert_eq!(
+            HeavyPositionStopMode::Tiered.stop_cap_pct(dec!(2.2)),
+            Some(dec!(35))
+        );
+        assert_eq!(
+            HeavyPositionStopMode::Tiered.stop_cap_pct(dec!(3.5)),
+            Some(dec!(35))
+        );
+    }
+
+    #[test]
+    fn recent_median_notional_cold_start_and_outlier_resistance() {
+        let mut pm = PositionManager::new(PositionConfig::default());
+        assert_eq!(pm.recent_median_notional_usd(), None);
+
+        let p1 = open_holder(&mut pm, "BTC", dec!(0.50), dec!(4), 0); // $2.00
+        assert_eq!(pm.recent_median_notional_usd(), None);
+
+        open_holder(&mut pm, "ETH", dec!(0.50), dec!(4), 0); // $2.00
+        assert_eq!(pm.recent_median_notional_usd(), None);
+
+        // 3rd sample activates rolling median; a single $10 outlier cannot skew it.
+        open_holder(&mut pm, "SOL", dec!(0.50), dec!(20), 0); // $10.00
+        assert_eq!(pm.recent_median_notional_usd(), Some(dec!(2.00)));
+
+        // Closing one position keeps it inside the 30-trade closed window.
+        pm.close(
+            &p1.id,
+            dec!(0.55),
+            ExitReason::TakeProfit,
+            true,
+            10_000,
+            "test",
+        )
+        .unwrap();
+        open_holder(&mut pm, "XRP", dec!(0.50), dec!(4), 11_000); // $2.00
+        assert_eq!(pm.recent_median_notional_usd(), Some(dec!(2.00)));
+    }
+
+    #[test]
+    fn heavy_holder_positions_tighten_stop_while_normal_positions_stay_open() {
+        let mut pm = PositionManager::new(PositionConfig {
+            exit: ExitConfig {
+                holder_stop_pct: dec!(80),
+                floor_stop_price: Decimal::ZERO,
+                exit_grace_sec: 15,
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        pm.set_holder_stop_overrides([("holder".into(), dec!(80))].into_iter().collect());
+
+        // 3 normal $2.00 positions + 1 mid-heavy $3.60 (1.8x) + 1 extra-heavy $5.00 (2.5x).
+        // Median across [2, 2, 2, 3.6, 5] = $2.00.
+        let p_btc = open_holder(&mut pm, "BTC", dec!(0.50), dec!(4), 0);
+        let p_eth = open_holder(&mut pm, "ETH", dec!(0.50), dec!(4), 0);
+        let p_sol = open_holder(&mut pm, "SOL", dec!(0.50), dec!(4), 0);
+        let p_doge = open_holder(&mut pm, "DOGE", dec!(0.50), dec!(7.2), 0);
+        let p_xrp = open_holder(&mut pm, "XRP", dec!(0.50), dec!(10), 0);
+        assert_eq!(pm.recent_median_notional_usd(), Some(dec!(2.00)));
+
+        // Drop all tokens by -36% (0.50 -> 0.32): only the 2.5x extra-heavy
+        // position (35% cap) should fire StopLoss.
+        let now = 30_000;
+        let reqs = pm.check_exits(&|tok| Some(book_for(tok, dec!(0.32), dec!(0.34), now)), now);
+        assert_eq!(
+            reqs.len(),
+            1,
+            "only the 2.5x heavy position fires at -36%: {reqs:?}"
+        );
+        assert_eq!(reqs[0].position_id, p_xrp.id);
+        assert_eq!(reqs[0].reason, ExitReason::StopLoss);
+        assert!(!reqs.iter().any(|r| r.position_id == p_doge.id));
+        assert!(!reqs.iter().any(|r| r.position_id == p_btc.id));
+        assert!(!reqs.iter().any(|r| r.position_id == p_eth.id));
+        assert!(!reqs.iter().any(|r| r.position_id == p_sol.id));
+
+        // Close the stopped extra-heavy position, then drop remaining tokens by
+        // -52% (0.50 -> 0.24): the 1.8x mid-heavy position (50% cap) now fires,
+        // while the three 1.0x normal positions (80% stop) stay open.
+        pm.close(
+            &p_xrp.id,
+            dec!(0.32),
+            ExitReason::StopLoss,
+            false,
+            now,
+            "test",
+        )
+        .unwrap();
+        let now2 = 40_000;
+        let reqs2 = pm.check_exits(
+            &|tok| Some(book_for(tok, dec!(0.24), dec!(0.26), now2)),
+            now2,
+        );
+        assert_eq!(
+            reqs2.len(),
+            1,
+            "only the 1.8x mid-heavy position fires at -52%: {reqs2:?}"
+        );
+        assert_eq!(reqs2[0].position_id, p_doge.id);
+        assert_eq!(reqs2[0].reason, ExitReason::StopLoss);
     }
 }
