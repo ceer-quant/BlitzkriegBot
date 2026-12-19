@@ -13,7 +13,7 @@ outline: [2, 3]
 ::: warning 安全默认与适用范围
 - 进程的 `DRY_RUN` 出厂默认是 `true`，启用策略**不会**关闭 dry-run。
 - 包注册后不在默认启用列表里；推荐在**面板策略页按「账户 × 策略」启用**。命令行只在内核层提供 `--enable-strategy late_favorite`（统一启动器不解析该 flag，未知参数会以退出码 2 拒绝；托管运行时可通过 `UIKIT_CORE_EXTRA_ARGS="--enable-strategy late_favorite"` 传入）。
-- 现役 24 套策略池均面向 **5 分钟（`300s`）轮次**设计，且回测/验真必须通过官方 **Stone 回测引擎（`blitzkrieg-core --backtest`）** 在真实 5m L2 盘口归档上运行。任何基于过期 15m 3 档快照或脱离内核自行改写脚本得到的结论，均不代表真实策略行为。
+- 现役 11 套策略池均面向 **5 分钟（`300s`）轮次**设计（`late_favorite` 已在 v0.4.6 策略库提纯中归档为历史研究参考，当前现役策略清单见 [策略库总览](/strategies/)），且回测/验真必须通过官方 **Stone 回测引擎（`blitzkrieg-core --backtest`）** 在真实 5m L2 盘口归档上运行。任何基于过期 15m 3 档快照或脱离内核自行改写脚本得到的结论，均不代表真实策略行为。
 :::
 
 ## 出厂参数（与源码 1:1 对齐）
@@ -73,7 +73,7 @@ cargo build --release --bin blitzkrieg-core
 
 ## 相关文档
 
-- [策略库总览（现役 24 套正交策略池）](/strategies/)
+- [策略库总览（现役 11 套正交策略池）](/strategies/)
 - [西蒙斯策略挖掘引擎](/strategy-miner)
 - [市场状态检测与自动路由（Regime Detector）](/regime-detector)
 - [全策略 +EV 重构研究报告](/strategy-ev-refactor-report)

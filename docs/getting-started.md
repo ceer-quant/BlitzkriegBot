@@ -40,7 +40,7 @@ bash scripts/install.sh
 
 安装程序会自动完成以下步骤：
 
-1. **系统与环境自动准备**：检测 Linux `x86_64` / macOS Apple Silicon / WSL2，自动检查并提示安装或更新缺少的工具（`curl`、`tar`、`openssl`、`git`、Rust、Node.js 20+），并在 ≤ 4 GB 内存的 Linux VPS 上提示挂载 4 GB Swap、自动开启低内存编译参数。
+1. **系统与环境自动准备**：检测 Linux `x86_64` / macOS Apple Silicon / WSL2，自动检查并提示安装或更新缺少的工具（`curl`、`tar`、`openssl`、`git`、Rust、**Node.js 22.6+ LTS**——若检测到旧版如 v18/v20 会自动通过 `nvm` 或卸载旧版包后经 NodeSource 22.x 重装），并在 ≤ 4 GB 内存的 Linux VPS 上提示挂载 4 GB Swap、自动开启低内存编译参数。
 2. **选择安装方式**：
    - **[1] 预编译发行包（推荐）**：自动拉取最新 Release 压缩包并校验 SHA256，免编译、无需 Rust / Node.js，保留已有 `data/` 与 `.env`。
    - **[2] 源码编译安装**：自动编译 Rust 工作区与 Vue WebUI（`ui/webapp/webui`），并可选安装全局 `blitzkrieg` 命令。
@@ -71,7 +71,7 @@ bin/blitzkrieg run
 
 ## 3. 可选方式 B：手动从源码构建
 
-需要：Rust 工具链（建议 rustc 1.80+）、Node.js（建议 20+，只为构建面板）。
+需要：Rust 工具链（建议 rustc 1.85+）、**Node.js 22.6+ (LTS)**（用于构建 Vite 7 面板与运行门禁脚本）。
 
 ```bash
 git clone https://github.com/BlitzkriegBot/BlitzkriegBot.git
@@ -84,7 +84,7 @@ blitzkrieg run
 ```
 
 ::: tip 为什么必须构建面板
-`ui/webapp/webui/dist/` 不进入版本库。跳过 `npm run build` 时，`/panel` 会退化为内置 HTML 面板，过程不报错，但不是完整 Vue 界面。
+`ui/webapp/webui/dist/` 不进入版本库。跳过 `npm run build` 时，`/panel` 会 fail-closed 返回 **HTTP 503**（"Panel unavailable"），不再回退内置 HTML 面板；补跑前端构建后再重启即可。
 :::
 
 ::: tip 低配置 VPS（≤ 4 GB 内存）编译防卡死
@@ -137,7 +137,7 @@ blitzkrieg net-check       # 只读探测各条网络路径
 
 ::: info 网络连通与策略回测前提
 - 连接 Polymarket / Kalshi / Binance 行情与下单接口需要可达的网络环境（如需代理请将 `HTTP_PROXY` / `HTTPS_PROXY` 写入 `.env`），请先运行 `blitzkrieg net-check` 确认全部路径通过。
-- 评估仓库 `user_layer/strategies_lua/` 下的现役 24 套 5m 策略时，请务必使用官方 **Stone 回测引擎（`blitzkrieg-core --backtest`）** 与真实 **5 分钟（`300s`）** 盘口归档，不要在缺少 Rust/内核环境的情况下拿过期 15m 测试夹具或手写脚本替代内核回测。详见 [策略库总览（24 套现役策略池）](/strategies/) 与 [西蒙斯策略挖掘引擎](/strategy-miner)。
+- 评估仓库 `user_layer/strategies_lua/` 下的现役 11 套 5m 策略时，请务必使用官方 **Stone 回测引擎（`blitzkrieg-core --backtest`）** 与真实 **5 分钟（`300s`）** 盘口归档，不要在缺少 Rust/内核环境的情况下拿过期 15m 测试夹具或手写脚本替代内核回测。详见 [策略库总览（11 套现役策略池）](/strategies/) 与 [西蒙斯策略挖掘引擎](/strategy-miner)。
 :::
 
 ## 6. Windows（仅 WSL2）

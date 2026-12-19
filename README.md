@@ -22,7 +22,7 @@
 
 默认 dry 模拟，策略安装后默认关闭。实盘涉及真实资金风险，需要充分验证与明确授权；本项目不构成投资建议。
 
-仓库 [`user_layer/strategies_lua/`](./user_layer/strategies_lua/) 已完整开源 **24 套与智能路由（`SpotPanicGuard` + `MarketPattern` 六大微观形态）100% 兼容的正交 Lua 策略包**（每个策略目录均公开完整 `strategy.lua`、`manifest.json` 全部可调参数与 `blueprint.json`），面向 **5 分钟（`300s`）轮次**设计，配合度量与选拔层（`Probation` 观察期、统一 EV 归因与 95% Bootstrap 统计门）及 **Stone 官方回测引擎（`blitzkrieg-core --backtest`）** 进行样本外验真。离线回测不代表实盘承诺，`DRY_RUN` 出厂默认 `true`。详见 [策略库总览（24 套现役策略池）](./docs/strategies/index.md)、[西蒙斯策略挖掘引擎](./docs/strategy-miner.md) 与 [智能路由](./docs/regime-detector.md)。
+仓库 [`user_layer/strategies_lua/`](./user_layer/strategies_lua/) 已完整开源 **11 套经 `l2-delay` 样本外验真、与智能路由（`SpotPanicGuard` + 微波动路由 v2 + `MarketPattern` 六大微观形态）100% 兼容的正交纯 Maker Lua 策略包**（每个策略目录均公开完整 `strategy.lua`、`manifest.json` 全部可调参数与 `blueprint.json`），面向 **5 分钟（`300s`）轮次**设计，配合度量与选拔层（`Probation` 观察期、统一 EV 归因与 5m 分块自举统计门）及 **Stone 官方回测引擎（`blitzkrieg-core --backtest`）** 进行样本外验真。离线回测不代表实盘承诺，`DRY_RUN` 出厂默认 `true`。详见 [策略库总览（11 套现役策略池）](./docs/strategies/index.md)、[西蒙斯策略挖掘引擎](./docs/strategy-miner.md) 与 [智能路由](./docs/regime-detector.md)。
 
 ## TradingOS 的分层
 
@@ -128,7 +128,7 @@ cd BlitzkriegBot
 bash scripts/install.sh
 ```
 
-> 安装程序内置两种模式可选：**预编译发行包（推荐，免编译）** 或 **源码编译（自动准备 Rust / Node.js / 低内存 Swap）**。
+> 安装程序内置两种模式可选：**预编译发行包（推荐，免编译）** 或 **源码编译（自动准备 Rust / Node.js 22 LTS 自动升级与重装 / 低内存 Swap）**。
 
 <details>
 <summary><b>可选方式 A / B：手动安装预编译包或手动源码构建</b></summary>
@@ -223,7 +223,7 @@ blitzkrieg service uninstall                      # 停止并移除系统服务
 
 ## FAQ
 
-**Q：我要装 Node.js 吗？** 运行预编译发行包不需要。前端开发与构建需要 Node 和相应 npm 依赖；交易核心使用 Rust，Lua 运行时内嵌在策略宿主中。
+**Q：我要装 Node.js 吗？** 运行预编译发行包不需要。前端开发与源码构建需要 **Node.js 22.6+ (LTS)** 和相应 npm 依赖（运行 `bash scripts/install.sh` 会在版本不匹配时自动升级或卸载旧版后重装 Node.js 22 LTS）；交易核心使用 Rust，Lua 运行时内嵌在策略宿主中。
 
 **Q：面板打不开？** 先 `blitzkrieg stop` 再 `blitzkrieg run`（端口被旧栈占着时新栈绑不上）；地址是 `http://127.0.0.1:51888/panel`。源码克隆若尚未构建前端（`cd ui/webapp/webui && npm ci && npm run build`），`/panel` 会 fail-closed 返回 **HTTP 503**（"Panel unavailable"），不再回退内置 HTML 面板；补跑前端构建后再 `blitzkrieg stop && blitzkrieg run`（或运行 `blitzkrieg upgrade --rebuild-webui`）即可。
 
@@ -231,7 +231,7 @@ blitzkrieg service uninstall                      # 停止并移除系统服务
 
 **Q：数据存哪里？** 账户、风控、账本、交易与运行时状态在 SQLite（`data/blitzkrieg.sqlite`，凭证为 AES-256-GCM 密文）；历史 JSONL 文件只读留档。`blitzkrieg backup` 一键备份（每日轻量 + 周日全量）。
 
-**Q：怎么升级？** `blitzkrieg upgrade`（构建 → 停栈 → 换装 → 起栈 → 身份校验，全自动，上一代日志轮转保留）；或 `git pull && cargo build --release --workspace --locked`。正式版本以 [Releases](https://github.com/BlitzkriegBot/BlitzkriegBot/releases) tag 为准（当前 **0.4.5**）。
+**Q：怎么升级？** `blitzkrieg upgrade`（构建 → 停栈 → 换装 → 起栈 → 身份校验，全自动，上一代日志轮转保留）；或 `git pull && cargo build --release --workspace --locked`。正式版本以 [Releases](https://github.com/BlitzkriegBot/BlitzkriegBot/releases) tag 为准（当前 **0.4.6**）。
 
 **Q：能拿真钱跑吗？** 平台实现了 live 模式，但开启需真人明确授权。已有文档记录部分场地下单/撤单验证，不能等同于全部场地、成交和结算链路完成端到端验收；详见 [docs/FEATURES.md](./docs/FEATURES.md)。钱包里放你亏得起的钱，本项目不对任何损失负责。
 
@@ -251,7 +251,7 @@ blitzkrieg service uninstall                      # 停止并移除系统服务
 | 04 风控、账本与资金 | [账本与风控](./docs/risk-and-ledger.md) · [容量与权益](./docs/CAPACITY_AND_EQUITY.md) |
 | 05 运维、性能与带宽 | [运行与升级](./docs/operations.md) · [延迟与带宽](./docs/latency-and-bandwidth.md) |
 | 06 面板与 API | [面板与 API](./docs/panel-and-api.md) · [接口契约](./docs/rust-core/INTERFACES.md) |
-| 07 更新日志与发布 | [0.4.5 发布说明](./docs/release-notes-v0.4.5.md) · [更新日志](./CHANGELOG.md) |
+| 07 更新日志与发布 | [0.4.6 发布说明](./docs/release-notes-v0.4.6.md) · [更新日志](./CHANGELOG.md) |
 | 开发者补充 | [扩展开发指南](./docs/rust-core/EXTENSION_GUIDE.md) · [版本管理](./docs/VERSIONING.md) · [scripts/README.md](./scripts/README.md) · [CONTRIBUTING.md](./CONTRIBUTING.md) · [.env.example](./.env.example) |
 
 **三大 API**（UI 框架由 `ui/` 下的 BlitzkriegUIKit 提供，含 Web 网关与 Vue 面板）：
@@ -320,7 +320,7 @@ mutator，#825 起该 feature 不再在 default 里——release 构建照旧走
 
 ### 分支与版本
 
-`main` 仅经 PR 合入（全绿检查）；版本唯一事实来源是根 `Cargo.toml` 的 `version`（当前 **0.4.5**），tag `v<version>` 由 Release 工作流构建双平台资产，同一 tag 永不覆盖。详见 [`docs/VERSIONING.md`](./docs/VERSIONING.md)。
+`main` 仅经 PR 合入（全绿检查）；版本唯一事实来源是根 `Cargo.toml` 的 `version`（当前 **0.4.6**），tag `v<version>` 由 Release 工作流构建双平台资产，同一 tag 永不覆盖。详见 [`docs/VERSIONING.md`](./docs/VERSIONING.md)。
 
 </details>
 

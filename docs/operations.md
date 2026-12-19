@@ -26,7 +26,7 @@ blitzkrieg run
 | live | 你明确设置 `DRY_RUN=false` 或 `--mode live` | 实盘。本页不演示打开它 |
 | readonly | `--readonly` | 结构性只读，连下单通道都不构造 |
 
-查看版本用 `blitzkrieg version`（以及面板设置页里的版本信息）。版本号的唯一人工来源是仓库根目录 `Cargo.toml` 的 `[workspace.package].version`，当前发布线是 **0.4.5**。完整设计见附录里的 [版本管理体系](/VERSIONING)。
+查看版本用 `blitzkrieg version`（以及面板设置页里的版本信息）。版本号的唯一人工来源是仓库根目录 `Cargo.toml` 的 `[workspace.package].version`，当前发布线是 **0.4.6**。完整设计见附录里的 [版本管理体系](/VERSIONING)。
 
 ## 数据放在哪里
 
@@ -52,7 +52,7 @@ sh scripts/upgrade.sh           # 停机、换装、起栈、身份校验，失�
 - 替换前的版本保存在 `target/rollback-<ts>`（保留三份）；新内核在 `BLITZKRIEG_UPGRADE_DEADLINE`（默认 120 秒）内没有通过 `.core-lock` 身份校验就自动恢复。
 - 升级期间不要手工改 `target/release`，也不要删除 `target/bk-main-build`。
 
-发版前建议先读[更新日志](/changelog)与当前[发布说明](/release-notes-v0.4.3)；从旧配置迁到「以 `.env` 为配置真值」的历史说明见[配置迁移](/ENV_MIGRATION)。
+发版前建议先读[更新日志](/changelog)与当前[发布说明](/release-notes-v0.4.6)；从旧配置迁到「以 `.env` 为配置真值」的历史说明见[配置迁移](/ENV_MIGRATION)。
 
 ## 建议的观察期
 

@@ -27,7 +27,7 @@ const chapterGuide = [
     { text: '市场状态检测与自动路由', link: '/regime-detector' },
     { text: 'late_favorite', link: '/late-favorite' },
     { text: '智能交易', link: '/smart-trading' },
-      { text: '策略库 (24 现役)', link: '/strategies/' },
+      { text: '策略库 (11 现役)', link: '/strategies/' },
       { text: '市场建模', link: '/strategies/market-modeling' },
     { text: '全自动 27 天回测与正期望策略挖掘', link: '/autonomous-backtest-mining' },
     { text: '西蒙斯策略挖掘引擎与工具插件', link: '/strategy-miner' },
