@@ -82,6 +82,7 @@ jobs:
           node scripts/store-layer-check.mjs
           node scripts/hft-hotpath-lint.mjs
           node scripts/file-size-check.mjs
+          node scripts/strategy-ref-check.mjs
           node scripts/lua-decimal-check.mjs
           node scripts/thesis-death-check.mjs
           node scripts/version-guard.mjs --manifest-only
@@ -97,6 +98,7 @@ jobs:
           node scripts/contract-tree-check.mjs --self-test
           node scripts/store-layer-check.mjs --self-test
           node scripts/hft-hotpath-lint.mjs --self-test
+          node scripts/strategy-ref-check.mjs --self-test
 
   secret-scan:
     name: secret-scan

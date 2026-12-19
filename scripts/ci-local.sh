@@ -134,6 +134,11 @@ node scripts/file-size-check.mjs --self-test || fail "file-size self-test"
 node scripts/file-size-check.mjs || fail "file-size"
 pass "file-size"
 
+step "core-gates: strategy-ref"
+node scripts/strategy-ref-check.mjs --self-test || fail "strategy-ref self-test"
+node scripts/strategy-ref-check.mjs || fail "strategy-ref"
+pass "strategy-ref"
+
 step "core-gates: contract-tree"
 node scripts/contract-tree-check.mjs || fail "contract-tree"
 pass "contract-tree"

@@ -105,7 +105,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs
 import { spawn } from 'child_process';
 import { join } from 'path';
 import { tmpdir } from 'os';
-import { WINDOWS, materialize } from './lib/frozen-corpus.mjs';
+import { WINDOWS, materialize } from './lib/frozen-corpus-5m.mjs';
 
 const ROOT = process.cwd();
 // `BK_CORE_BIN` exists for one reason: `target/release/blitzkrieg-core` may be
@@ -113,23 +113,13 @@ const ROOT = process.cwd();
 // running deployment's file to measure a candidate is not something a check
 // script should force. CI has nothing running and uses the default.
 const BIN = process.env.BK_CORE_BIN || join(ROOT, 'target', 'release', 'blitzkrieg-core');
-// NOT overridable on purpose: `strategyDylibReport` resolves the cdylibs from
-// the repo root and the binary's parent chain, so a second knob here could point
-// the replay at one set of libraries while the freshness check vouched for
-// another. One directory, one answer.
-const STRATEGY_DIR = join(ROOT, 'user_layer', 'strategies', 'target', 'release');
 
-const STRATEGY = 'spread_arb';
-// The measurement fixture is the OFFICIAL spread_arb — the LUA package at
-// core/blitzkrieg_core/tests/fixtures/strategies_lua/spread_arb. The repo ships no Rust strategy: the
-// retired cdylib fixture was proven bit-identical on this gate's four frozen
-// windows before its removal (BASELINE rows verbatim), so the recorded
-// economics carry over untouched.
+const STRATEGY = 'vol_squeeze_5m_maker';
+// Active production 5m Lua strategy in `user_layer/strategies_lua` replayed
+// over the sha256-pinned 5m L2 + spot frozen corpus (`lib/frozen-corpus-5m.mjs`).
 const LUA_DIR = join(ROOT, 'user_layer', 'strategies_lua');
-// `--no-strategy-dir` isolates the replay: the fixture is the Lua package and
-// ONLY the Lua package — an operator cdylib sitting in the default drop-point
-// must not silently become the thing this gate measures (two same-named
-// strategies would also race for the registry).
+// `--no-strategy-dir` isolates the replay so only the Lua package directory
+// under test is loaded.
 const strategyArgs = [
   '--no-strategy-dir', '--lua-strategy-dir', LUA_DIR, '--enable-strategy', STRATEGY,
 ];
@@ -139,49 +129,21 @@ const strategyArgs = [
 // commit the measurement was taken at — a baseline with no provenance is a
 // number nobody can re-derive.
 //
-// RE-RECORDED 2026-10-02, at `ea347172`, and the measurement that moved it is
-// the point.
-//
-// The 2026-09-24 recording (75fd8140) was taken on the PRE-calibration kernel.
-// The #351 calibration wave (561c1f5e, @almach) changed the shipped defaults —
-// `force_exit_sec` 120 → 0, the guillotine OFF — so those rows are unreachable
-// on the calibrated kernel by construction, not because anything got worse:
-// the same LUA fixture, handed the calibrated HEAD core, produces the rows
-// below bit for bit. The delta IS the calibration, measured: with no deadline
-// amputation the trend window closes fewer positions but they are the right
-// ones (trend-1000Z: +5.21 vs −2.88), while the range windows — where the
-// guillotine used to cap the bleed — now run the full hold and pay for it.
-//
-// One measurement, one commit hash, never a widened tolerance. Tolerances
-// below are UNCHANGED.
-//
-// (3) RE-RECORDED 2026-10-24, at `9ad51ea`: #606 made `spread_arb` declare
-// `trailing_exit: true` in its manifest — the operator verdict that a spread
-// strategy selling into profit wants the trailing stop per-strategy, not a
-// session hot-write. With trailing armed, three windows close MORE positions
-// and exit via the trailing stop instead of riding profits down to the bare
-// stop-loss: the money moves because the EXITS moved, measured on the same
-// HEAD core (removing the declaration reproduced the (2) rows bit for bit).
-// Tolerances UNCHANGED.
-//
-// (4) RE-RECORDED 2026-11-08, at `2bc6a598`: #995 flipped the live default
-// taker fee to the conservative `official` curve (0.07*p*(1-p)); the old
-// legacy default under-charged the published rate at every price. The money
-// moves because the FEES moved — feesUsd roughly doubles per window — and in
-// range-20260919T1600Z spread_arb's fee-reading entries also shift (17
-// closes stay, wins 7 → 5, the #203 behavior dependency). Measured on the
-// HEAD core at that hash, same corpora, same flags; the four rows are the
-// gate's own run reproduced. Tolerances UNCHANGED.
+// (5) RE-RECORDED 2026-12-19, at `c57a2cc8`: migrated from the retired 15m
+// `spread_arb` fixture (removed from `user_layer/strategies_lua` and blocked
+// by the current default momentum gate) to the retained production 5m strategy
+// `vol_squeeze_5m_maker` over four sha256-pinned 30m 5m-L2 + spot slices from
+// 2026-12-18/19 (`lib/frozen-corpus-5m.mjs`). Measured on release core at
+// `c57a2cc8`; tolerances UNCHANGED.
 // ---------------------------------------------------------------------------
 const BASELINE = Object.freeze({
-  recorded: '2026-11-08',
-  commit: '2bc6a598',
-  issue: 'https://github.com/ceer-quant/BlitzkriegBot/issues/272',
+  recorded: '2026-12-19',
+  commit: 'c57a2cc8',
   windows: {
-    'trend-20260919T1000Z': { closed: 13, wins: 4, winRatePct: 30.77, netPnlUsd: -7.0155 },
-    'range-20260919T1600Z': { closed: 17, wins: 5, winRatePct: 29.41, netPnlUsd: -7.8109 },
-    'trend-20260920T2100Z': { closed: 9, wins: 3, winRatePct: 33.33, netPnlUsd: -4.5383 },
-    'range-20260920T2300Z': { closed: 13, wins: 0, winRatePct: 0, netPnlUsd: -13.4830 },
+    '5m-20261218T2100Z': { closed: 6, wins: 2, winRatePct: 33.33, netPnlUsd: 2.5922 },
+    '5m-20261219T0000Z': { closed: 4, wins: 2, winRatePct: 50.0, netPnlUsd: 2.6656 },
+    '5m-20261219T0200Z': { closed: 8, wins: 2, winRatePct: 25.0, netPnlUsd: -2.5187 },
+    '5m-20261219T0500Z': { closed: 7, wins: 4, winRatePct: 57.14, netPnlUsd: 4.9002 },
   },
 });
 
@@ -242,7 +204,7 @@ function replayArgs({ corpus, report, extraFlags = [] }) {
     '--no-strategy-state',
     ...strategyArgs,
     '--no-trade-log', '--no-order-log', '--no-position-log', '--no-event-archive',
-    '--round-sec', '900', '--min-round-age', '0', '--min-time-left', '0',
+    '--round-sec', '300', '--min-round-age', '0', '--min-time-left', '0',
     '--seed-balance', '1000', '--max-order-notional', '12',
     '--backtest', corpus,
     '--backtest-report', report,
@@ -396,12 +358,12 @@ function selfTest() {
  */
 const TEETH_ARMS = [
   {
-    label: 'profit side unreachable (stop out at 1%)',
-    flags: ['--exit-stop-loss-pct', '1'],
+    label: 'guillotine deadline amputation (force exit at 240s left)',
+    flags: ['--exit-force-sec', '240'],
   },
   {
-    label: 'loss side unreachable (no stop, ride to resolution)',
-    flags: ['--exit-stop-loss-pct', '100'],
+    label: 'auto-exits disabled (no automatic thesis or settlement management)',
+    flags: ['--no-auto-exits'],
   },
 ];
 
@@ -475,7 +437,7 @@ async function main() {
       }
       if (!ok) bad += 1;
     }
-    console.log(`\nbaseline recorded ${BASELINE.recorded} at ${BASELINE.commit} (${BASELINE.issue})`);
+    console.log(`\nbaseline recorded ${BASELINE.recorded} at ${BASELINE.commit} (${STRATEGY}, 5m L2 corpus)`);
     if (teeth) {
       if (bad === 0) {
         console.log('exit-economics --teeth: every window was moved by at least one arm — the gate has teeth');
