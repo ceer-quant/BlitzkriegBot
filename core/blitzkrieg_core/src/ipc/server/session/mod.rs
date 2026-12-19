@@ -1043,7 +1043,6 @@ pub async fn run(
             watchdog_notify,
             now_ms(),
         );
-        let low_spec_mode = config.low_spec_mode;
         let eval_min_interval_ms = config.performance.eval_min_interval_ms;
         let pending_cancels_len = core.lock().await.pending_cancels_len();
         tokio::spawn(async move {
@@ -1132,12 +1131,11 @@ pub async fn run(
                 last_eval_at = Some(tokio::time::Instant::now());
                 // Adaptive lock-relief pacing: never stall behind a sleep when
                 // Panic or pending venue cancels (Quote Fade / Stop Loss) are
-                // active; otherwise bound lock-relief yield to <= 40ms so
-                // queued ingest/IPC tasks acquire `core.lock()` without adding
-                // 150ms worst-case cancel tail latency.
+                // active; otherwise bound lock-relief yield to <= 40ms with a
+                // uniform threshold across Standard and LowSpec so trading
+                // responsiveness never diverges by host hardware.
                 let eval_elapsed_ms = eval_start.elapsed().as_millis() as u64;
-                let relief_ms =
-                    adaptive_lock_relief_ms(eval_elapsed_ms, low_spec_mode, urgent_fast_path);
+                let relief_ms = adaptive_lock_relief_ms(eval_elapsed_ms, urgent_fast_path);
                 if relief_ms > 0 {
                     tokio::time::sleep(std::time::Duration::from_millis(relief_ms)).await;
                 } else {
@@ -1348,18 +1346,15 @@ pub(super) use transport::spawn_session_with_cap;
 /// - Returns `0` immediately whenever `urgent_fast_path` is active (SpotPanic
 ///   regime or pending Quote-Fade / Stop-Loss venue cancels) so defensive
 ///   cancellations never incur artificial sleep latency.
-/// - Otherwise caps lock-relief sleep at `40ms` (down from `150ms`), giving
-///   queued ingest/IPC tasks fair mutex handoff without bloating tail latency.
-pub(crate) fn adaptive_lock_relief_ms(
-    eval_elapsed_ms: u64,
-    low_spec_mode: bool,
-    urgent_fast_path: bool,
-) -> u64 {
+/// - Otherwise uses one uniform threshold (`25ms`, capped at `40ms`) across
+///   both `Standard` and `LowSpec` hosts so low-spec compatibility never
+///   introduces extra evaluation sleep relative to a standard host.
+pub(crate) fn adaptive_lock_relief_ms(eval_elapsed_ms: u64, urgent_fast_path: bool) -> u64 {
     if urgent_fast_path {
         return 0;
     }
-    let threshold_ms: u64 = if low_spec_mode { 10 } else { 25 };
-    if eval_elapsed_ms >= threshold_ms {
+    const THRESHOLD_MS: u64 = 25;
+    if eval_elapsed_ms >= THRESHOLD_MS {
         eval_elapsed_ms.min(40)
     } else {
         0
@@ -1372,16 +1367,16 @@ mod lock_relief_tests {
 
     #[test]
     fn urgent_cancel_or_panic_always_bypasses_lock_relief_sleep() {
-        assert_eq!(adaptive_lock_relief_ms(120, true, true), 0);
-        assert_eq!(adaptive_lock_relief_ms(120, false, true), 0);
+        assert_eq!(adaptive_lock_relief_ms(120, true), 0);
+        assert_eq!(adaptive_lock_relief_ms(25, true), 0);
     }
 
     #[test]
-    fn normal_lock_relief_is_bounded_to_40ms_and_zero_below_threshold() {
-        assert_eq!(adaptive_lock_relief_ms(9, true, false), 0);
-        assert_eq!(adaptive_lock_relief_ms(15, true, false), 15);
-        assert_eq!(adaptive_lock_relief_ms(120, true, false), 40);
-        assert_eq!(adaptive_lock_relief_ms(24, false, false), 0);
-        assert_eq!(adaptive_lock_relief_ms(80, false, false), 40);
+    fn normal_lock_relief_is_bounded_to_40ms_and_zero_below_25ms_threshold() {
+        assert_eq!(adaptive_lock_relief_ms(9, false), 0);
+        assert_eq!(adaptive_lock_relief_ms(15, false), 0);
+        assert_eq!(adaptive_lock_relief_ms(24, false), 0);
+        assert_eq!(adaptive_lock_relief_ms(25, false), 25);
+        assert_eq!(adaptive_lock_relief_ms(80, false), 40);
     }
 }
