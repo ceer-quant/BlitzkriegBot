@@ -593,3 +593,52 @@ impl CounterConsensusExitMode {
         }
     }
 }
+
+/// Position-weight tiered stop-loss mode (`BK_HEAVY_POS_STOP_MODE`:
+/// default `on` | `off`).
+///
+/// Scales protective stop-loss width down for disproportionately heavy
+/// positions (`pos.cost_usd / recent_median_notional_usd`) without clipping
+/// 0%-fee profit-hedge Maker targets:
+/// - `< 1.5x` median notional: unchanged (light/normal positions keep full breathing room)
+/// - `1.5x .. < 2.2x` median notional: stop-loss capped at `50%`
+/// - `>= 2.2x` median notional: stop-loss capped at `35%`
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HeavyPositionStopMode {
+    Off,
+    Tiered,
+}
+
+impl HeavyPositionStopMode {
+    pub fn active() -> Self {
+        static MODE: std::sync::OnceLock<HeavyPositionStopMode> = std::sync::OnceLock::new();
+        *MODE.get_or_init(|| {
+            match std::env::var("BK_HEAVY_POS_STOP_MODE")
+                .unwrap_or_default()
+                .trim()
+                .to_ascii_lowercase()
+                .as_str()
+            {
+                "off" | "0" | "false" => Self::Off,
+                _ => Self::Tiered,
+            }
+        })
+    }
+
+    /// Tightened protective stop-loss cap (%) for a position whose notional
+    /// weight relative to recent median order notional is `weight_ratio`.
+    pub fn stop_cap_pct(self, weight_ratio: Decimal) -> Option<Decimal> {
+        match self {
+            Self::Off => None,
+            Self::Tiered => {
+                if weight_ratio >= dec!(2.2) {
+                    Some(dec!(35))
+                } else if weight_ratio >= dec!(1.5) {
+                    Some(dec!(50))
+                } else {
+                    None
+                }
+            }
+        }
+    }
+}
