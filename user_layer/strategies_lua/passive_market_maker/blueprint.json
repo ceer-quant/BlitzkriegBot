@@ -1,12 +1,12 @@
 {
   "version": 2,
-  "name": "mid_snapback_5m_maker",
-  "id": "mid_snapback_5m_maker",
-  "description": "V-Snapback Inflection 5m: catches genuine spot exhaustion (20s move >= 10 bps reversing >= 5 bps in 5s, confirmed by top-3 OBI >= 0.15) by crossing tight ask in 0.24-0.54 convexity zone.",
+  "name": "passive_market_maker",
+  "id": "passive_market_maker",
+  "description": "Deep-water passive market maker: quotes 2-3 ticks away from midpoint with dual-sided complement inventory skew and sub-second toxic-flow quote cancellation.",
   "meta": {
-    "description": "V-Snapback Inflection 5m: catches genuine spot exhaustion (20s move >= 10 bps reversing >= 5 bps in 5s, confirmed by top-3 OBI >= 0.15) by crossing tight ask in 0.24-0.54 convexity zone.",
-    "holds_to_settlement": true,
-    "entry_maker": false,
+    "description": "Deep-water passive market maker: quotes 2-3 ticks away from midpoint with dual-sided complement inventory skew and sub-second toxic-flow quote cancellation.",
+    "holds_to_settlement": false,
+    "entry_maker": true,
     "once_per_round": false,
     "thesis_death": false
   },
@@ -26,7 +26,7 @@
       "params": {
         "field": "tick.time_left_sec",
         "op": "<=",
-        "value": 245
+        "value": 290
       }
     },
     {
@@ -35,7 +35,7 @@
       "params": {
         "field": "tick.price",
         "op": ">=",
-        "value": 0.24
+        "value": 0.15
       }
     },
     {
@@ -44,7 +44,7 @@
       "params": {
         "field": "tick.price",
         "op": "<=",
-        "value": 0.54
+        "value": 0.85
       }
     },
     {

@@ -32,7 +32,7 @@ pub(crate) fn parse_args(argv: &[String], env: &EnvVars) -> Args {
     let mut max_order_notional_pct: Option<Decimal> = None;
     let mut markets: Vec<String> = Vec::new();
     let mut auto_exits = true;
-    let mut max_positions: usize = 2;
+    let mut max_positions: usize = 4;
     let mut max_positions_per_asset: Option<u32> = None;
     // #173: the daily-loss budget, tracked as Option so CLI > env > default
     // resolution can tell "the operator spoke" from "nobody did".

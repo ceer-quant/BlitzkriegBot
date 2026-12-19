@@ -1031,6 +1031,8 @@ impl Core {
             let is_operator_manual = req.strategy.eq_ignore_ascii_case("operator");
             let is_pair_collector = |strategy: &str| -> bool {
                 crate::position::is_hedge_strategy(strategy)
+                    || crate::risk::bulkhead::StrategyCategory::classify(strategy)
+                        == crate::risk::bulkhead::StrategyCategory::MarketMaking
                     || self
                         .engine
                         .as_ref()
@@ -1112,6 +1114,7 @@ impl Core {
                         p.expires_at_ms > now_ms
                             && p.account_id == req.account_id
                             && p.direction == direction
+                            && p_dur_ms == req_dur_ms
                             && !is_pair_collector(&p.strategy)
                             && windows_overlap(p.round_slot, p.expires_at_ms, p_dur_ms)
                     })
@@ -1131,6 +1134,7 @@ impl Core {
                             && o.internal_key != req.internal_key
                             && o.account_id == req.account_id
                             && parse_direction(&o.direction) == direction
+                            && o_dur_ms == req_dur_ms
                             && !is_pair_collector(&o.strategy)
                             && windows_overlap(o.round_slot, 0, o_dur_ms)
                     })

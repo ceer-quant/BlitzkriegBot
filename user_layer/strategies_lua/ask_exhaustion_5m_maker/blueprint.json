@@ -6,7 +6,7 @@
   "meta": {
     "description": "L2 Thin-Ask Exhaustion & Queue Absorption 5m: enters 0.40-0.64 when top-3 ask depth depletes (<= 80) against bid support (>= 200) with favorable spot drift.",
     "holds_to_settlement": true,
-    "entry_maker": false,
+    "entry_maker": true,
     "once_per_round": false,
     "thesis_death": true
   },

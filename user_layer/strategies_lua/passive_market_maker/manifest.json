@@ -1,0 +1,88 @@
+{
+  "name": "passive_market_maker",
+  "version": "1.0.0",
+  "api": "1.0",
+  "entry": "strategy.lua",
+  "sha256": "c3102377f384a9d3e6cbff95650ef70af164eb0468ac3ed24732797cb1e59b15",
+  "author": "BlitzkriegBot",
+  "description": "Deep-water passive market maker: quotes 2-3 ticks away from midpoint with dual-sided complement inventory skew and sub-second toxic-flow quote cancellation.",
+  "holds_to_settlement": true,
+  "entry_maker": true,
+  "gate_exemptions": {
+    "timing": true,
+    "momentum": true,
+    "timing_min_time_left_sec": 45
+  },
+  "tunables": {
+    "assets": {
+      "type": "string",
+      "default": "BTC,ETH,SOL,XRP"
+    },
+    "offset_ticks": {
+      "type": "int",
+      "default": "2",
+      "min": "2",
+      "max": "4"
+    },
+    "skew_unit_shares": {
+      "type": "decimal",
+      "default": "10.0",
+      "min": "5.0",
+      "max": "50.0"
+    },
+    "max_net_inventory": {
+      "type": "decimal",
+      "default": "30.0",
+      "min": "10.0",
+      "max": "200.0"
+    },
+    "toxic_spot_bps": {
+      "type": "decimal",
+      "default": "8.0",
+      "min": "4.0",
+      "max": "30.0"
+    },
+    "toxic_cooldown_ms": {
+      "type": "int",
+      "default": "5000",
+      "min": "1000",
+      "max": "30000"
+    },
+    "min_time_left": {
+      "type": "int",
+      "default": "45",
+      "min": "30",
+      "max": "150"
+    },
+    "max_time_left": {
+      "type": "int",
+      "default": "290",
+      "min": "120",
+      "max": "300"
+    },
+    "min_px": {
+      "type": "decimal",
+      "default": "0.15",
+      "min": "0.05",
+      "max": "0.40"
+    },
+    "max_px": {
+      "type": "decimal",
+      "default": "0.85",
+      "min": "0.60",
+      "max": "0.95"
+    },
+    "max_spread": {
+      "type": "decimal",
+      "default": "0.12",
+      "min": "0.02",
+      "max": "0.25"
+    }
+  },
+  "modes": [
+    {
+      "market_type": "prediction",
+      "structure": "binary_outcome_wheel"
+    }
+  ]
+}

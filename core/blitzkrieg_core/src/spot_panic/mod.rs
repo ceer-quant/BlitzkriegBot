@@ -721,37 +721,30 @@ impl SpotPanicGuard {
         self.eligible_pool_for_regime()
     }
 
-    /// Canonical asset-agnostic strategy pool routed by macro regime (#799 / #803 / #808 / v0.4.5 OOS):
-    /// 11 empirically verified +EV, high-WR, low-correlation Maker strategies
-    /// (6 retained orthogonal/high-vol makers + 3 l2-delay mined makers + 2 v0.4.5 5-window OOS survivors).
-    /// - `Normal` (Calm): all 11 strategies (high-vol/panic makers self-gate on vol60/drop25).
-    /// - `Elevated` (High-Vol): drops `vol_squeeze_5m_maker`, keeps the 10 high-vol compatible makers.
+    /// Canonical asset-agnostic strategy pool routed by macro regime (#799 / #803 / #808 / v0.4.6 HF):
+    /// 7 empirically verified +EV, high-WR, low-correlation Maker strategies
+    /// (pruned negative-EV `mined_mid_spot_accel`, `elevated_sol_eth_open_vol_maker`,
+    /// `beta_diverge_5m_maker`, and dead `mid_snapback_5m_maker`).
+    /// - `Normal` (Calm): all 7 winners (high-vol/panic makers self-gate on vol60/drop25).
+    /// - `Elevated` (High-Vol): drops `vol_squeeze_5m_maker`, keeps the 6 high-vol compatible winners.
     /// - `Panic`: empty pool (fail-closed).
     /// - `Unsure`: empty pool (fail-closed).
     pub fn eligible_pool_for_regime(&self) -> Vec<&'static str> {
         match self.level() {
             SpotPanicLevel::Normal => vec![
-                "mid_snapback_5m_maker",
-                "beta_diverge_5m_maker",
                 "vol_squeeze_5m_maker",
                 "obi_pressure_5m_maker",
                 "ask_exhaustion_5m_maker",
                 "elevated_vol_breakout_maker",
                 "elevated_range_expand_maker",
-                "elevated_sol_eth_open_vol_maker",
-                "mined_mid_spot_accel",
                 "mined_panic_flight_winner_g1_1",
                 "mined_passive_panic_vacuum",
             ],
             SpotPanicLevel::Elevated => vec![
-                "mid_snapback_5m_maker",
-                "beta_diverge_5m_maker",
                 "obi_pressure_5m_maker",
                 "ask_exhaustion_5m_maker",
                 "elevated_vol_breakout_maker",
                 "elevated_range_expand_maker",
-                "elevated_sol_eth_open_vol_maker",
-                "mined_mid_spot_accel",
                 "mined_panic_flight_winner_g1_1",
                 "mined_passive_panic_vacuum",
             ],
@@ -761,17 +754,13 @@ impl SpotPanicGuard {
     }
 
     /// Full universe of canonical built-in strategies managed by automatic regime routing.
-    /// 11 verified +EV orthogonal Maker strategies in `user_layer/strategies_lua/`.
+    /// 7 verified +EV orthogonal Maker strategies in `user_layer/strategies_lua/`.
     pub const CANONICAL_MANAGED_STRATEGIES: &'static [&'static str] = &[
-        "mid_snapback_5m_maker",
-        "beta_diverge_5m_maker",
         "vol_squeeze_5m_maker",
         "obi_pressure_5m_maker",
         "ask_exhaustion_5m_maker",
         "elevated_vol_breakout_maker",
         "elevated_range_expand_maker",
-        "elevated_sol_eth_open_vol_maker",
-        "mined_mid_spot_accel",
         "mined_panic_flight_winner_g1_1",
         "mined_passive_panic_vacuum",
     ];
@@ -1052,14 +1041,10 @@ impl SpotPanicGuard {
                     || self.market_pattern() == MarketPattern::Trending;
                 let pool = if high_vol_active {
                     vec![
-                        "mid_snapback_5m_maker",
-                        "beta_diverge_5m_maker",
                         "obi_pressure_5m_maker",
                         "ask_exhaustion_5m_maker",
                         "elevated_vol_breakout_maker",
                         "elevated_range_expand_maker",
-                        "elevated_sol_eth_open_vol_maker",
-                        "mined_mid_spot_accel",
                         "mined_panic_flight_winner_g1_1",
                         "mined_passive_panic_vacuum",
                     ]
@@ -1495,7 +1480,7 @@ impl SpotPanicGuard {
                 mring.pop_front();
             }
 
-            for dur_sec in [300i64, 900i64] {
+            for dur_sec in [300i64, 900i64, 3600i64] {
                 let dur_ms = dur_sec * 1_000;
                 let slot_idx = now_ms / dur_ms;
                 let anchor_key = (key.clone(), dur_sec, slot_idx);

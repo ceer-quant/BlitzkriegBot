@@ -1352,14 +1352,14 @@ mod tests {
     #[test]
     fn should_auto_govern_exempts_canonical_builtins_until_tracked_and_reset_clears_all() {
         let mut reg = StrategyLifecycleRegistry::new(LifecycleGateConfig::default());
-        assert!(!reg.should_auto_govern("mid_snapback_5m_maker"));
+        assert!(!reg.should_auto_govern("ask_exhaustion_5m_maker"));
         assert!(!reg.should_auto_govern("obi_pressure_5m_maker"));
-        assert!(!reg.should_auto_govern("beta_diverge_5m_maker"));
+        assert!(!reg.should_auto_govern("vol_squeeze_5m_maker"));
         assert!(reg.should_auto_govern("mined_calm_late_lockin"));
         assert!(reg.should_auto_govern("custom_experimental_strat"));
 
-        reg.admit("mid_snapback_5m_maker");
-        assert!(reg.should_auto_govern("mid_snapback_5m_maker"));
+        reg.admit("ask_exhaustion_5m_maker");
+        assert!(reg.should_auto_govern("ask_exhaustion_5m_maker"));
 
         reg.set_operator_override(
             "obi_pressure_5m_maker",
@@ -1378,7 +1378,7 @@ mod tests {
         assert_eq!(reg.archived_records().len(), 1);
 
         reg.reset_all();
-        assert!(!reg.is_tracked("mid_snapback_5m_maker"));
+        assert!(!reg.is_tracked("ask_exhaustion_5m_maker"));
         assert!(!reg.is_tracked("obi_pressure_5m_maker"));
         assert!(reg.archived_records().is_empty());
         assert_eq!(reg.active_size_scale("obi_pressure_5m_maker"), Decimal::ONE);
@@ -1404,12 +1404,12 @@ mod tests {
             degraded_since_ms: degraded,
             archived: vec![
                 mk_archive(
-                    "mid_snapback_5m_maker",
+                    "ask_exhaustion_5m_maker",
                     1_700_000_001_000,
                     "rolling_ev_floor_breach: rolling_n=33 mean=$-0.30 < 0 and lower_95=$-5.76 < floor=$-0.50",
                 ),
                 mk_archive(
-                    "mid_snapback_5m_maker",
+                    "ask_exhaustion_5m_maker",
                     1_700_000_099_000,
                     "rolling_ev_floor_breach: duplicate restart row",
                 ),
@@ -1424,7 +1424,7 @@ mod tests {
                     "rolling_ev_negative_ci: rolling_n=40 upper_95=$-0.40 < 0",
                 ),
                 mk_archive(
-                    "beta_diverge_5m_maker",
+                    "elevated_vol_breakout_maker",
                     1_700_000_004_000,
                     "operator_force_retire",
                 ),
@@ -1438,10 +1438,13 @@ mod tests {
         let purged = reg.purge_canonical_auto_retirements();
         assert_eq!(purged, 3);
         assert_ne!(
-            reg.state_of("mid_snapback_5m_maker"),
+            reg.state_of("ask_exhaustion_5m_maker"),
             LifecycleState::Retired
         );
-        assert_eq!(reg.active_size_scale("mid_snapback_5m_maker"), Decimal::ONE);
+        assert_eq!(
+            reg.active_size_scale("ask_exhaustion_5m_maker"),
+            Decimal::ONE
+        );
         assert_ne!(
             reg.state_of("obi_pressure_5m_maker"),
             LifecycleState::Retired
@@ -1449,7 +1452,7 @@ mod tests {
         assert_eq!(reg.degraded_since("vol_squeeze_5m_maker"), None);
         assert_eq!(reg.state_of("mined_bad_candidate"), LifecycleState::Retired);
         assert_eq!(
-            reg.state_of("beta_diverge_5m_maker"),
+            reg.state_of("elevated_vol_breakout_maker"),
             LifecycleState::Retired
         );
         assert_eq!(
