@@ -273,6 +273,7 @@ impl PositionManager {
     ) -> Vec<ExitRequest> {
         let global = self.config.exit.clone();
         let heavy_mode = crate::exit_policy::HeavyPositionStopMode::active();
+        let sym_mode = crate::exit_policy::RiskSymmetryStopMode::active();
         let base_notional = if heavy_mode != crate::exit_policy::HeavyPositionStopMode::Off {
             self.recent_median_notional_usd()
         } else {
@@ -303,11 +304,24 @@ impl PositionManager {
                 cfg.min_time_left_sec =
                     (cfg.min_time_left_sec * pos.round_duration_sec / 900).max(1);
             }
+            let mut tightened_cap: Option<Decimal> = None;
             if let Some(base) = base_notional
                 && base > Decimal::ZERO
                 && pos.cost_usd > Decimal::ZERO
                 && let Some(cap) = heavy_mode.stop_cap_pct(pos.cost_usd / base)
             {
+                tightened_cap = Some(tightened_cap.map_or(cap, |prev| prev.min(cap)));
+            }
+            if let Some(&acct_eq) = self.account_equities.get(&pos.account_id)
+                && let Some(cap) =
+                    heavy_mode.equity_anchor_stop_cap_pct(pos.cost_usd, pos.shares, acct_eq)
+            {
+                tightened_cap = Some(tightened_cap.map_or(cap, |prev| prev.min(cap)));
+            }
+            if let Some(cap) = sym_mode.stop_cap_pct(pos.entry_price) {
+                tightened_cap = Some(tightened_cap.map_or(cap, |prev| prev.min(cap)));
+            }
+            if let Some(cap) = tightened_cap {
                 if cfg.holder_stop_pct > Decimal::ZERO {
                     cfg.holder_stop_pct = cfg.holder_stop_pct.min(cap);
                 }
