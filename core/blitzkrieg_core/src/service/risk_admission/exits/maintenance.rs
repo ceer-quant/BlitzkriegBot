@@ -1353,6 +1353,18 @@ impl Core {
             } else {
                 (true, false)
             };
+            let acct_ids: Vec<AccountId> = self
+                .positions
+                .open_positions()
+                .iter()
+                .map(|p| p.account_id.clone())
+                .collect::<HashSet<_>>()
+                .into_iter()
+                .collect();
+            for acct_id in acct_ids {
+                let eq = self.account_total_equity(&acct_id);
+                self.positions.set_account_equity(&acct_id, eq);
+            }
             for req in self.positions.check_exits_interval(
                 &book_fn,
                 now_ms,

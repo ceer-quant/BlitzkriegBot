@@ -1123,6 +1123,9 @@ pub struct PositionManager {
     /// registration beat as `trailing_overrides` — a declaration is a policy
     /// fact, not per-position state.
     holder_stop_overrides: std::collections::HashMap<String, Decimal>,
+    /// Live total equity per account, refreshed before each exit sweep so
+    /// `HeavyPositionStopMode` can anchor heavy-position stops to equity %.
+    account_equities: std::collections::HashMap<AccountId, Decimal>,
     /// #175: venue fills the core REFUSED to attribute (no account, or an
     /// ambiguous/unmatched position). These are not positions and not realized
     /// PnL — they are the honest "we do not know whose money this was" ledger.
@@ -1213,6 +1216,7 @@ impl PositionManager {
             ladder_stop_floor: Default::default(),
             trailing_overrides: Default::default(),
             holder_stop_overrides: Default::default(),
+            account_equities: Default::default(),
             parked_fills: Vec::new(),
         }
     }
@@ -1275,6 +1279,13 @@ impl PositionManager {
         overrides: std::collections::HashMap<String, Decimal>,
     ) {
         self.holder_stop_overrides = overrides;
+    }
+
+    /// Refresh an account's live total equity for equity-anchored stop caps.
+    pub fn set_account_equity(&mut self, account_id: &AccountId, equity: Decimal) {
+        if equity > Decimal::ZERO {
+            self.account_equities.insert(account_id.clone(), equity);
+        }
     }
 
     pub fn open_positions(&self) -> &[OpenPosition] {
