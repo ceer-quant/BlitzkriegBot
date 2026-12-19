@@ -688,12 +688,15 @@ impl HeavyPositionStopMode {
 }
 
 /// Binary risk/reward symmetry stop-loss cap (`BK_RISK_SYMMETRY_STOP_MODE`:
-/// default `on` (`1.0x`) | `1.25` | `off`).
+/// default `off` | `on` / `1x` | `1.25` / `wide`).
 ///
-/// For a binary contract bought at `entry_price`, maximum possible upside to
-/// `$1.00` settlement is `1 - entry_price`. Caps stop-loss width so per-share
-/// downside never grossly exceeds remaining upside (with a `20%` floor so
-/// high-price entries are not stopped out by 2-3c bid-ask noise):
+/// Opt-in experimental cap: for a binary contract bought at `entry_price`,
+/// caps stop-loss width relative to remaining upside (`1 - entry_price`, floor
+/// `20%`). Disabled by default after 7-window 5m L2 OOS ablation (24h+) showed
+/// that tightening stops to 20%–33% on normal-sized `0.70–0.90` entries caused
+/// +12 premature Taker Merge stop-outs and -$26.78 net PnL drag (hurting or
+/// tying all 7/7 windows) with zero reduction in worst single-trade loss
+/// (`-$16.11`, already bounded by [`HeavyPositionStopMode`] + equity anchor):
 /// - `0.55` entry -> `81.8%` (does not clip `80%` default)
 /// - `0.64` entry -> `56.25%` (`1.0x`) / `70.31%` (`1.25x`)
 /// - `0.75` entry -> `33.33%` (`1.0x`) / `41.67%` (`1.25x`)
@@ -709,17 +712,20 @@ impl RiskSymmetryStopMode {
     pub fn active() -> Self {
         static MODE: std::sync::OnceLock<RiskSymmetryStopMode> = std::sync::OnceLock::new();
         *MODE.get_or_init(|| {
-            match std::env::var("BK_RISK_SYMMETRY_STOP_MODE")
-                .unwrap_or_default()
-                .trim()
-                .to_ascii_lowercase()
-                .as_str()
-            {
-                "off" | "0" | "false" => Self::Off,
-                "1.25" | "1.25x" | "wide" => Self::Symmetric125x,
-                _ => Self::Symmetric1x,
-            }
+            Self::from_env_str(
+                std::env::var("BK_RISK_SYMMETRY_STOP_MODE")
+                    .unwrap_or_default()
+                    .as_str(),
+            )
         })
+    }
+
+    pub fn from_env_str(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "on" | "1" | "1x" | "1.0" | "1.0x" | "true" | "symmetric" => Self::Symmetric1x,
+            "1.25" | "1.25x" | "wide" => Self::Symmetric125x,
+            _ => Self::Off,
+        }
     }
 
     pub fn stop_cap_pct(self, entry_price: Decimal) -> Option<Decimal> {
@@ -813,6 +819,38 @@ mod risk_symmetry_and_equity_anchor_tests {
         assert_eq!(
             RiskSymmetryStopMode::Symmetric1x.stop_cap_pct(dec!(1)),
             None
+        );
+    }
+
+    #[test]
+    fn risk_symmetry_stop_defaults_off_with_explicit_opt_in() {
+        assert_eq!(
+            RiskSymmetryStopMode::from_env_str(""),
+            RiskSymmetryStopMode::Off
+        );
+        assert_eq!(
+            RiskSymmetryStopMode::from_env_str("off"),
+            RiskSymmetryStopMode::Off
+        );
+        assert_eq!(
+            RiskSymmetryStopMode::from_env_str("0"),
+            RiskSymmetryStopMode::Off
+        );
+        assert_eq!(
+            RiskSymmetryStopMode::from_env_str("on"),
+            RiskSymmetryStopMode::Symmetric1x
+        );
+        assert_eq!(
+            RiskSymmetryStopMode::from_env_str("1x"),
+            RiskSymmetryStopMode::Symmetric1x
+        );
+        assert_eq!(
+            RiskSymmetryStopMode::from_env_str("1.25"),
+            RiskSymmetryStopMode::Symmetric125x
+        );
+        assert_eq!(
+            RiskSymmetryStopMode::from_env_str("wide"),
+            RiskSymmetryStopMode::Symmetric125x
         );
     }
 }

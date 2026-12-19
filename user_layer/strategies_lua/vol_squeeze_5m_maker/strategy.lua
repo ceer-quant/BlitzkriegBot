@@ -397,14 +397,14 @@ function bk_evaluate()
                                 local spread = ba - bb
                                 local obi = top3_obi(b)
                                 if spread <= max_spread
-                                    and bb >= min_px
-                                    and bb <= max_px
+                                    and ba >= min_px
+                                    and ba <= max_px
                                     and obi >= min_obi
                                 then
                                     traded_cond[cid] = true
                                     out.entries[#out.entries + 1] = {
                                         token = tok,
-                                        price = fmt_px(bb),
+                                        price = fmt_px(ba),
                                         reason = "vol-squeeze-5m-maker",
                                     }
                                 end
