@@ -448,14 +448,20 @@ fn dec_field(v: &Value, key: &str) -> Result<Decimal, String> {
     dec_value(raw)
 }
 
+fn parse_decimal_str(raw: &str) -> Result<Decimal, String> {
+    let trimmed = raw.trim();
+    let res = if trimmed.contains(['e', 'E']) {
+        Decimal::from_scientific(trimmed)
+    } else {
+        Decimal::from_str_exact(trimmed)
+    };
+    res.map_err(|e| format!("bad decimal `{raw}`: {e}"))
+}
+
 fn dec_value(v: &Value) -> Result<Decimal, String> {
     match v {
-        Value::String(s) => {
-            Decimal::from_str_exact(s.trim()).map_err(|e| format!("bad decimal `{s}`: {e}"))
-        }
-        Value::Number(n) => {
-            Decimal::from_str_exact(&n.to_string()).map_err(|e| format!("bad decimal `{n}`: {e}"))
-        }
+        Value::String(s) => parse_decimal_str(s),
+        Value::Number(n) => parse_decimal_str(&n.to_string()),
         other => Err(format!("expected decimal, got {other}")),
     }
 }
