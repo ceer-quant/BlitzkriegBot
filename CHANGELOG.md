@@ -5,16 +5,16 @@ Format: [Keep a Changelog](https://keepachangelog.com); versioning: semver.
 
 ## [Unreleased]
 
-## [0.4.6] - 2026-12-14
+## [0.4.6] - 2026-12-19
 
-0.4.5 → 0.4.6 共合入 **178 个 PR（523 个提交，PR #541–#722）**，六大核心升级主线：
+0.4.5 → 0.4.6 共合入 **255 个 PR（722 个提交，PR #541–#824）**，六大核心升级主线：
 
-- **智能合成对冲止损、+30%/+5% 盈利锁死与 0.65 入场封顶（PR #546–#548、#690–#692、#698、#721）**：默认启用智能合成对冲止损（`hedge_exit_enabled = true`），保护性退出与锁盈时对比直接卖出与买入对侧合成 `$1.00` 结算并择优路由，成对后自动链上 Merge 释放保证金（含 PAIR UI）；退役独立 Hedge 模式并豁免 `pair_*` 策略二次对冲；新增 `+30%` 武装 / `+5%` 盈利锁死（距到期 `> 30s` 生效）与智能路由 `0.65` 入场价封顶。
-- **6 大微观市场形态、24 正交策略池与被动 Maker / 500ms 动量缓冲（PR #699–#701、#705、#718、#720、#722）**：在宏观 4 态之下新增 `Balanced / Trending / ChopWhipsaw / VolSqueeze / Divergence / ThinBookStress` 6 种微观形态实时识别（防御形态 0 延迟抢占，常规形态 30s 防抖）与状态卡实时指标；淘汰负期望旧 `calm_*`、`thin_bid_rebound`、`range_snap`、`strike_drift`、`flush_bounce`，收敛为 `user_layer/strategies_lua/` 24 套全形态正交策略；12 套核心 `*_5m_maker` 策略接入 `passive_reprice` 防 `WouldCross` 钳制，6 套动量类策略新增 `entry_maker_timeout_ms: 500` Maker 缓冲。
-- **2H2G 高性能内核重构、链上自动 Redeem/Merge 与极速撤单（PR #544、#553、#562–#567、#682、#683、#686、#696）**：完成 2H2G 低配 VPS 高性能重构（热路径卸载、Intent 异步落盘、盘口合并、锁竞争缓解、`engine.stats` ReadCache 与 SQLite WAL 封顶）；IPC 撤单快速通道在恐慌/待撤单时跳过锁让步休眠（最大 40ms）；Polymarket 新增原子批量/全撤单与 1-of-1 Gnosis Safe 代理链上串行 Nonce 自动 Redeem/Merge。
-- **做市模式（Slow-MM）实盘控制面与动态资金舱壁 / 相关性风控（PR #678、#685、#687、#703、#706、#710）**：交付 Slow-MM 实盘控制面、配置持久化、风控自动撤单、Phase 0 影子准入门与独立 `MarketMakingPage.vue` 工作台；落地动态账户资金舱壁、严格非负 EV 准入门、小资金 5 份额地板完整性与同资产/跨资产 `1/sqrt(N_eff)` 相关性仓位缩放。
-- **西蒙斯策略挖掘全自动自愈闭环与 5m 分块自举生命周期门（PR #677、#679、#680、#684、#707–#709、#711–#715）**：打通实盘已实现滑点与无偏 5s Maker Markout 反向校准至实盘报价、策略筛选与 Stone 验真；消除 27d 回测前视偏差、伪成交幻觉与 Miner OOS 折叠泄露；生命周期门升级为 5m 轮次分块自举并强制挖掘策略 fail-closed Probation 准入与墓地防重开；上线多机制执行模式、OOS 相关性去重、实盘体制缺口定向挖掘与拥挤度闸门。
-- **多交易所数据面与回测口径收口（PR #542、#543、#681、#689、#694、#717）**：恢复 Kalshi / PredictFun / PolySimulator 5m 默认行情加载，修复 Polymarket 静默盘口因 `venue_ts` 过期被误丢弃；回测改用基于权益解耦的最大回撤计算。
+- **智能合成对冲止损、洗盘棘轮 / 逆共识护盾与重仓分级止损（PR #546–#548、#690–#692、#698、#721、#764、#769、#775–#776、#790、#807、#814、#817、#822–#823）**：默认启用智能合成对冲止损（`hedge_exit_enabled = true`），保护性退出时对比直接卖出与买入对侧合成 `$1.00` 结算并自动链上 Merge 释放保证金（含 PAIR UI），新增对侧冲击上限（`5c`）、合并成本硬顶（`$1.38`）与 0% 费率 Maker 逃生通道；关闭默认 `+5%` Taker 保本锁改由 0% 费率盈利对冲 Maker 守护（`+75%` 直触 / `+35%` 回落 `10pp` 步进）；`holder_stop_pct` 校准为 `80%`（配 `exit_grace_sec = 15`、`stop_max_spread = 0.05` 与持续穿价/灾难性旁路 `stop_require_spot_flip = true`）；默认上线洗盘止损棘轮（`BK_WHIPSAW_EXIT_MODE=stop_wide`，50%/30%）、跨资产逆共识止损护盾（`BK_COUNTER_CONSENSUS_EXIT_MODE=stop_strict`，25%）与尺度不变重仓分级止损 S4c（`BK_HEAVY_POS_STOP_MODE=on`，1.5x–2.2x 封顶 50%、≥2.2x 封顶 35%）。
+- **11 套 `l2-delay` 验真正交 Maker、6 大微观形态与微波动路由 v2（PR #699–#701、#779–#781、#785、#789、#796、#798、#800、#802、#805、#809、#818–#820）**：淘汰 20 套实证负期望策略，收敛 `user_layer/strategies_lua/` 与 `SpotPanicGuard::CANONICAL_MANAGED_STRATEGIES` 为 **11 套正交纯 Maker 策略** 并内嵌规范部署量化基线消除跨主机漂移；在宏观 4 态下叠加 3 分钟微波动路由 v2（`18/28 bps` + 60s 滞回）与 6 大微观形态实时识别（防御形态 0 延迟抢占），`Panic` / `Unsure` 执行严格 fail-closed 空池；新增 L2 盘口深度/点差/冲击/逆向 OBI 准入门与同轮洗盘（≥3 次翻转）/ 零共识否决门。
+- **4 舱资金隔离（含 15% 对冲保险储备金）与双侧价格带风险平价定寸（PR #678、#685、#710、#786、#794、#821）**：默认开启 4 舱动态资金隔离并锁定 `15%` 独立对冲保险储备金（`BK_RISK_BULKHEAD_HEDGE_RESERVE_PCT=0.15`）与单舱 `15%` 回撤熔断；落地双侧价格带风险平价定寸（`<0.40: 0.85x`、`0.40–0.60: 0.45x`、`0.60–0.75: 0.60x`、`0.75–0.85: 0.50x`、`>0.85: 0.30x`）、完全集对冲单笔 `8%` 权益上限、`1/sqrt(N_eff)` 相关性仓位缩放及 Taker BUY L2 卖盘深度 `35%` 参与率封顶。
+- **2H2G 高性能内核重构、链上自动 Redeem/Merge、数据源与 Node.js 22 LTS 安装器加固（PR #544、#553、#562–#567、#682–#683、#686、#696、#771–#772、#777、#812、#815–#816、#824）**：完成 2H2G 低配 VPS 高性能重构（热路径卸载、Intent 异步落盘、盘口合并、`engine.stats` ReadCache 与 40ms 撤单快通道）；Polymarket 新增原子批量/全撤单、1-of-1 Gnosis Safe 串行 Nonce 自动 Redeem/Merge、CLOB REST 游标分页对账与单 Feed 单 WS 客户端修复；补齐 `StoreApi` SQLite 全域持久化与 Binance 现货 WS 地理封锁回退；`scripts/install.sh` 强制检测并自动升级/重装 **Node.js 22 LTS**。
+- **做市模式（Slow-MM）实盘控制面与西蒙斯全自动自愈闭环（PR #677、#679–#680、#684、#687、#703、#706–#709、#711–#715、#763、#785、#793）**：交付 Slow-MM 实盘控制面、`MarketMakingPage.vue` 工作台与 Phase 0 影子准入门；打通实盘滑点与无偏 5s Maker Markout 反向校准至实盘报价与 Stone 验真，消除 27d 回测前视偏差与 OOS 折叠泄露；生命周期门升级为 5m 分块自举并强制挖掘策略走 fail-closed Probation 与墓地防重开，冻结 ShadowEvolution 自动晋升；新增 7 天可证伪探针 GO/NO-GO 门禁脚本。
+- **多交易所数据面与回测口径收口（PR #542–#543、#681、#689、#694、#717、#782）**：恢复 Kalshi / PredictFun / PolySimulator 5m 默认行情加载，修复 Polymarket 静默盘口被误丢弃与中断会话 JSONL 归档行边界完整性；回测改用基于权益解耦的最大回撤计算。
 
 ## [0.4.5] - 2026-12-05
 

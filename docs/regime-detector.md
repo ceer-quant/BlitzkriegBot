@@ -36,29 +36,33 @@ stateDiagram-v2
     Unsure --> Normal_Confidence : 现货恢复新鲜且置信度回升
 ```
 
-| 市场状态（Regime） | 核心观测维度 | 路由动作（v0.4.6 现役 24 正交策略池，`user_layer/strategies_lua/`） |
+| 市场状态（Regime） | 核心观测维度 | 路由动作（v0.4.6 现役 11 正交 Maker 策略池，`user_layer/strategies_lua/`） |
 | --- | --- | --- |
-| **Normal（`normal_confidence`）** | 现货波动可控、买盘深度充足、置信度 ≥ 60% | 启用稳态正交策略池（回归/Fade、动量/方向、Pair 收集器与纯 Taker），并叠加下方 6 大微观形态动态过滤 |
-| **Elevated（`low_liquidity`）** | 1h 波动 ≥ 2% 或 1m 急跌 ≥ 1%，但未触发恐慌红线 | 启用 `elevated_*_5m_maker` 专项策略及适配池；非豁免策略开仓规模自动按 `0.50×` 缩放，叠加微观形态过滤 |
-| **Panic（`extreme_panic`）** | BTC 1m/15m/1h/24h 跌幅触线，或 15s 内 ≥2 个非临期 token 买盘抽干 ≥70%（到期前 `< 45s` 自动豁免防误熔断） | **物理级切断非豁免策略新开仓**，仅放行 `panic_*_5m_maker` 全豁免恐慌策略，宏观安全不变量不可被微观形态覆盖 |
+| **Normal（`normal_confidence`）** | 现货波动可控、买盘深度充足、置信度 ≥ 60% | 放行全部 **11 套**正交纯 Maker（高波/极端波动策略内部按 `vol60`/`drop25` 自门控），叠加 3 分钟微波动路由 v2 与下方 6 大微观形态动态过滤 |
+| **Elevated（`low_liquidity`）** | 1h 波动 ≥ 2% 或 1m 急跌 ≥ 1%（美盘时段阈值收紧至 `0.70×`），或 3m 微波动 ≥ `18 bps` | 剔除 `vol_squeeze_5m_maker`，保留其余 **10 套**高波兼容 Maker；非豁免策略开仓规模按 `0.50×` 缩放，叠加微观形态与 L2 质量门过滤 |
+| **Panic（`extreme_panic`）** | BTC 1m/15m/1h/24h 跌幅触线（2%/3%/3.5%/7%），或 15s 内 ≥4 个非临期 token 买盘抽干 ≥85%（到期前 `< 45s` 自动豁免） | **Fail-closed 空池**：默认推荐 **0 套**策略，物理级切断全部非豁免新开仓（仅放行通过 `BK_SPOT_PANIC_EXEMPT_STRATEGIES` 显式豁免的策略）；宏观安全不变量不可被微观形态覆盖 |
 | **Unsure（`unsure`，v0.4.5 新增）** | 锚定现货缺失/过期超过 `60s`，或置信度低于 `60%` | **Fail-closed**：推荐 **0 套**策略，阻断全部新开仓（`size_scale = 0`），绝不强行选策略 |
 
-## 二（续）、第二层：6 大微观市场形态（`MarketPattern`，v0.4.6 新增）
+## 二（续）、第二层：微波动路由 v2、6 大微观市场形态与 L2 准入门（v0.4.6 新增）
 
-在 `Normal` 与 `Elevated` 宏观状态下，内核（`core/blitzkrieg_core/src/spot_panic/pattern.rs`）复用意图环与盘口深度缓存（零额外行情源、零热路径分配），实时识别 6 种微观市场形态并二次筛选策略池（`pair_*` 合并收集器始终保留）：
+在 `Normal` 与 `Elevated` 宏观状态下，内核（`core/blitzkrieg_core/src/spot_panic/mod.rs` 与 `pattern.rs`）以零额外行情源、零热路径分配叠加三层微观过滤：
+
+1. **微波动路由 v2（`MicroVolTier`）**：实时追踪 3 分钟跨资产现货实现区间（`< 18 bps` Calm、`18..28 bps` Elevated、`>= 28 bps` Panic），触发高波立即切换至 10 策略高波池并保持 `60s` 滞回冷却。
+2. **L2 盘口质量门与洗盘/零共识否决**：对智能路由方向性开仓强制校验盘口点差（`<= 4c`）、resting bid 深度（`>= $15`）、Taker VWAP 冲击（`<= 2c`）与 Top-3 OBI（`> -0.80`）；同轮现货跨开盘价翻转 `>= 3` 次（洗盘）或 `>= 3` 个主流币中 `0` 个同向确认（零共识）直接否决新开仓。
+3. **6 大微观市场形态（`MarketPattern`）**：
 
 | 微观形态（`MarketPattern`） | 实时判定特征 | 切换纪律与路由效果 |
 | --- | --- | --- |
 | **`Balanced`（均衡常态）** | 无显著趋势、洗盘、压缩、分化或局部抽干 | 保留当前宏观体制完整策略池 |
-| **`Trending`（单边趋势）** | 60s 锚定效率比 `ER >= 0.55` 且跨资产方向共识成立 | 抑制逆势回归（`reversion_fade` / `squeeze_fade` / `consensus_fade`），放行顺势动量 |
-| **`ChopWhipsaw`（反复洗盘 · 防御）** | 单轮开盘锚翻转 `>= 2` 次且 `ER < 0.30` | **0 延迟抢占切换**，收敛至回归/中价回弹与 OBI 压力策略，切断追涨杀跌 |
-| **`VolSqueeze`（波动压缩）** | `vol_180s >= 8 bps`、`vol_45s <= 6 bps` 且压缩比 `<= 0.35` | 聚焦 `vol_squeeze`、`squeeze_fade`、`mid_snapback` 与 `obi_pressure` |
-| **`Divergence`（跨资产分化）** | 60s 跨资产收益离散度 `>= 18 bps` 且方向共识不足半数 | 抑制依赖跨资产一致性的 `elevated_agree` 与 `late_drift` |
-| **`ThinBookStress`（局部薄盘 · 防御）** | 已有非临期 token 买盘抽干但尚未触发宏观 Panic 阈值 | **0 延迟抢占切换**，仅保留 `pair_*`、`thin_book_anchor_5m_maker` 与 `obi_pressure_5m_maker` |
+| **`Trending`（单边趋势）** | 60s 锚定效率比 `ER >= 0.55` 且跨资产方向共识成立 | 切换至高波顺势兼容池（剔除压缩回归类策略） |
+| **`ChopWhipsaw`（反复洗盘 · 防御）** | 单轮开盘锚翻转 `>= 2` 次且 `ER < 0.30` | **0 延迟抢占切换**，收敛至拐点回弹与 OBI 压力策略，切断追涨杀跌 |
+| **`VolSqueeze`（波动压缩）** | `vol_180s >= 8 bps`、`vol_45s <= 6 bps` 且压缩比 `<= 0.35` | 聚焦 `vol_squeeze_5m_maker`、`mid_snapback_5m_maker` 与 `obi_pressure_5m_maker` |
+| **`Divergence`（跨资产分化）** | 60s 跨资产收益离散度 `>= 18 bps` 且方向共识不足半数 | 偏好相对强弱分化策略，抑制依赖跨资产一致性的策略 |
+| **`ThinBookStress`（局部薄盘 · 防御）** | 已有非临期 token 买盘抽干但尚未触发宏观 Panic 阈值 | **0 延迟抢占切换**，极度收紧至盘口微结构策略并触发 10s 流动性断崖休眠保护 |
 
 常规形态切换遵循 `30s` 驻留滞回（`PATTERN_DWELL_MS = 30_000`），而防御形态（`ChopWhipsaw` / `ThinBookStress`）可立即抢占非防御形态；在 `Panic` 或 `Unsure` 宏观状态下，微观形态自动让位于宏观安全门。
 
-现役 24 套策略池与历史 64 套归档对照见 [策略库总览](/strategies/)。
+现役 11 套策略池与历史 64 套归档对照见 [策略库总览](/strategies/)。
 
 ## 三、平滑切换：只禁新开仓，绝不干涉平仓
 

@@ -91,10 +91,10 @@ BlitzkriegBot 是独立交易者的 TradingOS：**Build Once, Trade Everywhere**
 `dog` 疯狗）——2026-09-23 全部删除，因为它们的实测结论一致为负且互相纠缠到无法维护。
 每个策略的实测数字、随之退役的门禁、算法留在哪里，见 [更新日志](/changelog)。
 
-策略仍完全可用，只是**全部来自外挂包**：树里另带 **24 套与 `SpotPanicGuard` / `MarketPattern` 智能路由 100% 兼容的官方开源正交 Lua 策略包**
+策略仍完全可用，只是**全部来自外挂包**：树里另带 **11 套经 `l2-delay` 样本外验真、与 `SpotPanicGuard` / 微波动路由 v2 / `MarketPattern` 智能路由 100% 兼容的官方开源正交纯 Maker Lua 策略包**
 （`user_layer/strategies_lua/`，每个包均完整公开 `strategy.lua`、`manifest.json` 的 api 版本/sha256/全部 tunables 参数声明以及 `blueprint.json`），也可以写 cdylib 调用 `user_layer/strategy_logic` 里的纯逻辑，走 C ABI v2 加载。
 `user_layer/parity_strategy/` 是 cdylib 范例。落地与验收流程见
-[`rust-core/STRATEGY_GUIDE.md`](rust-core/STRATEGY_GUIDE.md)，现役 24 套策略清单见 [策略库总览](/strategies/)，Stone 回测复现与挖掘方式见 [`strategy-miner.md`](strategy-miner.md)。
+[`rust-core/STRATEGY_GUIDE.md`](rust-core/STRATEGY_GUIDE.md)，现役 11 套策略清单见 [策略库总览](/strategies/)，Stone 回测复现与挖掘方式见 [`strategy-miner.md`](strategy-miner.md)。
 
 > **默认禁用是刻意的安全属性**：升级内核**不会**改变在运行会话的交易行为。
 > 启用是显式的运维动作（`strategy.enable`）。

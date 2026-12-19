@@ -1,18 +1,24 @@
-# 策略库总览（v0.4.6 现役 24 正交策略池）
+# 策略库总览（v0.4.6 现役 11 正交 Maker 策略池）
 
-> **v0.4.6 更新说明**：仓库在 0.4.6 中完成了负期望策略清理（永久移除旧 `calm_*` 系列、`thin_bid_rebound`、`range_snap`、`strike_drift`、`flush_bounce`），将 `user_layer/strategies_lua/` 现役生产策略池精炼为覆盖全部 6 种 `MarketPattern` 微观形态、Pair 合并收集与 Slow-MM 做市的 **24 套正交策略**；并为 12 套核心 `*_5m_maker` 策略接入 `passive_reprice` 与 `entry_maker_timeout_ms: 500` 动量 Maker 缓冲（PR #699–#701、#705、#718、#720、#722）。下方仍保留 v0.4.5 的 64 策略历史盲测归档以供对照。
+> **v0.4.6 更新说明**：仓库在 0.4.6 完成了全量 SQLite 实证审计与 `l2-delay` 多窗样本外（OOS）验真，永久移除了 20 套实证负期望策略（含旧 `calm_*`、`panic_*_5m_maker`、`pair_*_5m_maker` 等），将 `user_layer/strategies_lua/` 与 `SpotPanicGuard::CANONICAL_MANAGED_STRATEGIES` 收敛为 **11 套正交纯 Maker 策略**（PR #785、#800、#802、#805、#809、#818–#820）。下方仍保留 v0.4.5 的 64 策略历史盲测归档以供对照。
 
-## v0.4.6 现役 24 套策略包（`user_layer/strategies_lua/`）
+## v0.4.6 现役 11 套策略包（`user_layer/strategies_lua/`）
 
-| 策略家族 | 数量 | 策略包清单 | 执行特征 |
-| --- | ---: | --- | --- |
-| **回归 / Fade（Maker）** | 6 | `reversion_fade_5m_maker`、`squeeze_fade_5m_maker`、`mid_snapback_5m_maker`、`consensus_fade_5m_maker`、`thin_book_anchor_5m_maker`、`panic_rebound_5m_maker` | `passive_reprice: true`（默认 5000ms） |
-| **动量 / 方向（Maker 缓冲）** | 6 | `obi_pressure_5m_maker`、`trend_pullback_5m_maker`、`vol_squeeze_5m_maker`、`late_drift_5m_maker`、`beta_diverge_5m_maker`、`panic_lockin_5m_maker` | `passive_reprice: true` + `entry_maker_timeout_ms: 500` |
-| **纯 Taker 领先** | 1 | `btc_lead_lag_5m_taker` | 现货领先脉冲吃单 |
-| **Elevated 高波动专项** | 4 | `elevated_agree_5m_maker`、`elevated_dual_5m_maker`、`elevated_mom_5m_maker`、`elevated_snr_5m_maker` | Elevated 体制专项 5m Maker |
-| **Panic 极端行情专项** | 3 | `panic_crush_5m_maker`、`panic_dual_5m_maker`、`panic_mom_5m_maker`（另含上方 `panic_lockin` / `panic_rebound` 共 5 套） | Panic 体制全豁免 |
-| **Pair 合并收集器** | 3 | `pair_mid_5m_maker`、`pair_passive_5m_maker`、`pair_tight_5m_maker` | 跨形态常驻，豁免二次合成对冲 |
-| **做市引擎** | 1 | `passive_market_maker` | Slow-MM 专用做市策略 |
+| 策略包 | 版本 | 类别 / 路由适用 | 核心微观结构信号 |
+| --- | :---: | --- | --- |
+| `mid_snapback_5m_maker` | `0.1.0` | 微观回归（Normal / Elevated） | 现货 20s 急冲 `>= 10 bps` 后回折 `>= 5 bps` 的 V 型拐点反转 |
+| `beta_diverge_5m_maker` | `0.1.0` | 跨资产分化（Normal / Elevated） | 单资产 30s 现货相对强弱分化（价格带 `0.45–0.75`） |
+| `vol_squeeze_5m_maker` | `0.1.0` | 波动压缩突破（Normal） | 前 40s 波动压缩后放量扩张突破（价格带 `0.48–0.74`） |
+| `obi_pressure_5m_maker` | `0.1.0` | L2 失衡（Normal / Elevated） | Top-3 L2 盘口失衡 + 现货动量确认（`0.36–0.50`，`45–180s`） |
+| `ask_exhaustion_5m_maker` | `0.1.0` | L2 卖盘枯竭（Normal / Elevated） | Top-3 卖盘深度枯竭（`<= 80`）与队列吸收（`0.40–0.64`） |
+| `elevated_vol_breakout_maker` | `0.1.0` | 高波动专项（Normal / Elevated） | 高波动突破纯 Maker（`0.48–0.84`，`60–230s`） |
+| `elevated_range_expand_maker` | `0.1.0` | 高波动专项（Normal / Elevated） | 25s 区间扩张 `>= 0.06` 高波纯 Maker（`0.50–0.85`，`50–210s`） |
+| `elevated_sol_eth_open_vol_maker` | `0.1.0` | 高波动专项（Normal / Elevated） | `vol60 >= 12 bps` 且 ETH/SOL 开盘波动共振（`0.46–0.86`，`40–225s`） |
+| `mined_mid_spot_accel` | `0.1.0` | `l2-delay` 挖掘（Normal / Elevated） | 中段趋势现货加速纯 Maker 持有结算（`0.55–0.86`，`80–200s`） |
+| `mined_panic_flight_winner_g1_1` | `0.2.0` | `l2-delay` 挖掘（Normal / Elevated） | 极端波动步降被动 Maker 持有结算（`0.59–0.94`，`28–240s`） |
+| `mined_passive_panic_vacuum` | `0.1.0` | `l2-delay` 挖掘（Normal / Elevated） | 恐慌真空步降被动 Maker 持有结算（`0.40–0.85`，`25–240s`） |
+
+> 注：宏观 `Normal` 放行全部 11 套（高波/极端波动策略内部按 `vol60` / `drop25` 自门控）；`Elevated` 或 3 分钟微波动 `>= 18 bps` / `Trending` 形态下剔除 `vol_squeeze_5m_maker`，保留其余 10 套；宏观 `Panic` 与 `Unsure` 默认执行 **fail-closed 空池**（0 套开仓，除非操作员经 `BK_SPOT_PANIC_EXEMPT_STRATEGIES` 显式豁免）。
 
 ---
 
