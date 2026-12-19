@@ -705,8 +705,8 @@ fn render_num(v: &Value) -> String {
 /// the strategy accounting) or as a string (rust_decimal's default serde).
 pub fn json_decimal(v: Option<&Value>) -> Option<Decimal> {
     match v? {
-        Value::Number(n) => Decimal::from_str_exact(&n.to_string()).ok(),
-        Value::String(s) => Decimal::from_str_exact(s.trim()).ok(),
+        Value::Number(n) => crate::decimal::parse_str(&n.to_string()).ok(),
+        Value::String(s) => crate::decimal::parse_str(s).ok(),
         _ => None,
     }
 }
