@@ -1,6 +1,7 @@
 //! Integration verification for the retained orthogonal Lua alpha strategies:
 //! - `vol_squeeze_5m_maker`: volatility compression-to-expansion breakout
-//! - `beta_diverge_5m_maker`: cross-asset idiosyncratic relative-strength divergence
+//! - `ask_exhaustion_5m_maker`: thin-ask absorption with bounded OBI
+//! - High-vol & mined replacement makers (`elevated_vol_breakout_maker`, `elevated_range_expand_maker`, `mined_panic_flight_winner_g1_1`, `mined_passive_panic_vacuum`)
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -177,121 +178,6 @@ fn vol_squeeze_fires_on_coil_breakout_stays_silent_in_chop_and_honors_thesis_dea
 }
 
 #[test]
-fn beta_diverge_fires_on_idiosyncratic_move_and_stays_silent_on_correlated_basket_rally() {
-    let mut a = load_adapter("beta_diverge_5m_maker");
-    let exp = BASE_MS + 300_000;
-    let markets = all_four_markets(exp);
-    a.on_round(SLOT, 210, BASE_MS + 90_000);
-
-    let mut books = HashMap::new();
-    for m in &markets {
-        books.insert(
-            m.up_token_id.clone(),
-            make_book(
-                &m.up_token_id,
-                dec!(0.59),
-                dec!(0.60),
-                dec!(300),
-                dec!(300),
-                BASE_MS + 90_000,
-            ),
-        );
-        books.insert(
-            m.down_token_id.clone(),
-            make_book(
-                &m.down_token_id,
-                dec!(0.39),
-                dec!(0.40),
-                dec!(300),
-                dec!(300),
-                BASE_MS + 90_000,
-            ),
-        );
-    }
-
-    // Seed baseline across all 4 assets.
-    for sec in [0, 10, 20] {
-        let ts = BASE_MS + 90_000 + sec * 1_000;
-        a.on_spot("BTC:RAW", dec!(60000), ts);
-        a.on_spot("ETH:RAW", dec!(3000), ts);
-        a.on_spot("SOL:RAW", dec!(150), ts);
-        a.on_spot("XRP:RAW", dec!(2.00), ts);
-        feed_books(&mut a, &books, ts);
-        let fresh = |t: &str| books.get(t).cloned();
-        let _ = a.find_candidates(&StrategyCtx::new(&markets, SLOT, 210 - sec, ts, &fresh));
-    }
-
-    // Scenario A: Correlated 4-coin rally (+18 bps everywhere) -> median = +18 bps > 6 bps -> MUST STAY SILENT!
-    let ts_corr = BASE_MS + 115_000;
-    a.on_spot("BTC:RAW", dec!(60108), ts_corr);
-    a.on_spot("ETH:RAW", dec!(3005.4), ts_corr);
-    a.on_spot("SOL:RAW", dec!(150.27), ts_corr);
-    a.on_spot("XRP:RAW", dec!(2.0036), ts_corr);
-    feed_books(&mut a, &books, ts_corr);
-    let fresh = |t: &str| books.get(t).cloned();
-    let cands_corr = a.find_candidates(&StrategyCtx::new(&markets, SLOT, 185, ts_corr, &fresh));
-    assert!(
-        cands_corr.is_empty(),
-        "correlated 4-coin rally must NOT trigger beta_diverge: {cands_corr:?}"
-    );
-
-    // Scenario B: Reset on new slot; basket stays flat (median ~0 bps) while SOL surges +20 bps alone!
-    let slot2 = SLOT + 1;
-    let base2 = slot2 * 300_000;
-    let markets2 = all_four_markets(base2 + 300_000);
-    a.on_round(slot2, 210, base2 + 90_000);
-    for sec in [0, 10, 20] {
-        let ts = base2 + 90_000 + sec * 1_000;
-        a.on_spot("BTC:RAW", dec!(60000), ts);
-        a.on_spot("ETH:RAW", dec!(3000), ts);
-        a.on_spot("SOL:RAW", dec!(150), ts);
-        a.on_spot("XRP:RAW", dec!(2.00), ts);
-        feed_books(&mut a, &books, ts);
-        let _ = a.find_candidates(&StrategyCtx::new(&markets2, slot2, 210 - sec, ts, &fresh));
-    }
-    let ts_idio = base2 + 115_000;
-    a.on_spot("BTC:RAW", dec!(60006), ts_idio); // +1 bps
-    a.on_spot("ETH:RAW", dec!(3000.3), ts_idio); // +1 bps
-    a.on_spot("SOL:RAW", dec!(150.30), ts_idio); // +20 bps idiosyncratic!
-    a.on_spot("XRP:RAW", dec!(2.0002), ts_idio); // +1 bps
-    feed_books(&mut a, &books, ts_idio);
-    let cands_idio = a.find_candidates(&StrategyCtx::new(&markets2, slot2, 185, ts_idio, &fresh));
-    assert_eq!(
-        cands_idio.len(),
-        1,
-        "only idiosyncratic SOL should fire: {cands_idio:?}"
-    );
-    assert_eq!(cands_idio[0].token_id, "tok-sol-up");
-
-    // Thesis death: SOL idiosyncratic residual flips negative while basket stays flat.
-    let held = vec![HeldPosition {
-        strategy: "beta_diverge_5m_maker".into(),
-        account_id: default_account_id().to_string(),
-        condition_id: "cond-sol".into(),
-        token_id: "tok-sol-up".into(),
-        direction: "up".into(),
-        shares: "10".into(),
-        entry_price: "0.60".into(),
-        round_slot: slot2,
-    }];
-    let ts_rev = ts_idio + 4_000;
-    a.on_spot("BTC:RAW", dec!(60006), ts_rev);
-    a.on_spot("ETH:RAW", dec!(3000.3), ts_rev);
-    a.on_spot("SOL:RAW", dec!(149.75), ts_rev); // drops -16.7 bps vs baseline
-    a.on_spot("XRP:RAW", dec!(2.0002), ts_rev);
-    let _ = a.find_candidates(
-        &StrategyCtx::new(&markets2, slot2, 181, ts_rev, &fresh).with_positions(&held),
-    );
-    let exits = a.take_exit_intents();
-    assert!(
-        exits
-            .iter()
-            .any(|e| e.reason == "thesis_death_exit" && e.token_id == "tok-sol-up"),
-        "idiosyncratic reversal must trigger thesis_death_exit: {exits:?}"
-    );
-}
-
-#[test]
 fn ask_exhaustion_fires_on_thin_ask_absorption_skips_extreme_obi_and_honors_thesis_death() {
     let mut a = load_adapter("ask_exhaustion_5m_maker");
     let exp = BASE_MS + 300_000;
@@ -451,8 +337,6 @@ fn high_vol_and_mined_replacement_makers_load_and_fire_on_impulse_and_panic_drop
 
     for name in [
         "elevated_vol_breakout_maker",
-        "elevated_sol_eth_open_vol_maker",
-        "mined_mid_spot_accel",
         "mined_panic_flight_winner_g1_1",
     ] {
         let mut a = load_adapter(name);
@@ -473,8 +357,7 @@ fn high_vol_and_mined_replacement_makers_load_and_fire_on_impulse_and_panic_drop
 
         // Synchronized +30 bps impulse across all 4 assets (satisfies vol60 >= 27,
         // sr15 >= 10, sr5 >= 3, s_open >= 10). Collect across both impulse ticks
-        // since lower-threshold strategies (e.g. mined_mid_spot_accel at +10 bps)
-        // fire on the first step and consume their 1/round entry quota.
+        // in case a strategy fires on the first step and consumes its 1/round quota.
         let ts_mid = BASE_MS + 112_000;
         let books_mid = make_books(ts_mid);
         let fresh_mid = |t: &str| books_mid.get(t).cloned();
